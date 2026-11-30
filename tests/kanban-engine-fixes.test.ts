@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { WorkerObservation } from '../src/server/workers.js';
 import { KANBAN_CONTRACTS } from '../src/shared/kanban/prompts.js';
@@ -241,8 +241,10 @@ for (const when of ['running', 'on hold'] as const) {
   test(`a review of a task's own pull request while the task is ${when} starts, as a task of its own, and leaves the task as it is`, async (t) => {
     const fx = await engineFixture();
     t.after(() => fx.close());
+    // The implementer of the running case holds its turn until the checks are over (no timing: a gate file).
+    const release = path.join(fx.root, 'release-implementer');
     fx.setRules([
-      { when: 'Implement kanban task', reply: 'Done.', commit: 'Work', ...(when === 'running' ? { delayMs: 1500 } : {}) },
+      { when: 'Implement kanban task', reply: 'Done.', commit: 'Work', ...(when === 'running' ? { submitReleaseFile: release } : {}) },
       { when: 'Review these pull requests', reply: 'Fine.\n\nREVIEW: APPROVED' },
     ]);
     const task = fx.newTask({ usePlan: false, useReview: false });
@@ -262,7 +264,9 @@ for (const when of ['running', 'on hold'] as const) {
     if (when === 'running') {
       assert.equal(fx.task(task.id).runState, 'running', 'the implementer is still at it');
       assert.equal(fx.task(task.id).status, 'in_progress');
-      assert.equal(await fx.engine.stop(task.id, ADA), undefined);
+      assert.equal(untouched(fx, task.id), state);
+      writeFileSync(release, '');
+      await fx.waitTask(task.id, (x) => x.status === 'review' && x.runState === 'idle', 'the implementer done, once let go', 20_000);
     } else {
       assert.equal(untouched(fx, task.id), state);
       assert.equal(fx.task(task.id).status, 'on_hold');

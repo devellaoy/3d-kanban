@@ -151,11 +151,10 @@ export interface ComposeExtra {
   refsFile?: string;
   /** The task's branch in each repository, one line each, when a fresh worktree has to check it out (see checkout). */
   checkout?: string;
-  /** A pull-request review: the pull requests, the line naming their task, and the reviewer's own workspace. */
+  /** A pull-request review: the pull requests and the reviewer's own workspace (its `{{task}}` is always empty: a review knows nothing of the task that made them). */
   prs?: string;
   /** Fix PRs or Resolve conflicts: the open pull requests the run works on. */
   fixPrs?: Pick<KanbanPrLink, 'repo' | 'repoId' | 'url'>[];
-  prTask?: string;
   prRepos?: string;
   /** A pull-request review: the repositories involved, whose instructions it gets (besides the primary's). */
   prRepoIds?: string[];
@@ -485,13 +484,13 @@ export class Composer {
       }
       case 'pr.review': {
         // What the user said to a reviewer that asked (a fresh reviewer starts the review again with the answer).
-        const text = [ins('kanban.pr.review', this.text('kanban.pr.review', p, { prs: x.prs ?? '', project: def.name, task: x.prTask ?? '', repos: x.prRepos ? x.prRepos + this.hostingNote(p, projectRepos(def)) : v.repos, instructions: v.instructions, language: v.language })), x.text ? this.text('kanban.sinceSaid', p, { text: x.text }) : ''].filter(Boolean).join('\n\n');
+        const text = [ins('kanban.pr.review', this.text('kanban.pr.review', p, { prs: x.prs ?? '', project: def.name, task: '', repos: x.prRepos ? x.prRepos + this.hostingNote(p, projectRepos(def)) : v.repos, instructions: v.instructions, language: v.language })), x.text ? this.text('kanban.sinceSaid', p, { text: x.text }) : ''].filter(Boolean).join('\n\n');
         return seal(this.posted(this.prUiTested(text + this.reviewerText(x, p), task, def, x), x, task.project));
       }
       case 'pr.uitest': {
         // The tester also gets the project's pull-request review instructions, in its {{instructions}} or at the end of a rewritten prompt without it.
         const insUi = [String(v.instructions), prReviewInstructionsPart(this.ctx, p)].filter(Boolean).join('\n\n');
-        const body = this.withBlock('kanban.pr.uiTest', p, this.text('kanban.pr.uiTest', p, { prs: x.prs ?? '', project: def.name, task: x.prTask ?? '', repos: x.prRepos ? x.prRepos + this.hostingNote(p, projectRepos(def)) : v.repos, imagesDir: uiImagesDir(this.ctx.filesDir, task.id), reportFile: uiTestReportPath(this.ctx.filesDir, task.id), instructions: insUi, language: v.language }), insUi, 'instructions');
+        const body = this.withBlock('kanban.pr.uiTest', p, this.text('kanban.pr.uiTest', p, { prs: x.prs ?? '', project: def.name, task: '', repos: x.prRepos ? x.prRepos + this.hostingNote(p, projectRepos(def)) : v.repos, imagesDir: uiImagesDir(this.ctx.filesDir, task.id), reportFile: uiTestReportPath(this.ctx.filesDir, task.id), instructions: insUi, language: v.language }), insUi, 'instructions');
         return seal(x.text ? `${body}\n\n${this.text('kanban.sinceSaid', p, { text: x.text })}` : body, 'prUiTest');
       }
     }

@@ -91,6 +91,17 @@ async function fetching(repo: ProjectRepo, args: string[], git: GitRunner, signa
   }
 }
 
+/**
+ * The command that fetches a pull request's head by hand, after which FETCH_HEAD is its tip: what a tester's line gives for a head the office
+ * could not fetch (or whose ref is gone). GitHub's pull ref, elsewhere the head branch by name, as `fetchHead` does. Undefined when there is
+ * none to give: the repository is not the project's, the branch is not known, or its name is not safe to put in a command as it is.
+ */
+export function headFetchCommand(repo: ProjectRepo | undefined, p: HeadPr): string | undefined {
+  if (!repo) return undefined;
+  if (hostOf(repo.remote) === 'github') return `git fetch origin pull/${p.number}/head`;
+  return p.branch && /^[\w./-]+$/.test(p.branch) && !p.branch.startsWith('-') ? `git fetch origin refs/heads/${p.branch}` : undefined;
+}
+
 /** Fetches `base` of the checkout into `refs/remotes/origin/<base>`; false when it can't be. */
 export async function fetchBase(repo: ProjectRepo, base: string, git: GitRunner, signal?: AbortSignal): Promise<boolean> {
   try {

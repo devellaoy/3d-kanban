@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { FloorDef } from '../src/server/building.js';
-import { fetchPrHeads, readingNote, type GitRunner } from '../src/server/kanban/engine/prheads.js';
+import { fetchBase, fetchPrHeads, headFetchCommand, readingNote, type GitRunner } from '../src/server/kanban/engine/prheads.js';
 import { Worktrees } from '../src/server/worktrees.js';
 import { ADA, engineFixture, type EngineFixture, type Invocation } from './kanban-engine-fixture.js';
 
@@ -271,6 +271,15 @@ test('identical review requests make one task: concurrent ones share the answer,
   assert.ok(typeof flags !== 'string' && flags.taskId !== a.taskId, 'other choices');
 });
 
+test('the command a tester is given to fetch a head by hand is the host’s own: the pull ref on GitHub, the head branch elsewhere, none without a usable branch', () => {
+  const repo = (remote: string) => ({ id: 'r', name: 'R', dir: '/tmp/r', primary: true, kind: 'git', remote }) as never;
+  assert.equal(headFetchCommand(repo('acme/r'), { repo: 'acme/r', number: 7, branch: 'feat/x' }), 'git fetch origin pull/7/head');
+  assert.equal(headFetchCommand(repo('azure:org/proj/r'), { repo: 'azure:org/proj/r', number: 7, branch: 'feat/x' }), 'git fetch origin refs/heads/feat/x');
+  assert.equal(headFetchCommand(repo('azure:org/proj/r'), { repo: 'azure:org/proj/r', number: 7 }), undefined, 'no branch known');
+  assert.equal(headFetchCommand(repo('azure:org/proj/r'), { repo: 'azure:org/proj/r', number: 7, branch: 'x;rm -rf $HOME' }), undefined, 'a name that is not safe in a command is never put in one');
+  assert.equal(headFetchCommand(undefined, { repo: 'acme/r', number: 7, branch: 'feat/x' }), undefined);
+});
+
 test('a fetch that lost a ref lock is tried again (twice at most): one that works the second time counts, another failure is not retried, and none is tried after an abort', async () => {
   const def = { id: 'p', name: 'P', dir: '/tmp/r', palette: 0, addedBy: 'x', addedAt: 0, repo: 'acme/r', repos: [{ id: 'r', name: 'R', dir: '/tmp/r', primary: true, kind: 'git', remote: 'acme/r' }] } as unknown as FloorDef;
   const prs = [{ repo: 'acme/r', number: 1, base: 'main', fork: false }];
@@ -283,10 +292,16 @@ test('a fetch that lost a ref lock is tried again (twice at most): one that work
   assert.equal(n, 2, 'tried again once');
   assert.deepEqual([...got.checkedOut], ['acme/r#1'], 'the head counts as fetched');
   // The base branch alone (a UI test with no head) is retried the same way.
+  const lost = () => Object.assign(new Error('Command failed'), { stderr: "error: cannot lock ref 'refs/remotes/origin/main': is at X but expected Y" });
+  const seen: string[][] = [];
+  assert.equal(await fetchBase(def.repos![0] as never, 'main', async (_dir, args) => { if (seen.push(args) === 1) throw lost(); }), true);
+  assert.deepEqual(seen.map((a) => a.filter((x) => x.startsWith('+'))), [['+refs/heads/main:refs/remotes/origin/main'], ['+refs/heads/main:refs/remotes/origin/main']], 'the base alone, twice');
+  // On a host without pull refs a pull request with no known branch has no head to fetch: only its target is, and that is retried too.
+  const azure = { ...def, repo: 'azure:org/proj/r', repos: [{ ...def.repos![0], remote: 'azure:org/proj/r' }] } as unknown as FloorDef;
   let m = 0;
-  const again = await fetchPrHeads(def, [{ ...prs[0], fork: false, branch: undefined }], async () => { if (++m === 1) throw Object.assign(new Error('Command failed'), { stderr: "error: cannot lock ref 'refs/remotes/origin/main': is at X but expected Y" }); }, true);
+  const again = await fetchPrHeads(azure, [{ repo: 'azure:org/proj/r', number: 1, base: 'main', fork: false }], async () => { if (++m === 1) throw lost(); }, true);
   assert.equal(m, 2);
-  assert.ok(again.fetched.has('acme/r#1'));
+  assert.deepEqual([again.fetched.size, again.uiBases['/tmp/r']], [0, 'main'], 'no head, the target fetched on the second try');
   // An abort stops the waiting and the trying: the signal's abort is never followed by another call.
   const stop = new AbortController();
   let k = 0;
@@ -318,7 +333,9 @@ test('end to end: two reviews of one pull request at once, its branch checked ou
   const tip = git(owner, 'rev-parse', 'HEAD');
   git(fx.dir, 'push', '-q', 'origin', `${tip}:refs/pull/3/head`);
   assert.equal(git(fx.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
-  fx.setRules([{ when: 'Review these pull requests', reply: 'Fine.\n\nREVIEW: APPROVED', delayMs: 1500 }]);
+  // The reviewers hold their turns until the worktrees are checked (no timing: a gate file), so none has gone home with its worktree by then.
+  const release = path.join(fx.root, 'release-reviewers');
+  fx.setRules([{ when: 'Review these pull requests', reply: 'Fine.\n\nREVIEW: APPROVED', submitReleaseFile: release }]);
   const BEA = { name: 'Bea', admin: true, accountId: 'acc-bea' };
   const prs = [pr(3, { branch: 'feat/x' })];
   const [a, b] = await Promise.all([fx.engine.reviewPrs({ project: 'proj', prs, tool: 'claude' }, ADA), fx.engine.reviewPrs({ project: 'proj', prs, tool: 'claude' }, BEA)]);
@@ -337,6 +354,7 @@ test('end to end: two reviews of one pull request at once, its branch checked ou
   const model = await fx.engine.reviewPrs({ project: 'proj', prs, tool: 'claude', model: 'claude-opus-5-5[1m]' }, ADA);
   assert.ok(typeof model !== 'string' && model.taskId !== a.taskId, 'another model: another task');
   assert.deepEqual(await fx.engine.reviewPrs({ project: 'proj', prs, tool: 'claude' }, ADA), a, 'identical: the same task');
+  writeFileSync(release, '');
   await Promise.all([a, b].map((g) => fx.waitTask(g.taskId, (x) => x.status === 'review' && x.runState === 'idle', 'the review column', 30_000)));
 });
 

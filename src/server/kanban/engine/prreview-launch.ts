@@ -248,7 +248,7 @@ export class PrReviews {
       this.d.finishRun(run.id, task.project, { status: 'interrupted', error: 'There was no free desk for its reviewer' });
       return { queued: this.d.noRoom(floor, undefined, countsWith) ?? "Queued: there's no free desk on the floor for its worker. It starts by itself when one frees." };
     }
-    const x: ComposeExtra = { ...this.described(floor, def, task, req, involved, heads, eff.text), focus: review.focus };
+    const x: ComposeExtra = { ...this.described(floor, def, req, involved, heads, eff.text), focus: review.focus };
     this.lines.set(task.id, x.prs ?? '');
     const prompt = typeable(this.d.compose.build('pr.review', def, task, tool, floor.dir, x));
     const by = `${via.who?.name ?? 'Kanban'} (kanban #${task.id})`;
@@ -270,12 +270,11 @@ export class PrReviews {
   }
 
   /** What the review's prompts take: the pull requests' lines (how each is to be read), the worktrees, and the request's post and uiTest. */
-  private described(floor: Floor, def: FloorDef, task: KanbanTask, req: KanbanPrReviewRequest, involved: string[], heads: Awaited<ReturnType<typeof fetchPrHeads>>, text?: string): ComposeExtra {
+  private described(floor: Floor, def: FloorDef, req: KanbanPrReviewRequest, involved: string[], heads: Awaited<ReturnType<typeof fetchPrHeads>>, text?: string): ComposeExtra {
     const prs = (req.prs as ReviewedPr[]).map((p) => `${prLine(p)} — ${readingNote(p, heads, def)}`).join('\n');
     return {
       phase: 'pr-review',
       prs,
-      prTask: '', // a review knows nothing of the task that made the pull requests
       prRepos: reposText(def, { repoIds: involved, workspace: undefined }, floor.dir),
       prRepoIds: involved,
       text,
@@ -350,7 +349,7 @@ export class PrReviews {
   private async coExtra(floor: Floor, def: FloorDef, task: KanbanTask, req: KanbanPrReviewRequest, involved: string[]): Promise<ComposeExtra> {
     const kept = this.lines.get(task.id);
     const heads = kept ? { bases: {}, uiBases: {}, targets: new Set<string>(), fetched: new Map(), checkedOut: new Set<string>() } : await fetchPrHeads(def, req.prs as ReviewedPr[], this.d.git, false, this.d.headsMs);
-    const x = this.described(floor, def, task, req, involved, heads);
+    const x = this.described(floor, def, req, involved, heads);
     return kept ? { ...x, prs: kept } : x;
   }
 
