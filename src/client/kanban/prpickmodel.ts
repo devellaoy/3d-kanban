@@ -27,13 +27,11 @@ export function pickedRefs(keys: Iterable<string>, all: readonly PrRef[]): PrRef
 }
 
 /**
- * The kanban's review of the picked PRs: always a kanban task. One task's PRs go into that task,
- * unless the UI is tested too: such a review is a task of its own.
+ * The kanban's review of the picked PRs: always a new kanban task of its own. It names no task, so
+ * the task that owns the PRs is left alone (it may be running or on hold meanwhile).
  */
-export function reviewRequest(project: string, keys: Iterable<string>, all: readonly PrRef[], bundle: KanbanPrBundleItem[], flags: ReviewFlags) {
-  const picked = [...keys];
-  const taskId = flags.uiTest ? undefined : reviewTaskOf(picked, bundle);
-  return { t: 'kanban.pr.review' as const, project, prs: pickedRefs(picked, all), ...(taskId ? { taskId } : {}), post: flags.post, uiTest: flags.uiTest };
+export function reviewRequest(project: string, keys: Iterable<string>, all: readonly PrRef[], flags: ReviewFlags) {
+  return { t: 'kanban.pr.review' as const, project, prs: pickedRefs(keys, all), post: flags.post, uiTest: flags.uiTest };
 }
 
 /** Asks the office for the meeting form's preset for a panel on the picked PRs. */
@@ -56,7 +54,7 @@ export function goLabel(mode: PickerMode, n: number, onlySelf: boolean): string 
 export function goTitle(mode: PickerMode, n: number): string {
   if (!n) return 'Tick at least one pull request first';
   if (mode === 'panel') return 'A few workers review the ticked pull requests in the meeting room; the meeting form opens next';
-  return 'The review is a kanban task, done by the reviewers set in the kanban’s review settings';
+  return 'The review is a new kanban task of its own, done by the reviewers set in the kanban’s review settings';
 }
 
 /** The tick that posts the review, in the number of the PRs ticked. */
