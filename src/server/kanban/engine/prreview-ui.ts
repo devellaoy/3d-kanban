@@ -59,13 +59,13 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
   // Every head and each repository's first target, fetched while the configured bases are, all bounded.
   const headsP = fetchPrHeads(def, testable, d.git, true, d.headsMs);
   await d.freshBase(floor, def, involved);
+  const heads = await headsP; // before the desk is picked: no await between picking it and the hire (see PrReviews.launch)
   const desk = nextFreeSeat((id) => floor.workers.deskOccupied(id), floor.workers.wing?.() ?? 0, floor.workers.removed?.())?.id;
   if (!desk) {
     d.finishRun(run.id, task.project, { status: 'interrupted', error: 'There was no free desk for its tester' });
     return { queued: d.noRoom(floor, undefined, undefined, 'implementer') ?? "Queued: there's no free desk on the floor for its worker. It starts by itself when one frees." };
   }
 
-  const heads = await headsP;
   const note = (p: HeadPr) => {
     const got = heads.fetched.get(prKey(p));
     const repo = repoOf(def, p);

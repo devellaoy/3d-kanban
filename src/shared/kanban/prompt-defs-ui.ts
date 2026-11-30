@@ -64,7 +64,7 @@ Look at the ones that are there (open the image files) and check that they show 
     vars: {
       prs: 'The pull requests, one per line: owner/repo#number, its title, its branch, its URL, and the ref its head was fetched as',
       project: 'The project’s name',
-      task: 'A line naming the kanban task they belong to; empty when they are not one task’s',
+      task: 'Always empty: a review knows nothing of the task that made the pull requests (kept so customised prompts still resolve)',
       repos: 'The agent’s worktrees of the repositories, on their base branches',
       imagesDir: 'The folder the pictures of a UI go in (absolute path); stays empty when no UI changed',
       reportFile: 'The file the tester writes its test report in (absolute path)',
@@ -74,8 +74,6 @@ Look at the ones that are there (open the image files) and check that they show 
     needs: ['prs', 'imagesDir'],
     text: `Test what these pull requests change in the project {{project}} before they are reviewed. Your job is to find out whether what they change works for whoever uses it: a user of a UI, a caller of an API, a person running a tool. Pictures, when there are any, are evidence, not the goal. Nobody has run their code yet, and a reviewer reads your report next.
 {{prs}}
-
-{{task}}
 
 Your workspace, a fresh worktree of each repository, on the target branch of the first pull request listed in it (the lines above say which; the configured base branch when that is not known), so what you test is as it is before the pull requests:
 {{repos}}

@@ -6,7 +6,7 @@
 // the floor is closed.
 
 import type { KanbanCaller, KanbanContext, KanbanPlugin, KanbanPullsApi } from '../../registry.js';
-import type { KanbanTask, KanbanPrBundleItem, KanbanPrBundleKey, KanbanPrReviewRequest, PrRef, ProjectRepo } from '../../../../shared/kanban/types.js';
+import type { KanbanTask, KanbanPrBundleItem, KanbanPrBundleKey, KanbanPrBriefRequest, KanbanPrReviewRequest, PrRef, ProjectRepo } from '../../../../shared/kanban/types.js';
 import { canFixPrs, reviewOf } from '../../../../shared/kanban/prs.js';
 import { PR_REVIEW_MAX } from '../../../../shared/kanban/types.js';
 import type { GhPull } from '../../../../shared/protocol.js';
@@ -115,18 +115,13 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
 
   /**
    * Checks a review request: the project is there, its PRs are its repositories' (each named once,
-   * PR_REVIEW_MAX at most) and there, the task is the project's. Resolves to the PRs as the project
+   * PR_REVIEW_MAX at most) and there. Resolves to the PRs as the project
    * names their repositories, with their titles, URLs and branches, or to why not.
    */
-  const checkReview = async (req: KanbanPrReviewRequest): Promise<{ prs: ReviewPr[] } | string> => {
+  const checkReview = async (req: { project: string; prs: PrRef[] }): Promise<{ prs: ReviewPr[] } | string> => {
     if (!ctx.project(req.project)) return `There's no project ${req.project}`;
     if (!Array.isArray(req.prs) || !req.prs.length) return 'Pick at least one pull request';
     if (req.prs.length > PR_REVIEW_MAX) return `A review takes at most ${PR_REVIEW_MAX} pull requests`;
-    if (req.taskId !== undefined) {
-      const t = ctx.repo.getTask(req.taskId);
-      if (!t || t.project !== req.project) return `There's no task #${req.taskId} in this project`;
-      if (t.status === 'on_hold') return `Task #${t.id} is on hold: resume it first`;
-    }
     const repos = githubRepos(ctx, req.project);
     const out: ReviewPr[] = [];
     const seen = new Set<string>();
@@ -169,7 +164,7 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
   };
 
   /** The panel brief's variables: the PRs, the project, the task (the engine words its own review's prompt). */
-  const reviewVars = (req: KanbanPrReviewRequest, prs: ReviewPr[]) => {
+  const reviewVars = (req: KanbanPrBriefRequest, prs: ReviewPr[]) => {
     const def = ctx.project(req.project);
     const task = req.taskId !== undefined ? ctx.repo.getTask(req.taskId) : undefined;
     return {
@@ -194,8 +189,13 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
    * from there, and its prompt lists every PR, so the table reviews them as one change set. Starts
    * nothing: the user's form does.
    */
-  const brief = async (req: KanbanPrReviewRequest): Promise<{ prompt: string; title: string; pr: number } | string> => {
+  const brief = async (req: KanbanPrBriefRequest): Promise<{ prompt: string; title: string; pr: number } | string> => {
     if (!ctx.project(req.project)) return `There's no project ${req.project}`;
+    if (req.taskId !== undefined) {
+      const t = ctx.repo.getTask(req.taskId);
+      if (!t || t.project !== req.project) return `There's no task #${req.taskId} in this project`;
+      if (t.status === 'on_hold') return `Task #${t.id} is on hold: resume it first`;
+    }
     const checked = await checkReview(req);
     if (typeof checked === 'string') return checked;
     const primary = ctx.repos(req.project).find((r) => r.primary);
@@ -553,7 +553,7 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
         c.send({ t: 'kanban.pr.brief', ...(m.rid ? { rid: m.rid } : {}), ...got });
       },
       'kanban.pr.review': async (c, m) => {
-        const req: KanbanPrReviewRequest = { project: m.project, prs: m.prs, ...(m.taskId !== undefined ? { taskId: m.taskId } : {}), ...(m.tool ? { tool: m.tool } : {}), ...(m.model ? { model: m.model } : {}), ...(m.effort ? { effort: m.effort } : {}), ...(m.post ? { post: true } : {}), ...(m.uiTest ? { uiTest: true } : {}) };
+        const req: KanbanPrReviewRequest = { project: m.project, prs: m.prs, ...(m.tool ? { tool: m.tool } : {}), ...(m.model ? { model: m.model } : {}), ...(m.effort ? { effort: m.effort } : {}), ...(m.post ? { post: true } : {}), ...(m.uiTest ? { uiTest: true } : {}) };
         const got = await review(req, c);
         if (typeof got === 'string') return fail(c, m.rid, got);
         ok(c, m.rid, { taskId: got.taskId, ...(got.workerId ? { workerId: got.workerId } : {}) });

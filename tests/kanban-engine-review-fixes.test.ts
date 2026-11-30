@@ -327,9 +327,9 @@ test('agent asking several questions → after the first answer is typed the tas
   assert.deepEqual(fx.repo.listRuns(task.id).map((r) => [r.id, r.status]), [[run.id, 'succeeded']]);
 });
 
-// --- 3. A review of PRs goes into the named task only when they're all its ----------------------------
+// --- 3. A review of PRs is always a task of its own --------------------------------------------------
 
-test("a PR review naming a task whose PRs aren't all its becomes a review task of its own, naming the tasks involved; the named task is untouched", async (t) => {
+test("a PR review of pull requests of different tasks is one new review task that mentions no task; the tasks are untouched", async (t) => {
   const fx = await engineFixture();
   t.after(() => fx.close());
   fx.setRules([IMPLEMENT, { when: 'Review these pull requests', reply: 'Looked at them.\n\nREVIEW: APPROVED' }]);
@@ -345,17 +345,14 @@ test("a PR review naming a task whose PRs aren't all its becomes a review task o
     { repo: 'acme/proj', number: 8, branch: 'kanban/b' },
     { repo: 'acme/proj', number: 9, branch: 'someone-else' },
   ];
-  const got = await fx.engine.reviewPrs({ project: 'proj', prs: prs as never, taskId: a.id }, ADA);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: prs as never }, ADA);
   assert.ok(typeof got !== 'string', String(got));
   if (typeof got === 'string') return;
-  assert.notEqual(got.taskId, a.id, 'a new task, not A');
+  assert.ok(got.taskId !== a.id && got.taskId !== b.id, 'a new task, neither A nor B');
   const created = fx.task(got.taskId);
   assert.equal(created.type, 'investigate');
   assert.match(created.title, /^PR review: acme\/proj#7, acme\/proj#8, acme\/proj#9/);
-  assert.ok(
-    notes(fx, got.taskId).some((n) => n === `This review was asked for on task #${a.id}, but not every pull request is its (acme/proj#8 is #${b.id}'s; acme/proj#9 belongs to no task the kanban knows), so it is a review task of its own.`),
-    notes(fx, got.taskId).join(' | '),
-  );
+  assert.ok(!notes(fx, got.taskId).some((n) => /asked for on task|task #\d|Task [AB]/.test(n)), notes(fx, got.taskId).join(' | '));
   const event = fx.repo.listEvents(got.taskId).find((e) => e.kind === 'pr.review');
   assert.ok(event, 'the request is kept on the new task, for a Retry');
   assert.equal((event.data as { request: { taskId?: number } }).request.taskId, undefined, 'and names no task');
@@ -367,10 +364,5 @@ test("a PR review naming a task whose PRs aren't all its becomes a review task o
   assert.deepEqual(fx.repo.listRuns(a.id).map((r) => r.phase), ['implement'], 'no review run on A');
   assert.equal(fx.repo.listEvents(a.id).filter((e) => e.kind === 'pr.review').length, 0);
   assert.ok(!fx.repo.listComments(a.id).comments.some((c) => c.kind === 'review'), 'no findings written into A');
-
-  // Every PR A's (its branch, or linked to it): the review is A's.
-  fx.repo.upsertPrLink(a.id, { repoId: 'proj', repo: 'acme/proj', number: 10, url: 'https://github.com/acme/proj/pull/10', state: 'OPEN' });
-  const own = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 7, branch: before.branch }, { repo: 'acme/proj', number: 10 }] as never, taskId: a.id }, ADA);
-  assert.ok(typeof own !== 'string', String(own));
-  if (typeof own !== 'string') assert.equal(own.taskId, a.id);
+  assert.equal(fx.repo.listEvents(b.id).filter((e) => e.kind === 'pr.review').length, 0);
 });

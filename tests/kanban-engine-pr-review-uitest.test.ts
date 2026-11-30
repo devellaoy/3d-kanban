@@ -67,23 +67,23 @@ const lstatExists = (p: string) => {
 
 const branchLeft = (fx: EngineFixture, wt: string) => git(fx.dir, 'branch', '--list', 'office/*').includes(path.basename(wt));
 
-test('uiTest: a task of its own even when one is named, the tester first (an implementer in a fresh worktree on the base), then the review by itself', async (t) => {
+test('uiTest: a task of its own, the tester first (an implementer in a fresh worktree on the base), then the review by itself', async (t) => {
   const fx = await setup(t);
   const main = git(fx.dir, 'rev-parse', 'HEAD');
-  // A task whose pull requests the office opened: its images would go into them (checkScreenshots), so the review must not be that task.
+  // A task whose pull requests the office opened: its images would go into them (checkScreenshots), so the review is never that task.
   const other = fx.newTask({ usePlan: false, useReview: false });
   fx.repo.updateTask(other.id, { status: 'review', runState: 'idle', flags: { prRequested: true } });
   const dir = () => uiImagesDir(fx.ctx.filesDir, id);
   let id = 0;
   fx.setRules([TESTER('Saved the pictures of the login view.', { delayMs: 1500 }), MAIN(APPROVED)]);
-  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ ...(pr(3) as object), branch: 'feat/login' }, pr(4)] as never, taskId: other.id, tool: 'claude', uiTest: true }, ADA);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ ...(pr(3) as object), branch: 'feat/login' }, pr(4)] as never, tool: 'claude', uiTest: true }, ADA);
   assert.ok(typeof got !== 'string', String(got));
   if (typeof got === 'string') return;
   id = got.taskId;
   assert.notEqual(id, other.id, 'a review task of its own');
-  assert.equal(fx.task(other.id).status, 'review', 'the named task is left alone');
+  assert.equal(fx.task(other.id).status, 'review', 'the task that owns pull requests is left alone');
   assert.equal(fx.repo.listRuns(other.id).length, 0);
-  assert.ok(notes(fx, id).some((n) => new RegExp(`asked for on task #${other.id} and is tested too.*a review task of its own`).test(n)), notes(fx, id).join(' | '));
+  assert.ok(!notes(fx, id).some((n) => /asked for on task/.test(n)), notes(fx, id).join(' | '));
   assert.equal(fx.task(id).type, 'investigate');
   assert.equal(fx.task(id).phase, 'pr-review');
 
@@ -114,6 +114,10 @@ test('uiTest: a task of its own even when one is named, the tester first (an imp
   assert.ok(prompt.includes(`Save the pictures in ${dir()}`));
   assert.match(prompt, /the pictures that show a fault are attached to its comment there/);
   assert.match(prompt, /git worktree add --detach/);
+  const adds = prompt.split('\n').filter((l) => /git worktree add/.test(l));
+  assert.ok(adds.length > 0 && adds.every((l) => /git worktree add --detach/.test(l)), 'every worktree it adds is detached');
+  assert.doesNotMatch(prompt, /git (checkout|switch) (?!--detach)[\w./-]*(feat|pr-)/, 'it is never told to check a pull request branch out');
+  assert.ok(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD').startsWith('office/'), "the tester's own worktree is on its office/ branch");
   assert.match(prompt, /How to end your work/, 'the work-done contract of an investigation');
   assert.doesNotMatch(prompt, /REVIEW: APPROVED/, 'no verdict is asked of it');
 

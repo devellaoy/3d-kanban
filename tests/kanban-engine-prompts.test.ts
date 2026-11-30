@@ -190,13 +190,13 @@ test('layering: a project override and an office rewrite are what the engine sen
 test('kanban.pr.review: several pull requests at once, editable like the others', (t) => {
   const def = KANBAN_PROMPT_DEFS['kanban.pr.review'];
   assert.deepEqual(Object.keys(def.vars).sort(), ['instructions', 'language', 'project', 'prs', 'repos', 'task']);
-  assert.deepEqual(placeholders(def.text).sort(), ['instructions', 'language', 'project', 'prs', 'repos', 'task']);
+  assert.deepEqual(placeholders(def.text).sort(), ['instructions', 'language', 'project', 'prs', 'repos'], 'the default names no task: a review knows nothing of the task that made the pull requests ({{task}} stays for customised prompts)');
   assert.equal(PROMPTS['kanban.pr.review'].group, 'kanban', 'it is in the office prompt editor');
   const prs = '- acme/api#12 https://github.com/acme/api/pull/12 (branch kanban/uyt-1)\n- acme/web#7 https://github.com/acme/web/pull/7 (branch kanban/uyt-1)';
   const filled = resolveKanbanPrompt('kanban.pr.review', {}, { prs, project: 'Proj', task: '', repos: '- `./proj/`: Proj', instructions: '', language: '' });
   assert.match(filled, /^Review these pull requests in the project Proj together, as one change set:\n- acme\/api#12/);
   assert.doesNotMatch(filled, /\{\{/);
-  assert.doesNotMatch(filled, /\n\n\n/, 'an empty task line goes');
+  assert.doesNotMatch(filled, /\n\n\n/, 'no empty task line is left');
   assert.match(resolveKanbanPrompt('kanban.pr.review', { project: { 'kanban.pr.review': 'Mine: {{prs}}' } }, { prs: 'x', project: 'P', task: '' }), /^Mine: x$/);
   assert.match(resolveKanbanPrompt('kanban.pr.review', { office: { 'kanban.pr.review': { text: 'Office: {{task}}' } } }, { prs: 'x', project: 'P', task: 'Task #3' }), /^Office: Task #3$/);
   // Every default names what it uses (the upstream placeholder test covers the rest).
@@ -1033,7 +1033,7 @@ test('kanban.pr.uiTest.review: a rewritten block without {{report}} gets the rep
 
 test('kanban.pr.uiTest: the UI tester’s prompt names each head, the images folder and the rules, and ends with the UI test contract; the pictures are listed to the reviewers', (t) => {
   const def = KANBAN_PROMPT_DEFS['kanban.pr.uiTest'];
-  assert.deepEqual(placeholders(def.text).sort(), ['imagesDir', 'instructions', 'language', 'project', 'prs', 'reportFile', 'repos', 'task']);
+  assert.deepEqual(placeholders(def.text).sort(), ['imagesDir', 'instructions', 'language', 'project', 'prs', 'reportFile', 'repos']);
   assert.equal(PROMPT_CONTRACT['kanban.pr.uiTest'], 'prUiTest');
   assert.equal(PROMPTS['kanban.pr.uiTest'].group, 'kanban');
   assert.ok(placeholders(KANBAN_PROMPT_DEFS['kanban.pr.uiTest.review'].text).every((n) => ['imagesDir', 'imageList', 'report'].includes(n)));

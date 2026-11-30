@@ -64,10 +64,37 @@ export const repoOf = (def: FloorDef, p: PrRef): ProjectRepo | undefined => proj
 /** Whether the office may check a pull request's code out: only when it is confirmed not to be from a fork. Unknown counts as a fork (an outsider's code, and its agent configuration, must never be run by a mistake). */
 export const trusted = (p: Pick<HeadPr, 'fork'>) => p.fork === false;
 
+/** Pauses before a fetch's 2nd and 3rd try (ms). */
+const RETRY_PAUSES_MS = [150, 400];
+
+/**
+ * Runs a fetch, and again (twice at most, after a short pause) when it lost a ref lock: concurrent fetches into one checkout (a review's own base
+ * fetch, another review of the same pull request) collide on one whenever a branch moved ("cannot lock ref … is at X but expected Y").
+ * Any other failure (offline, no access, no such branch) is not tried again. Never retries once `signal` aborted, and the pause ends with it.
+ */
+const LOCK_LOST = /cannot lock ref|unable to (?:create|update) [^\n]*(?:\.lock|local ref)/i;
+const lockLost = (e: unknown) => LOCK_LOST.test(`${(e as { stderr?: unknown })?.stderr ?? ''}\n${(e as Error)?.message ?? ''}`);
+async function fetching(repo: ProjectRepo, args: string[], git: GitRunner, signal?: AbortSignal): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      await git(repo.dir, args, signal);
+      return;
+    } catch (e) {
+      if (signal?.aborted || i >= RETRY_PAUSES_MS.length || !lockLost(e)) throw e;
+      await new Promise<void>((r) => {
+        const t = setTimeout(done, RETRY_PAUSES_MS[i]);
+        function done() { clearTimeout(t); signal?.removeEventListener('abort', done); r(); }
+        signal?.addEventListener('abort', done, { once: true });
+      });
+      if (signal?.aborted) throw e;
+    }
+  }
+}
+
 /** Fetches `base` of the checkout into `refs/remotes/origin/<base>`; false when it can't be. */
 export async function fetchBase(repo: ProjectRepo, base: string, git: GitRunner, signal?: AbortSignal): Promise<boolean> {
   try {
-    await git(repo.dir, ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], signal);
+    await fetching(repo, ['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], git, signal);
     return true;
   } catch {
     return false;
@@ -88,7 +115,7 @@ export async function fetchHead(repo: ProjectRepo, p: HeadPr, git: GitRunner, si
   const base = p.base && p.base !== ref ? p.base : undefined;
   if (base) specs.push(`+refs/heads/${base}:refs/remotes/origin/${base}`);
   try {
-    await git(repo.dir, ['fetch', '--quiet', '--no-tags', 'origin', ...specs], signal);
+    await fetching(repo, ['fetch', '--quiet', '--no-tags', 'origin', ...specs], git, signal);
   } catch {
     return undefined;
   }

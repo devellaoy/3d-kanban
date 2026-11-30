@@ -12,7 +12,7 @@ import type { KanbanSettingsStore } from './settings.js';
 import type { KanbanClientMsg, KanbanClientType, KanbanServerMsg } from '../../shared/kanban/protocol.js';
 import type { LanguageSettings } from '../../shared/language.js';
 import type { PromptId } from '../../shared/prompts.js';
-import type { KanbanPrReviewRequest, KanbanTask, KanbanTool, KanbanTaskCard, PrRef, ProjectRepo } from '../../shared/kanban/types.js';
+import type { KanbanPrBriefRequest, KanbanPrReviewRequest, KanbanTask, KanbanTool, KanbanTaskCard, PrRef, ProjectRepo } from '../../shared/kanban/types.js';
 import type { PrMode, PrRunMode } from '../../shared/kanban/prs.js';
 import type { TurnSignal } from '../../shared/kanban/signals.js';
 
@@ -106,8 +106,8 @@ export interface KanbanEngineApi {
    */
   prForWorker(floorId: string, workerId: string, who: KanbanCaller): Promise<string | void>;
   /**
-   * A review of several pull requests together, as an engine run (phase 'pr-review'): on `req.taskId`,
-   * or on a new investigate task in `req.project`. A reviewer worker in a worktree of its own reads
+   * A review of several pull requests together, as an engine run (phase 'pr-review'): always on a new investigate
+   * task in `req.project` that knows nothing of the task that owns the pull requests. A reviewer worker in a worktree of its own reads
    * them; its final text becomes an agent comment with the verdict, and the task goes to the review
    * column. The request is already checked (see KanbanPullsApi.review). Resolves to the task and the
    * reviewer (no reviewer yet when there's no room for one: the task is queued), or to why not.
@@ -148,7 +148,7 @@ export interface KanbanPullsApi {
    * with all of them, a title, and the number of the project's own repository's PR the review is
    * posted on. Starts nothing. Resolves to why not, if it couldn't. (Optional only so stand-ins in tests needn't have it.)
    */
-  brief?(req: KanbanPrReviewRequest): Promise<{ prompt: string; title: string; pr: number } | string>;
+  brief?(req: KanbanPrBriefRequest): Promise<{ prompt: string; title: string; pr: number } | string>;
   /**
    * Posts a pull-request review's text on each of the PRs as a review comment (GitHub: a COMMENT review as `account`; Azure DevOps and
    * Bitbucket: a comment on the conversation): a header line with the verdict, then the text without its verdict and

@@ -94,9 +94,10 @@ test("a floor without a repository: the engine's prompts and PR matching use the
   const implement = fx.invocations().find((i) => i.prompt && /Implement kanban task/.test(i.prompt))!;
   assert.match(implement.prompt!, /Proj \(acme\/local\)/);
 
-  // A PR in that repository from the task's branch is the task's: the review goes into it.
-  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/local', number: 5, branch: before.branch } as never], taskId: task.id }, ADA);
+  // A PR in that repository from the task's branch is reviewed like any other: by a new task of its own.
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/local', number: 5, branch: before.branch } as never] }, ADA);
   assert.ok(typeof got !== 'string', String(got));
   if (typeof got === 'string') return;
-  assert.equal(got.taskId, task.id, 'matched to the task by the saved remote');
+  assert.notEqual(got.taskId, task.id, 'a review task of its own');
+  assert.equal(fx.task(got.taskId).repoIds?.includes('proj'), true, 'in the repository the saved remote names');
 });

@@ -348,25 +348,27 @@ test('post: with additional reviewers that never deliver, a long approving revie
   assert.ok(body.includes('Finding 1999: a note.') && !/REVIEW: APPROVED/.test(body) && !/cut/.test(body));
 });
 
-test('post: the review is posted as the account that asked, not the task’s creator, and a Retry keeps it', async (t) => {
+test('post: the review is posted as the account that asked, not the owner of the task that made the pull request, and a Retry keeps it', async (t) => {
   const fx = await setup(t, []);
   const calls = poster(fx);
   fx.setRules([MAIN('Fine.\nREVIEW: APPROVED', { delayMs: 3000 })]);
   const task = fx.newTask({ usePlan: false, useReview: false, createdByAccount: 'acc-creator' } as never);
   fx.repo.updateTask(task.id, { status: 'review', runState: 'idle' });
   fx.repo.upsertPrLink(task.id, { repoId: 'proj', repo: 'acme/proj', number: 3, url: 'https://github.com/acme/proj/pull/3', state: 'OPEN' });
-  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], taskId: task.id, tool: 'claude', post: true }, { name: 'Bea', admin: true, accountId: 'acc-asker' });
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', post: true }, { name: 'Bea', admin: true, accountId: 'acc-asker' });
   assert.ok(typeof got !== 'string', String(got));
   if (typeof got === 'string') return;
-  assert.equal(got.taskId, task.id, 'on the task that owns the pull request');
-  assert.equal((fx.repo.listEvents(task.id).find((e) => e.kind === 'pr.review')!.data as { account?: string }).account, 'acc-asker');
+  assert.notEqual(got.taskId, task.id, 'a review task of its own, not the task that owns the pull request');
+  const id = got.taskId;
+  assert.equal((fx.repo.listEvents(id).find((e) => e.kind === 'pr.review')!.data as { account?: string }).account, 'acc-asker');
   await until('the reviewer to work', () => fx.workers.get(got.workerId!)?.status === 'working');
-  assert.equal(await fx.engine.stop(task.id, ADA), undefined);
-  await fx.waitTask(task.id, (x) => x.status === 'waiting' && x.waitingReason === 'stopped', 'the stop', 20_000);
+  assert.equal(await fx.engine.stop(id, ADA), undefined);
+  await fx.waitTask(id, (x) => x.status === 'waiting' && x.waitingReason === 'stopped', 'the stop', 20_000);
   await until('the stopped reviewer to rest', () => ['idle', 'done'].includes(fx.workers.get(got.workerId!)?.status ?? ''));
   fx.setRules([MAIN('Fine.\nREVIEW: APPROVED')]);
-  assert.equal(await fx.engine.retry(task.id, { name: 'Cy', admin: true, accountId: 'acc-other' }), undefined);
-  await fx.waitTask(task.id, inReview, 'the review column', 30_000);
+  assert.equal(await fx.engine.retry(id, { name: 'Cy', admin: true, accountId: 'acc-other' }), undefined);
+  await fx.waitTask(id, inReview, 'the review column', 30_000);
   await until('the posting', () => calls.length === 1);
   assert.equal(calls[0].account, 'acc-asker');
+  assert.equal(fx.repo.listEvents(task.id).filter((e) => e.kind === 'pr.review').length, 0, 'nothing was written to the owning task');
 });
