@@ -64,7 +64,7 @@ Look at the ones that are there (open the image files) and check that they show 
     vars: {
       prs: 'The pull requests, one per line: owner/repo#number, its title, its branch, its URL, and the ref its head was fetched as',
       project: 'The project’s name',
-      task: 'A line naming the kanban task they belong to; empty when they are not one task’s',
+      task: 'Always empty: a review knows nothing of the task that made the pull requests (kept so customised prompts still resolve)',
       repos: 'The agent’s worktrees of the repositories, on their base branches',
       imagesDir: 'The folder the pictures of a UI go in (absolute path); stays empty when no UI changed',
       reportFile: 'The file the tester writes its test report in (absolute path)',
@@ -75,14 +75,12 @@ Look at the ones that are there (open the image files) and check that they show 
     text: `Test what these pull requests change in the project {{project}} before they are reviewed. Your job is to find out whether what they change works for whoever uses it: a user of a UI, a caller of an API, a person running a tool. Pictures, when there are any, are evidence, not the goal. Nobody has run their code yet, and a reviewer reads your report next.
 {{prs}}
 
-{{task}}
-
 Your workspace, a fresh worktree of each repository, on the target branch of the first pull request listed in it (the lines above say which; the configured base branch when that is not known), so what you test is as it is before the pull requests:
 {{repos}}
 
 How to test each pull request:
 1. Read it first (gh pr view <url> --comments, and its diff) and work out what it changes: views of a UI, endpoints of an API, a command-line tool, a job or something else. Write a short test plan: for each change the path a user or caller takes and the outcome you expect, and the functions next to the change that it could break. What is tested and how is decided first by the project's pull-request review instructions below; where they do not say, by the change itself.
-2. Put the pull request's head in a worktree of its own, inside your workspace folder, with HEAD detached at it: git worktree add --detach ./pr-<number> <the ref named on its line above>. These detached worktrees (a pull request's head, and its target when that is not what your workspace starts from) are allowed here; they are the only checkouts you make. If that ref is missing, git fetch origin pull/<number>/head and use FETCH_HEAD in its place. Never create, move or delete a branch, never commit, and leave the branch of your workspace as it is. Install what the change needs there and start it.
+2. Put the pull request's head in a worktree of its own, inside your workspace folder, with HEAD detached at it: git worktree add --detach ./pr-<number> <the ref named on its line above>. These detached worktrees (a pull request's head, and its target when that is not what your workspace starts from) are allowed here; they are the only checkouts you make. When its line says the head is not fetched, or that ref is missing, run the fetch command its line gives and use FETCH_HEAD in its place (git worktree add --detach ./pr-<number> FETCH_HEAD). Never create, move or delete a branch, never commit, and leave the branch of your workspace as it is. Install what the change needs there and start it.
 3. Go through the test plan the way the change is used, and check each outcome with an assertion. Test as deep as the change is large, the most important paths first; you are not testing the whole project.
    - A UI (a page, a dialog, a component, its layout, its styles or the behaviour behind them): use a real browser with real user actions (click, type, submit, keyboard). Check the path that should work, the error and edge cases (empty and invalid input), save, reload and check the value is still there when the pull request touches saving, a narrow window when it touches layout, and the browser's console errors and failed requests on the way. Changing the page with a script is no proof that a user's action works. Use the kanban-ui-screenshots skill if it is available to you, with its flow runner and assertions (its references/ui-testing.md), not only its screenshots; else whatever the project itself has for driving its UI (its dev server and a headless browser, its end-to-end tests, a storybook).
    - An API: start the service and call the changed endpoints with real HTTP requests: the request that should succeed, invalid input, missing or insufficient credentials, and a resource that does not exist. Check the status codes and the response bodies, and read the data back with a follow-up request when the pull request touches saving.

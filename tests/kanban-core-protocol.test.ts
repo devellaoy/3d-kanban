@@ -140,6 +140,8 @@ test('good messages come through rebuilt, without anything the validator did not
   assert.deepEqual(good({ t: 'kanban.secrets.jira.remove', id: 'jc-1' }), { t: 'kanban.secrets.jira.remove', id: 'jc-1' });
   assert.deepEqual(good({ t: 'kanban.secrets.jira.test', id: 'jira' }), { t: 'kanban.secrets.jira.test', id: 'jira' });
   assert.deepEqual(good({ t: 'kanban.pr.review', project: 'web', prs: [{ repo: 'acme/web', number: 1 }, { repo: 'ACME/web', number: 1 }, { repo: 'acme/api', number: 2 }] }), { t: 'kanban.pr.review', project: 'web', prs: [{ repo: 'acme/web', number: 1 }, { repo: 'acme/api', number: 2 }] });
+  // An old browser tab may still send a taskId with a review: it is dropped, never refused.
+  assert.deepEqual(good({ t: 'kanban.pr.review', project: 'web', prs: [{ repo: 'acme/web', number: 1 }], taskId: 3, post: true }), { t: 'kanban.pr.review', project: 'web', prs: [{ repo: 'acme/web', number: 1 }], post: true });
   assert.deepEqual(good({ t: 'kanban.pr.brief', project: 'web', prs: [{ repo: 'acme/web', number: 1 }], taskId: 3 }), { t: 'kanban.pr.brief', project: 'web', prs: [{ repo: 'acme/web', number: 1 }], taskId: 3 });
   assert.deepEqual(good({ t: 'kanban.pr.bundle', project: 'web', branch: 'gh-1/x' }), { t: 'kanban.pr.bundle', project: 'web', branch: 'gh-1/x' });
   assert.deepEqual(good({ t: 'kanban.pr.owner', project: 'web', repo: 'acme/web', number: 7 }), { t: 'kanban.pr.owner', project: 'web', repo: 'acme/web', number: 7 });

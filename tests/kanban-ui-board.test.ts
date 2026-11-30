@@ -213,28 +213,27 @@ test('the PR picker lists this PR once, then its bundle, then the others, withou
   assert.deepEqual(rows.rest.map((r) => `${r.repo}#${r.number}`), ['acme/docs#1']);
 });
 
-test("the PR picker's review is always a kanban task request, with the two ticks; a UI test gets a task of its own", () => {
+test("the PR picker's review is always a new kanban task request with no task id, with the two ticks", () => {
   const item = (repo: string, number: number, taskId?: number) => ({ repo, number, url: 'u', title: 't', state: 'OPEN' as const, ...(taskId !== undefined ? { taskId } : {}) });
   const bundle = [item('acme/web', 5, 3), item('Acme/Api', 9, 3)];
   const all = [...bundle, item('acme/docs', 1)];
   const off = { post: false, uiTest: false };
-  assert.deepEqual(reviewRequest('p1', ['acme/web#5'], all, bundle, off), { t: 'kanban.pr.review', project: 'p1', prs: [{ repo: 'acme/web', number: 5 }], taskId: 3, post: false, uiTest: false }, 'just this PR is a kanban review too');
-  assert.deepEqual(reviewRequest('p1', ['acme/web#5', 'acme/api#9'], all, bundle, { post: true, uiTest: false }), {
+  assert.deepEqual(reviewRequest('p1', ['acme/web#5'], all, off), { t: 'kanban.pr.review', project: 'p1', prs: [{ repo: 'acme/web', number: 5 }], post: false, uiTest: false }, 'just this PR is a kanban review too');
+  assert.deepEqual(reviewRequest('p1', ['acme/web#5', 'acme/api#9'], all, { post: true, uiTest: false }), {
     t: 'kanban.pr.review',
     project: 'p1',
     prs: [
       { repo: 'acme/web', number: 5 },
       { repo: 'Acme/Api', number: 9 },
     ],
-    taskId: 3,
     post: true,
     uiTest: false,
   });
-  const ui = reviewRequest('p1', ['acme/web#5', 'acme/api#9'], all, bundle, { post: false, uiTest: true });
-  assert.equal('taskId' in ui, false, 'a review that tests the UI never goes into the bundle\'s task');
+  const ui = reviewRequest('p1', ['acme/web#5', 'acme/api#9'], all, { post: false, uiTest: true });
+  assert.equal('taskId' in ui, false);
   assert.equal(ui.uiTest, true);
-  assert.equal('taskId' in reviewRequest('p1', ['acme/web#5', 'acme/docs#1'], all, bundle, off), false, 'a mix of tasks is a new task');
-  assert.deepEqual(reviewRequest('p1', ['acme/web#5', 'acme/gone#2'], all, bundle, off).prs, [{ repo: 'acme/web', number: 5 }], 'a key nothing answers to is left out');
+  assert.equal('taskId' in reviewRequest('p1', ['acme/web#5', 'acme/docs#1'], all, off), false, 'a mix of tasks sends no task either');
+  assert.deepEqual(reviewRequest('p1', ['acme/web#5', 'acme/gone#2'], all, off).prs, [{ repo: 'acme/web', number: 5 }], 'a key nothing answers to is left out');
   assert.deepEqual(briefRequest('p1', ['acme/web#5', 'acme/api#9'], all, bundle), {
     t: 'kanban.pr.brief',
     project: 'p1',

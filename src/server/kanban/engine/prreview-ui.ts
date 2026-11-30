@@ -14,7 +14,7 @@ import { repoSources } from '../projects.js';
 import { reposText, skillPhase, type ComposeExtra } from './compose.js';
 import type { Live, Via } from './live.js';
 import { queuedOf, type RunEffect } from './machine.js';
-import { fetchPrHeads, prKey, prLine, repoOf, trusted, type HeadPr } from './prheads.js';
+import { fetchPrHeads, headFetchCommand, prKey, prLine, repoOf, trusted, type HeadPr } from './prheads.js';
 import type { PrReviewDeps } from './prreview-launch.js';
 import { slot, slotPatch } from './slot.js';
 import { typeable } from './turnhold.js';
@@ -59,18 +59,23 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
   // Every head and each repository's first target, fetched while the configured bases are, all bounded.
   const headsP = fetchPrHeads(def, testable, d.git, true, d.headsMs);
   await d.freshBase(floor, def, involved);
+  const heads = await headsP; // before the desk is picked: no await between picking it and the hire (see PrReviews.launch)
   const desk = nextFreeSeat((id) => floor.workers.deskOccupied(id), floor.workers.wing?.() ?? 0, floor.workers.removed?.())?.id;
   if (!desk) {
     d.finishRun(run.id, task.project, { status: 'interrupted', error: 'There was no free desk for its tester' });
     return { queued: d.noRoom(floor, undefined, undefined, 'implementer') ?? "Queued: there's no free desk on the floor for its worker. It starts by itself when one frees." };
   }
 
-  const heads = await headsP;
   const note = (p: HeadPr) => {
     const got = heads.fetched.get(prKey(p));
     const repo = repoOf(def, p);
     const start = repo ? heads.uiBases[path.resolve(repo.dir)] : undefined;
-    const head = got ? `its head is fetched as origin/${got.ref}` : `its head is not fetched: git fetch origin pull/${p.number}/head, then FETCH_HEAD is its head`;
+    // The way to the head by hand is the host's own (GitHub's pull ref, elsewhere the head branch): the line gives it, the prompt only points at the line.
+    const cmd = headFetchCommand(repo, p);
+    const byHand = cmd ? `${cmd}, then FETCH_HEAD is its head` : undefined;
+    const head = got ? `its head is fetched as origin/${got.ref}${byHand ? ` (if that ref is missing: ${byHand})` : ''}`
+      : byHand ? `its head is not fetched: ${byHand}`
+      : 'its head is not fetched, and the office has no command to give for it: fetch its head branch from origin yourself (git fetch origin <its branch>), then FETCH_HEAD is its head';
     const target = !p.base ? 'its target branch is not known, so your workspace is on the configured base branch'
       : p.base === start ? `it targets ${p.base}, which your workspace starts from (origin/${p.base})`
       : `it targets ${p.base}, ${start ? `not ${start} that your workspace starts from` : 'and your workspace is on the configured base branch'}: ${start ? '' : 'unless that is the same branch, '}take its "before" pictures in a worktree of its own target, ${heads.targets.has(prKey(p)) ? '' : `git fetch origin ${p.base}, then `}git worktree add --detach ./base-${p.number} origin/${p.base}`;
@@ -83,7 +88,6 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
   const x: ComposeExtra = {
     phase: 'implement', // the tester ends its turn like an implementer: the work-done line
     prs: prs.join('\n'),
-    prTask: '',
     prRepos: reposText(def, { repoIds: involved, workspace: undefined }, floor.dir),
     prRepoIds: involved,
     text: kept,

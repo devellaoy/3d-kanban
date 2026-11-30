@@ -190,13 +190,13 @@ test('layering: a project override and an office rewrite are what the engine sen
 test('kanban.pr.review: several pull requests at once, editable like the others', (t) => {
   const def = KANBAN_PROMPT_DEFS['kanban.pr.review'];
   assert.deepEqual(Object.keys(def.vars).sort(), ['instructions', 'language', 'project', 'prs', 'repos', 'task']);
-  assert.deepEqual(placeholders(def.text).sort(), ['instructions', 'language', 'project', 'prs', 'repos', 'task']);
+  assert.deepEqual(placeholders(def.text).sort(), ['instructions', 'language', 'project', 'prs', 'repos'], 'the default names no task: a review knows nothing of the task that made the pull requests ({{task}} stays for customised prompts)');
   assert.equal(PROMPTS['kanban.pr.review'].group, 'kanban', 'it is in the office prompt editor');
   const prs = '- acme/api#12 https://github.com/acme/api/pull/12 (branch kanban/uyt-1)\n- acme/web#7 https://github.com/acme/web/pull/7 (branch kanban/uyt-1)';
   const filled = resolveKanbanPrompt('kanban.pr.review', {}, { prs, project: 'Proj', task: '', repos: '- `./proj/`: Proj', instructions: '', language: '' });
   assert.match(filled, /^Review these pull requests in the project Proj together, as one change set:\n- acme\/api#12/);
   assert.doesNotMatch(filled, /\{\{/);
-  assert.doesNotMatch(filled, /\n\n\n/, 'an empty task line goes');
+  assert.doesNotMatch(filled, /\n\n\n/, 'no empty task line is left');
   assert.match(resolveKanbanPrompt('kanban.pr.review', { project: { 'kanban.pr.review': 'Mine: {{prs}}' } }, { prs: 'x', project: 'P', task: '' }), /^Mine: x$/);
   assert.match(resolveKanbanPrompt('kanban.pr.review', { office: { 'kanban.pr.review': { text: 'Office: {{task}}' } } }, { prs: 'x', project: 'P', task: 'Task #3' }), /^Office: Task #3$/);
   // Every default names what it uses (the upstream placeholder test covers the rest).
@@ -1033,7 +1033,7 @@ test('kanban.pr.uiTest.review: a rewritten block without {{report}} gets the rep
 
 test('kanban.pr.uiTest: the UI tester’s prompt names each head, the images folder and the rules, and ends with the UI test contract; the pictures are listed to the reviewers', (t) => {
   const def = KANBAN_PROMPT_DEFS['kanban.pr.uiTest'];
-  assert.deepEqual(placeholders(def.text).sort(), ['imagesDir', 'instructions', 'language', 'project', 'prs', 'reportFile', 'repos', 'task']);
+  assert.deepEqual(placeholders(def.text).sort(), ['imagesDir', 'instructions', 'language', 'project', 'prs', 'reportFile', 'repos']);
   assert.equal(PROMPT_CONTRACT['kanban.pr.uiTest'], 'prUiTest');
   assert.equal(PROMPTS['kanban.pr.uiTest'].group, 'kanban');
   assert.ok(placeholders(KANBAN_PROMPT_DEFS['kanban.pr.uiTest.review'].text).every((n) => ['imagesDir', 'imageList', 'report'].includes(n)));
@@ -1045,7 +1045,7 @@ test('kanban.pr.uiTest: the UI tester’s prompt names each head, the images fol
   const x = { phase: 'implement' as const, prs: '- acme/proj#3 https://github.com/acme/proj/pull/3 — its head is fetched as origin/office-pr/3', prRepos: '- `.`: Proj' };
   const text = compose.build('pr.uitest', floorDef, task, 'claude', dir, x);
   assert.doesNotMatch(text, /\{\{/);
-  for (const part of ['its head is fetched as origin/office-pr/3', `Save the pictures in ${images}`, '<subject>-before.png or <subject>-after.png', 'under its Images tab. When the review is posted on the pull requests, the pictures that show a fault are attached', 'git worktree add --detach', 'git fetch origin pull/<number>/head', 'Never create, move or delete a branch, never commit', 'is from a fork is not tested', "Don't commit, push or change any file of the repositories", 'stop every process you started', 'say so in your report and end', 'Use test data and test accounts only', 'Test what these pull requests change', 'real user actions', `Write the report to ${report} as you go`, '## Test report', 'a shared or production backend']) assert.ok(text.includes(part), part);
+  for (const part of ['its head is fetched as origin/office-pr/3', `Save the pictures in ${images}`, '<subject>-before.png or <subject>-after.png', 'under its Images tab. When the review is posted on the pull requests, the pictures that show a fault are attached', 'git worktree add --detach', 'run the fetch command its line gives and use FETCH_HEAD in its place', 'Never create, move or delete a branch, never commit', 'is from a fork is not tested', "Don't commit, push or change any file of the repositories", 'stop every process you started', 'say so in your report and end', 'Use test data and test accounts only', 'Test what these pull requests change', 'real user actions', `Write the report to ${report} as you go`, '## Test report', 'a shared or production backend']) assert.ok(text.includes(part), part);
   for (const part of ['call the changed endpoints', "the project's pull-request review instructions", 'send nothing that writes there']) assert.ok(text.includes(part), part); // not a UI-only tester: endpoints, the project's say, the shared-backend guard
   assert.ok(text.endsWith(KANBAN_CONTRACTS.prUiTest), 'the UI test contract');
   assert.match(KANBAN_CONTRACTS.prUiTest, /Don't comment on, review, merge or change the pull requests, and attach the pictures \(if you take any\) to none of them/);

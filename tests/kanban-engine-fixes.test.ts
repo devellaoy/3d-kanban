@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { WorkerObservation } from '../src/server/workers.js';
 import { KANBAN_CONTRACTS } from '../src/shared/kanban/prompts.js';
@@ -187,7 +187,13 @@ test('a pull-request review is an engine run: a new investigate task, a reviewer
   assert.ok(prompt.endsWith(KANBAN_CONTRACTS.prReview), 'the PR review contract');
 });
 
-test("a pull-request review of a task's bundle runs on that task and leaves its own worktree alone", async (t) => {
+/** What a review of a task's own pull request must leave alone on that task. */
+const untouched = (fx: Awaited<ReturnType<typeof engineFixture>>, id: number) => {
+  const x = fx.task(id);
+  return JSON.stringify([x.status, x.runState, x.phase, x.workerId, x.reviewerWorkerId, x.workspace, fx.repo.listEvents(id).length, fx.repo.listComments(id).comments.length]);
+};
+
+test("a pull-request review of a task's own pull request is a new task of its own: the task is left alone and the review knows nothing of it", async (t) => {
   const fx = await engineFixture();
   t.after(() => fx.close());
   fx.setRules([
@@ -197,25 +203,74 @@ test("a pull-request review of a task's bundle runs on that task and leaves its 
   const task = fx.newTask({ usePlan: false, useReview: false, ticket: 'UYT-3' });
   await fx.engine.start(task.id, ADA);
   const before = await fx.waitTask(task.id, (x) => x.status === 'review' && x.runState === 'idle', 'the review column', 20_000);
-  // Its bundle: a PR opened from the task's branch (a PR that isn't the task's makes a review task of its own).
-  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 5, branch: before.branch } as never], taskId: task.id }, ADA);
+  const state = untouched(fx, task.id);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 5, branch: before.branch } as never], tool: 'claude' }, ADA);
   assert.ok(typeof got !== 'string', String(got));
   if (typeof got === 'string') return;
-  assert.equal(got.taskId, task.id);
+  assert.notEqual(got.taskId, task.id);
+  assert.equal(fx.task(got.taskId).type, 'investigate');
   const own = path.join(fx.dir, fx.workers.get(got.workerId)!.worktree!.path);
-  const done = await fx.waitTask(task.id, (x) => x.status === 'review' && x.runState === 'idle' && fx.repo.listRuns(task.id).length === 2, 'the review column again', 20_000);
+  const done = await fx.waitTask(got.taskId, (x) => x.status === 'review' && x.runState === 'idle', 'the review task in the review column', 20_000);
   // The reviewer goes home with its own worktree and branch (cleanup all), which git takes a moment to do.
   const branchLeft = () => git(fx.dir, 'branch', '--list', 'office/*').includes(path.basename(own));
   for (let i = 0; i < 100 && (existsSync(own) || branchLeft()); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(!existsSync(own), "the reviewer's own worktree went with it");
-  assert.deepEqual(done.workspace, before.workspace, "the task's worktree is untouched");
-  assert.ok(existsSync(path.join(fx.dir, done.workspace!.worktree.path)));
-  assert.equal(done.workerId, before.workerId, 'the implementer stays');
-  assert.equal(fx.repo.listRuns(task.id)[1].verdict, 'changes_requested');
+  assert.equal(untouched(fx, task.id), state, 'nothing changed on the task that owns the pull request');
+  assert.deepEqual(fx.task(task.id).workspace, before.workspace, "the task's worktree is untouched");
+  assert.ok(existsSync(path.join(fx.dir, before.workspace!.worktree.path)));
+  assert.equal(fx.repo.listRuns(task.id).length, 1, 'no run was added to it');
+  assert.equal(fx.repo.listRuns(got.taskId)[0].verdict, 'changes_requested');
   const prompt = promptOf(fx.invocations().find((i) => promptOf(i) && /Review these pull requests/.test(promptOf(i)!))!)!;
-  assert.match(prompt, new RegExp(`They are kanban task #${task.id}'s: Fix the login redirect \\(UYT-3\\)`));
-  // The request is kept on the task, for a Retry to review the same pull requests again.
-  assert.equal(fx.repo.listEvents(task.id).filter((e) => e.kind === 'pr.review').length, 1);
+  assert.ok(!prompt.includes(`kanban task #${task.id}`) && !prompt.includes('They are kanban task') && !prompt.includes(before.title), 'the reviewer is told nothing of the task');
+  const mention = new RegExp(`#${task.id}\\b`);
+  assert.ok(!mention.test(done.description), 'its description does not name the task');
+  assert.ok(![...fx.repo.listComments(got.taskId).comments.map((c) => c.text), ...fx.repo.listEvents(got.taskId).map((e) => JSON.stringify(e.data))].some((x) => mention.test(x)), 'nor do its comments and events');
+  // The review task's own ticket is only what its pull requests name: nothing is inherited from the task (UYT-3).
+  assert.notEqual(done.ticket, 'UYT-3');
+  const plain = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 6, title: 'Plain fix', branch: 'feat/plain' } as never], tool: 'claude' }, ADA);
+  assert.ok(typeof plain !== 'string', String(plain));
+  if (typeof plain !== 'string') assert.equal(fx.task(plain.taskId).ticket, undefined, 'no ticket in the title or branch: none');
+  const named = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 7, title: 'ABC-12 fix', branch: 'feat/named' } as never], tool: 'claude' }, ADA);
+  assert.ok(typeof named !== 'string', String(named));
+  if (typeof named !== 'string') assert.equal(fx.task(named.taskId).ticket, 'ABC-12');
   // Refused for a project that doesn't exist.
   assert.match(String(await fx.engine.reviewPrs({ project: 'nope', prs: [{ repo: 'acme/proj', number: 5 }] }, ADA)), /no project/);
 });
+
+for (const when of ['running', 'on hold'] as const) {
+  test(`a review of a task's own pull request while the task is ${when} starts, as a task of its own, and leaves the task as it is`, async (t) => {
+    const fx = await engineFixture();
+    t.after(() => fx.close());
+    // The implementer of the running case holds its turn until the checks are over (no timing: a gate file).
+    const release = path.join(fx.root, 'release-implementer');
+    fx.setRules([
+      { when: 'Implement kanban task', reply: 'Done.', commit: 'Work', ...(when === 'running' ? { submitReleaseFile: release } : {}) },
+      { when: 'Review these pull requests', reply: 'Fine.\n\nREVIEW: APPROVED' },
+    ]);
+    const task = fx.newTask({ usePlan: false, useReview: false });
+    assert.equal(await fx.engine.start(task.id, ADA), undefined);
+    if (when === 'running') await fx.waitTask(task.id, (x) => x.runState === 'running' && !!x.workerId, 'the implementer running');
+    else {
+      await fx.waitTask(task.id, (x) => x.status === 'review' && x.runState === 'idle', 'the review column', 20_000);
+      assert.equal(await fx.engine.hold!(task.id, ADA, {}), undefined);
+      await fx.waitTask(task.id, (x) => x.status === 'on_hold', 'held');
+    }
+    const state = untouched(fx, task.id);
+    const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 5, branch: fx.task(task.id).branch } as never], tool: 'claude' }, ADA);
+    assert.ok(typeof got !== 'string', String(got));
+    if (typeof got === 'string') return;
+    assert.notEqual(got.taskId, task.id);
+    await fx.waitTask(got.taskId, (x) => x.status === 'review' && x.runState === 'idle', 'the review done', 20_000);
+    if (when === 'running') {
+      assert.equal(fx.task(task.id).runState, 'running', 'the implementer is still at it');
+      assert.equal(fx.task(task.id).status, 'in_progress');
+      assert.equal(untouched(fx, task.id), state);
+      writeFileSync(release, '');
+      await fx.waitTask(task.id, (x) => x.status === 'review' && x.runState === 'idle', 'the implementer done, once let go', 20_000);
+    } else {
+      assert.equal(untouched(fx, task.id), state);
+      assert.equal(fx.task(task.id).status, 'on_hold');
+    }
+  });
+}
+

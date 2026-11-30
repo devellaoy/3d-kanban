@@ -14,10 +14,10 @@ export const PR_LINK_MAX = PR_REVIEW_MAX;
 export type PrClientMsg =
   /**
    * A review of several pull requests together: answered with kanban.ok {taskId, workerId} (the
-   * review's task and its reviewer). `post` posts the finished review on the PRs; `uiTest` also has
+   * review's own new task and its reviewer; it names no task of its own). `post` posts the finished review on the PRs; `uiTest` also has
    * an implementer test their UI.
    */
-  | Req<{ t: 'kanban.pr.review'; project: string; prs: PrRef[]; taskId?: number; tool?: KanbanTool; model?: string; effort?: KanbanEffort; post?: boolean; uiTest?: boolean }>
+  | Req<{ t: 'kanban.pr.review'; project: string; prs: PrRef[]; tool?: KanbanTool; model?: string; effort?: KanbanEffort; post?: boolean; uiTest?: boolean }>
   /** The meeting form's preset for a review panel of several PRs (the prompt, the title and the PR of the project's own repository); answered with kanban.pr.brief. Starts nothing. */
   | Req<{ t: 'kanban.pr.brief'; project: string; prs: PrRef[]; taskId?: number }>
   /** The pull requests that belong together (open and draft ones; merged and closed too with includeClosed); answered with kanban.pr.bundle. */
@@ -94,7 +94,7 @@ type Bare<T> = T extends unknown ? Omit<T, 'rid'> : never;
 export function parsePrMsg(t: PrClientMsg['t'], r: Obj): Bare<PrClientMsg> {
   switch (t) {
     case 'kanban.pr.review': {
-      const taskId = r.taskId === undefined ? undefined : id(r.taskId, 'taskId');
+      // An old browser tab may still send `taskId`: a review is never a task's, so the field is dropped.
       const tool = optOneOf(r.tool, 'tool', KANBAN_TOOLS);
       const mdl = model(r.model);
       const effort = optOneOf(r.effort, 'effort', KANBAN_EFFORTS);
@@ -102,7 +102,6 @@ export function parsePrMsg(t: PrClientMsg['t'], r: Obj): Bare<PrClientMsg> {
         t,
         project: project(r.project),
         prs: prRefs(r.prs),
-        ...(taskId !== undefined ? { taskId } : {}),
         ...(tool ? { tool } : {}),
         ...(mdl ? { model: mdl } : {}),
         ...(effort ? { effort } : {}),

@@ -438,9 +438,9 @@ export function pickerRows(self: PrRef & { title: string; url: string }, bundle:
 }
 
 /**
- * The task a review of the picked PRs (their refKeys) goes into: the one task every picked PR is a
- * bundle item of. PRs of different tasks, or any PR of no task the bundle knows (one of the other
- * open PRs, say), give none, and the review is a new task of its own.
+ * The task the panel's brief (kanban.pr.brief) names: the one task every picked PR (their refKeys)
+ * is a bundle item of. PRs of different tasks, or any PR of no task the bundle knows (one of the
+ * other open PRs, say), give none. A kanban review never uses it: that is always a task of its own.
  */
 export function reviewTaskOf(picked: Iterable<string>, bundle: KanbanPrBundleItem[]): number | undefined {
   let taskId: number | undefined;

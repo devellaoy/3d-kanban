@@ -346,11 +346,11 @@ Do what the comment asks. Commit any changes locally as before (never push unles
   'kanban.pr.review': {
     group: 'kanban',
     label: 'Review pull requests together',
-    used: "Sent to the reviewer of a pull-request review (the PR window's Review button, or a task's pull requests): one or several pull requests, reviewed as one change set. The reviewer's worktree has the first pull request of each repository checked out (the {{prs}} lines say which, and how to read the others); the review settings' additional reviewers take part, and when the review is posted on the pull requests the office adds a block asking for a reply an outside reader can follow. The office appends the pull-request review contract.",
+    used: "Sent to the reviewer of a pull-request review (the PR window's Review button, also from a task's pull requests): one or several pull requests, reviewed as one change set by a review task of its own, which knows nothing of the task that made them. The reviewer's worktree has the first pull request of each repository checked out (the {{prs}} lines say which, and how to read the others); the review settings' additional reviewers take part, and when the review is posted on the pull requests the office adds a block asking for a reply an outside reader can follow. The office appends the pull-request review contract.",
     vars: {
       prs: 'The pull requests, one per line: owner/repo#number, its title, its branch and its URL, then whether it is checked out in the reviewer’s worktree (with the diff command to read it) or is to be read with gh pr diff',
       project: TASK_VARS.project,
-      task: 'A line naming the kanban task they belong to (its number and title); empty when they are not one task’s',
+      task: 'Always empty: a review knows nothing of the task that made the pull requests (kept so customised prompts still resolve)',
       repos: "The reviewer's own worktrees of the repositories",
       instructions: TASK_VARS.instructions,
       language: TASK_VARS.language,
@@ -358,8 +358,6 @@ Do what the comment asks. Commit any changes locally as before (never push unles
     needs: ['prs'],
     text: `Review these pull requests in the project {{project}} together, as one change set:
 {{prs}}
-
-{{task}}
 
 Your workspace, fresh worktrees of the repositories (a pull request marked as checked out above is the code in its repository's worktree: read its change there with the diff command given on its line; any other is read with gh pr diff):
 {{repos}}

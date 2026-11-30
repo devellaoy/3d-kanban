@@ -1,5 +1,5 @@
-// A pull-request review's start (phase pr-review): the task it runs on (or a new investigate task for it), and the run
-// that hires its reviewer in a worktree of each repository the pull requests are in. Split out of the orchestrator like
+// A pull-request review's start (phase pr-review): the new investigate task it always runs on (it knows nothing of any
+// task that made the pull requests), and the run that hires its reviewer in a worktree of each repository the pull requests are in. Split out of the orchestrator like
 // Holds; the engine's own state reaches it through the small `PrReviewDeps` interface.
 
 import type { FloorDef } from '../../building.js';
@@ -79,14 +79,14 @@ export class PrReviews {
   constructor(private d: PrReviewDeps) {}
 
   /**
-   * Several pull requests reviewed together, as a run of its own (phase pr-review): on the task the
-   * request names, or on a new investigate task for it. The request comes checked (KanbanPullsApi.review);
+   * Several pull requests reviewed together, as a run of its own (phase pr-review) on a new investigate task made
+   * for it, never on a task that owns the pull requests. The request comes checked (KanbanPullsApi.review);
    * this checks only what the engine itself needs.
    */
   review(req: KanbanPrReviewRequest, who: KanbanCaller): Promise<{ taskId: number; workerId?: string } | string> {
     // An identical request (a second click, a retry of a request the browser gave up on) while this one starts, or within a minute of it, is answered with
     // the same task: no second review is made. Another set of pull requests, or other choices, is another review; a refusal is forgotten at once.
-    const key = JSON.stringify([req.project, req.prs.map((p) => `${p.repo.toLowerCase()}#${p.number}`).sort(), req.taskId ?? null, !!req.post, !!req.uiTest, req.tool ?? null, req.model ?? null, req.effort ?? null, who.accountId ?? who.name]);
+    const key = JSON.stringify([req.project, req.prs.map((p) => `${p.repo.toLowerCase()}#${p.number}`).sort(), !!req.post, !!req.uiTest, req.tool ?? null, req.model ?? null, req.effort ?? null, who.accountId ?? who.name]);
     const now = this.d.now();
     for (const [k, v] of this.asked) if (v.at !== undefined && now - v.at > ASKED_MS) this.asked.delete(k);
     const known = this.asked.get(key);
@@ -105,14 +105,11 @@ export class PrReviews {
     if (isFolderProject(def)) return 'A folder project has no pull requests to review';
     if (!req.prs.length) return 'Pick at least one pull request';
     const labels = req.prs.map((p) => `${p.repo}#${p.number}`);
-    const target = this.taskFor(req, def, who);
-    if (typeof target === 'string') return target;
-    const { taskId, named, created } = target;
-    const request: KanbanPrReviewRequest = { project: req.project, prs: req.prs, ...(named !== undefined ? { taskId: named } : {}), ...(req.tool ? { tool: req.tool } : {}), ...(req.model ? { model: req.model } : {}), ...(req.effort ? { effort: req.effort } : {}), ...(req.post ? { post: true } : {}), ...(req.uiTest ? { uiTest: true } : {}) };
+    const { id: taskId } = this.createReviewTask(req, def, who);
+    const request: KanbanPrReviewRequest = { project: req.project, prs: req.prs, ...(req.tool ? { tool: req.tool } : {}), ...(req.model ? { model: req.model } : {}), ...(req.effort ? { effort: req.effort } : {}), ...(req.post ? { post: true } : {}), ...(req.uiTest ? { uiTest: true } : {}) };
     // A fork's pull request is never checked out or run: with every one a fork's there is nothing to test, and the review starts directly.
     const ui = !!request.uiTest && (req.prs as ReviewedPr[]).some(trusted);
     const err = await this.d.op(taskId, async (task) => {
-      if (this.d.running(task.id)) return 'Stop it first: it is running';
       // Who asked is kept beside the request: the review is posted as them, and a Retry keeps it.
       this.d.ctx.repo.appendEvent(task.id, 'pr.review', { by: who.name, prs: labels, request, ...(who.accountId ? { account: who.accountId } : {}) });
       if (request.uiTest && !ui) this.d.note(task, 'No pull request of this review is confirmed not to be from a fork, and the office never checks out or runs code that might be a fork\'s, so there is nothing to test: the review starts without it.');
@@ -128,7 +125,7 @@ export class PrReviews {
     const info = workerId ? this.d.ctx.floor(req.project)?.workers.get(workerId) : undefined;
     if (err || !task || !workerId || !info) {
       // A review task that never got its reviewer is no use to anyone: it goes again.
-      if (created && task && !this.d.running(task.id)) {
+      if (task && !this.d.running(task.id)) {
         this.d.ctx.repo.deleteTask(task.id);
         this.d.ctx.broadcast({ t: 'kanban.task.removed', id: task.id, project: task.project }, task.project);
       }
@@ -148,76 +145,36 @@ export class PrReviews {
     return [...this.d.ctx.repo.listEvents(taskId)].reverse().find((x) => x.kind === 'pr.review')?.data as { request?: KanbanPrReviewRequest; account?: string } | undefined;
   }
 
-  /**
-   * The task a review goes into: the one the request names when every pull request is its, else a new
-   * investigate task of its own, so one task's findings and column aren't another's. Or why it can't.
-   */
-  taskFor(req: KanbanPrReviewRequest, def: FloorDef, who: KanbanCaller): { taskId: number; named?: number; created?: KanbanTask } | string {
-    const { repo } = this.d.ctx;
+  /** The investigate task every review runs on, new for it: its findings and column are its own, and it knows nothing of the task that made the pull requests. */
+  private createReviewTask(req: KanbanPrReviewRequest, def: FloorDef, who: KanbanCaller): KanbanTask {
     const labels = req.prs.map((p) => `${p.repo}#${p.number}`);
-    let created: KanbanTask | undefined;
-    let named = req.taskId;
-    let mixed: string | undefined;
-    // A review that is tested first is always a task of its own: the pictures are kept with it, and a task whose pull requests the office opened would have them added to those pull requests (see checkScreenshots).
-    if (req.uiTest && named !== undefined) {
-      mixed = `This review was asked for on task #${named} and is tested too. Its pictures are kept with the review, not put in a pull request's description, so it is a review task of its own and task #${named} is left alone.`;
-      named = undefined;
-    }
-    if (named !== undefined) {
-      const t = repo.getTask(named);
-      if (!t || t.project !== req.project) return `There's no task #${named} in this project`;
-      const theirs = (req.prs as ReviewedPr[]).filter((p) => !this.prOfTask(t, def, p));
-      if (theirs.length) {
-        const whose = theirs.map((p) => {
-          const ids = repo.tasksOfPr(p.repo, p.number).filter((id) => id !== t.id);
-          return `${p.repo}#${p.number} ${ids.length ? `is ${ids.map((id) => `#${id}`).join(', ')}'s` : 'belongs to no task the kanban knows'}`;
-        });
-        mixed = `This review was asked for on task #${t.id}, but not every pull request is its (${whose.join('; ')}), so it is a review task of its own.`;
-        named = undefined;
-      }
-    }
-    if (named === undefined) {
-      const review = this.d.ctx.settings.effectiveReview(req.project);
-      const involved = projectRepos(def).filter((r) => r.primary || (r.kind === 'git' && r.remote && req.prs.some((p) => sameRepo(r.remote!, p.repo))));
-      const ticket = this.commonTicket(req.prs as ReviewedPr[]);
-      created = repo.createTask({
-        project: req.project,
-        title: clip(`PR review: ${labels.join(', ')}`, 100),
-        description: `A review of these pull requests together:\n${(req.prs as ReviewedPr[]).map((p) => `- ${p.repo}#${p.number}${p.title ? ` ${p.title}` : ''}${p.url ? ` (${p.url})` : ''}`).join('\n')}`,
-        type: 'investigate',
-        ...(ticket ? { ticket } : {}),
-        repoIds: involved.map((r) => r.id),
-        tool: req.tool ?? review.tool,
-        usePlan: false,
-        planApproval: 'auto',
-        useReview: false,
-        createdBy: who.name,
-        ...(who.accountId ? { createdByAccount: who.accountId } : {}),
-        startedAt: this.d.now(),
-        flags: { descriptionLocked: true },
-      });
-      this.d.pushTask(created);
-      if (mixed) this.d.note(created, mixed);
-    }
-    return { taskId: created?.id ?? named!, ...(named !== undefined ? { named } : {}), ...(created ? { created } : {}) };
+    const review = this.d.ctx.settings.effectiveReview(req.project);
+    const involved = projectRepos(def).filter((r) => r.primary || (r.kind === 'git' && r.remote && req.prs.some((p) => sameRepo(r.remote!, p.repo))));
+    const ticket = this.commonTicket(req.prs as ReviewedPr[]);
+    const created = this.d.ctx.repo.createTask({
+      project: req.project,
+      title: clip(`PR review: ${labels.join(', ')}`, 100),
+      description: `A review of these pull requests together:\n${(req.prs as ReviewedPr[]).map((p) => `- ${p.repo}#${p.number}${p.title ? ` ${p.title}` : ''}${p.url ? ` (${p.url})` : ''}`).join('\n')}`,
+      type: 'investigate',
+      ...(ticket ? { ticket } : {}),
+      repoIds: involved.map((r) => r.id),
+      tool: req.tool ?? review.tool,
+      usePlan: false,
+      planApproval: 'auto',
+      useReview: false,
+      createdBy: who.name,
+      ...(who.accountId ? { createdByAccount: who.accountId } : {}),
+      startedAt: this.d.now(),
+      flags: { descriptionLocked: true },
+    });
+    this.d.pushTask(created);
+    return created;
   }
 
-  /** Whether a pull request is the task's: linked to it (pr_links), or opened from its branch in that repository. */
-  private prOfTask(task: KanbanTask, def: FloorDef, p: ReviewedPr): boolean {
-    const r = projectRepos(def).find((x) => x.kind === 'git' && !!x.remote && sameRepo(x.remote, p.repo));
-    if (task.prs.some((k) => k.number === p.number && (k.repo ? sameRepo(k.repo, p.repo) : k.repoId === r?.id))) return true;
-    if (!r || !p.branch) return false;
-    return (this.d.ctx.repo.repoBranches(task.id)[r.id] ?? task.branch) === p.branch;
-  }
-
-  /** The ticket every one of the pull requests belongs to (their tasks', or named in their titles or branches), if there's one. */
+  /** The ticket every one of the pull requests names in its title or branch, if there's one (never a ticket inherited from a task that made them). */
   private commonTicket(prs: ReviewedPr[]): string | undefined {
     const sets = prs.map((p) => {
       const out = new Set<string>();
-      for (const id of this.d.ctx.repo.tasksOfPr(p.repo, p.number)) {
-        const t = this.d.ctx.repo.getTask(id)?.ticket;
-        if (t) out.add(t);
-      }
       for (const m of `${p.title ?? ''} ${p.branch ?? ''}`.toUpperCase().matchAll(/(?:^|[^A-Z0-9])([A-Z][A-Z0-9]{1,9}-\d+)(?![0-9])/g)) out.add(m[1]);
       return out;
     });
@@ -282,15 +239,16 @@ export class PrReviews {
     // The heads are fetched while the bases are (both bounded: the answer to the browser waits for them).
     const headsP = fetchPrHeads(def, req.prs as ReviewedPr[], this.d.git, false, this.d.headsMs);
     await this.d.freshBase(floor, def, involved);
+    // The pull requests' heads, fetched: the reviewer's worktree is cut from the first one of each repository. Awaited before the desk is picked, so
+    // no await lies between picking it and the hire (two reviews started together would pick the same desk).
+    const heads = await headsP;
     const desk = nextFreeSeat((id) => floor.workers.deskOccupied(id), floor.workers.wing?.() ?? 0, floor.workers.removed?.())?.id;
     if (!desk) {
-      // Taken while its bases were fetched: back to the queue.
+      // Taken while its bases and heads were fetched: back to the queue.
       this.d.finishRun(run.id, task.project, { status: 'interrupted', error: 'There was no free desk for its reviewer' });
       return { queued: this.d.noRoom(floor, undefined, countsWith) ?? "Queued: there's no free desk on the floor for its worker. It starts by itself when one frees." };
     }
-    // The pull requests' heads, fetched: the reviewer's worktree is cut from the first one of each repository.
-    const heads = await headsP;
-    const x: ComposeExtra = { ...this.described(floor, def, task, req, involved, heads, eff.text), focus: review.focus };
+    const x: ComposeExtra = { ...this.described(floor, def, req, involved, heads, eff.text), focus: review.focus };
     this.lines.set(task.id, x.prs ?? '');
     const prompt = typeable(this.d.compose.build('pr.review', def, task, tool, floor.dir, x));
     const by = `${via.who?.name ?? 'Kanban'} (kanban #${task.id})`;
@@ -311,14 +269,12 @@ export class PrReviews {
     return undefined;
   }
 
-  /** What the review's prompts take: the pull requests' lines (how each is to be read), the task they belong to, the worktrees, and the request's post and uiTest. */
-  private described(floor: Floor, def: FloorDef, task: KanbanTask, req: KanbanPrReviewRequest, involved: string[], heads: Awaited<ReturnType<typeof fetchPrHeads>>, text?: string): ComposeExtra {
+  /** What the review's prompts take: the pull requests' lines (how each is to be read), the worktrees, and the request's post and uiTest. */
+  private described(floor: Floor, def: FloorDef, req: KanbanPrReviewRequest, involved: string[], heads: Awaited<ReturnType<typeof fetchPrHeads>>, text?: string): ComposeExtra {
     const prs = (req.prs as ReviewedPr[]).map((p) => `${prLine(p)} — ${readingNote(p, heads, def)}`).join('\n');
-    const attached = req.taskId !== undefined;
     return {
       phase: 'pr-review',
       prs,
-      prTask: attached ? `They are kanban task #${task.id}'s: ${task.title}${task.ticket ? ` (${task.ticket})` : ''}` : '',
       prRepos: reposText(def, { repoIds: involved, workspace: undefined }, floor.dir),
       prRepoIds: involved,
       text,
@@ -393,7 +349,7 @@ export class PrReviews {
   private async coExtra(floor: Floor, def: FloorDef, task: KanbanTask, req: KanbanPrReviewRequest, involved: string[]): Promise<ComposeExtra> {
     const kept = this.lines.get(task.id);
     const heads = kept ? { bases: {}, uiBases: {}, targets: new Set<string>(), fetched: new Map(), checkedOut: new Set<string>() } : await fetchPrHeads(def, req.prs as ReviewedPr[], this.d.git, false, this.d.headsMs);
-    const x = this.described(floor, def, task, req, involved, heads);
+    const x = this.described(floor, def, req, involved, heads);
     return kept ? { ...x, prs: kept } : x;
   }
 

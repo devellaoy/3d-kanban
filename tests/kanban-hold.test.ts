@@ -419,9 +419,11 @@ for (const resumeFirst of [false, true]) {
     const fx = await engineFixture();
     t.after(() => fx.close());
     fx.setRules([IMPLEMENT, { when: 'Review these pull requests', reply: 'Which branch is the base?', ask: 'question' }]);
-    const r = await inReview(fx, { ticket: 'UYT-3' });
-    const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 5, branch: r.branch } as never], taskId: r.id }, ADA);
+    // A review is a task of its own: the scenario runs on it.
+    const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 5, branch: 'feat/x' } as never] }, ADA);
     assert.ok(typeof got !== 'string', String(got));
+    if (typeof got === 'string') return;
+    const r = fx.task(got.taskId);
     await fx.waitTask(r.id, (x) => x.status === 'waiting' && x.waitingReason === 'agent_asking' && x.phase === 'pr-review', 'the reviewer asking', 30_000);
     assert.equal(await fx.engine.hold!(r.id, ADA, {}), undefined);
     const held = await fx.waitTask(r.id, (x) => x.status === 'on_hold' && !x.reviewerWorkerId, 'held, the reviewer gone');
@@ -478,9 +480,11 @@ for (const resumeFirst of [false, true]) {
 /** A PR reviewer has asked something, the task was held and its reviewer is gone; the fake agents answer a later prompt by `then`. */
 async function heldPrReviewAsk(fx: EngineFixture, then: Rule[], patch: Parameters<EngineFixture['newTask']>[0] = {}) {
   fx.setRules([IMPLEMENT, { when: 'Review these pull requests', reply: 'Which branch is the base?', ask: 'question' }]);
-  const r = await inReview(fx, { ticket: 'UYT-3', ...patch });
-  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 5, branch: r.branch } as never], taskId: r.id }, ADA);
+  // The review is a task of its own, created for whoever asked (its owner's account, when there is one).
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 5, branch: 'feat/x' } as never] }, patch.createdByAccount ? { ...ADA, accountId: patch.createdByAccount } : ADA);
   assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') throw new Error(got);
+  const r = fx.task(got.taskId);
   await fx.waitTask(r.id, (x) => x.status === 'waiting' && x.waitingReason === 'agent_asking' && x.phase === 'pr-review', 'the reviewer asking', 30_000);
   assert.equal(await fx.engine.hold!(r.id, ADA, {}), undefined);
   await fx.waitTask(r.id, (x) => x.status === 'on_hold' && !x.reviewerWorkerId, 'held, the reviewer gone');
@@ -577,14 +581,19 @@ test('a PR review\'s Retry gives its reviewer only its own answer: a change requ
   assert.equal(fx.repo.listComments(r.id).comments.some((x) => x.pending), false);
 });
 
-test('never held: a change request typed during a PR review stays for the implementer when the review is stopped and retried', async (t) => {
+test('a task of an older office, whose stored review request names it: the Retry reviews on that task, a change request typed during it stays for the implementer when it is stopped and retried', async (t) => {
   const fx = await engineFixture();
   t.after(() => fx.close());
   fx.setRules([IMPLEMENT, { when: 'Review these pull requests', reply: 'Looks fine.\n\nREVIEW: APPROVED', delayMs: 2500 }]);
   const r = await inReview(fx, { ticket: 'UYT-3' });
-  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ repo: 'acme/proj', number: 5, branch: r.branch } as never], taskId: r.id }, ADA);
-  assert.ok(typeof got !== 'string', String(got));
+  // What an older office left: a review that was run on the implementer's own task, its request still carrying the task's id, then stopped.
+  const prs = [{ repo: 'acme/proj', number: 5, branch: r.branch }];
+  fx.repo.appendEvent(r.id, 'pr.review', { by: 'Ada', prs: ['acme/proj#5'], request: { project: 'proj', prs, taskId: r.id } });
+  fx.repo.createRun({ taskId: r.id, phase: 'pr-review', role: 'reviewer', tool: 'claude', status: 'interrupted' });
+  fx.repo.updateTask(r.id, { status: 'waiting', waitingReason: 'stopped', waitingText: 'Stopped', phase: 'pr-review', runState: 'idle' });
+  assert.equal(await fx.engine.retry(r.id, ADA), undefined);
   await fx.waitTask(r.id, (x) => x.runState === 'running' && !!x.reviewerWorkerId, 'the review running');
+  assert.ok(!prompted(fx, 0, 'Review these pull requests').some((p) => p.includes('They are kanban task')), 'the prompt names no task, whatever the old request says');
   const req = fx.repo.addComment({ taskId: r.id, authorKind: 'user', authorName: 'Ada', text: 'Please also rename the helper.' }).comment;
   await fx.engine.commented(r.id, req.id, ADA);
   assert.equal(fx.task(r.id).pendingMessages.length, 1);

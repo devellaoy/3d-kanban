@@ -1,7 +1,7 @@
 // Before a pull request is reviewed (Review or Review panel in upstream's PR window): which PRs
 // the review takes. The ones that belong with it — the same branch in the project's other
 // repositories, or the same task — come picked (kanban.pr.bundle); any other open PR of the project
-// can be added. A review is always a kanban task (kanban.pr.review), of one PR or of several
+// can be added. A review is always a new kanban task of its own (kanban.pr.review), of one PR or of several
 // together; a panel on several opens the meeting form with the office's brief (kanban.pr.brief), and
 // on just this one keeps upstream's own form.
 
@@ -111,9 +111,9 @@ export function openReviewPicker(net: Net, pull: GhPull, mode: PickerMode, singl
     count.textContent = `${picked.size} selected`;
   };
 
-  /** The kanban's review of the PRs `keys` names: a kanban task (one task's PRs keep their task). */
+  /** The kanban's review of the PRs `keys` names: a new kanban task of its own, whichever task the PRs belong to. */
   const review = async (keys: Set<string>, button: HTMLButtonElement) => {
-    const req = reviewRequest(project, keys, [self, ...bundle, ...others()], bundle, { post: post.box.checked, uiTest: uiTest.box.checked });
+    const req = reviewRequest(project, keys, [self, ...bundle, ...others()], { post: post.box.checked, uiTest: uiTest.box.checked });
     const ok = await run(() => api.request<KanbanOk>(req, REVIEW_WAIT_MS).catch((err: Error) => Promise.reject(new Error(reviewFailure(err.message)))), button);
     if (!ok) return;
     modal.close();

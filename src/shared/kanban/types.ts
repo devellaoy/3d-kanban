@@ -520,16 +520,11 @@ export interface PrRef {
   number: number;
 }
 
-/**
- * A review of several pull requests at once: picked one by one (any of the project's repositories),
- * or a task's bundle (see KanbanPrBundleKey). Every PR must be in one of the project's repositories.
- */
+/** A review of several pull requests at once (each in one of the project's repositories): always a new task of its own, naming no task and writing nothing to the one that owns the PRs. */
 export interface KanbanPrReviewRequest {
   /** The floor id. */
   project: string;
   prs: PrRef[];
-  /** The kanban task they belong to, when the review is of a task's bundle. */
-  taskId?: number;
   tool?: KanbanTool;
   model?: string;
   effort?: KanbanEffort;
@@ -538,6 +533,9 @@ export interface KanbanPrReviewRequest {
   /** Also have an implementer agent test the pull requests' UI and save pictures to the task's images. */
   uiTest?: boolean;
 }
+
+/** The review panel's brief for some pull requests (starts nothing): `taskId` is the task the panel is opened from. */
+export interface KanbanPrBriefRequest { project: string; prs: PrRef[]; taskId?: number }
 
 /** How a bundle of related pull requests is found in a project: one task's PRs, or those sharing a branch or a ticket. */
 export type KanbanPrBundleKey = { taskId: number } | { branch: string } | { ticket: string };

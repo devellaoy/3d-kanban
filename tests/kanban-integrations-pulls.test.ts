@@ -84,7 +84,7 @@ test('a review of several PRs: each must be one of the project’s repositories�
   assert.match(String(await parts.checkReview({ project: 'web', prs: [{ repo: 'o/other', number: 1 }] })), /o\/other isn't one of the project's repositories \(o\/web, o\/api\)/);
   assert.match(String(await parts.checkReview({ project: 'web', prs: [{ repo: 'o/api', number: 404 }] })), /o\/api has no pull request #404/);
   assert.match(String(await parts.checkReview({ project: 'nope', prs: [{ repo: 'o/api', number: 1 }] })), /no project nope/);
-  assert.match(String(await parts.checkReview({ project: 'web', prs: [{ repo: 'o/web', number: 10 }], taskId: 99 })), /no task #99/);
+  assert.match(String(await parts.api.brief!({ project: 'web', prs: [{ repo: 'o/web', number: 10 }], taskId: 99 })), /no task #99/);
   const ok = await parts.checkReview({ project: 'web', prs: [{ repo: 'O/Web', number: 10 }, { repo: 'o/api', number: 77 }] });
   assert.ok(typeof ok === 'object');
   assert.deepEqual(ok.prs.map((p) => `${p.repo}#${p.number}:${p.title}`), ['o/web#10:UYT-1415: login', 'o/api#77:PR 77'], 'the repository as the project names it; one not in the list asked of gh');
@@ -144,6 +144,7 @@ test('a review of several PRs is checked here and run by the engine; the answer 
   await parts.plugin.ws!['kanban.pr.review']!(c, { t: 'kanban.pr.review', project: 'web', prs: [{ repo: 'O/Web', number: 10 }, { repo: 'o/api', number: 10 }], taskId: t.id, tool: 'codex', rid: 'r' });
   assert.deepEqual(c.got.at(-1), { t: 'kanban.ok', rid: 'r', taskId: 42, workerId: 'w9' });
   assert.equal(asked.length, 1);
+  assert.ok(!('taskId' in (asked[0].req as object)), 'a review names no task: an old browser tab\'s taskId is not passed on');
   assert.equal(asked[0].who, 'Tester');
   assert.deepEqual(asked[0].req, {
     project: 'web',
@@ -151,7 +152,6 @@ test('a review of several PRs is checked here and run by the engine; the answer 
       { repo: 'o/web', number: 10, title: 'UYT-1415: login', url: 'https://github.com/x/y/pull/10', branch: 'feat/UYT-1415-login' },
       { repo: 'o/api', number: 10, title: 'Login API', url: 'https://github.com/x/y/pull/10', branch: 'feat/UYT-1415-login' },
     ],
-    taskId: t.id,
     tool: 'codex',
   }, 'the PRs as the project names them, with what their lists say');
   // Refused before the engine hears of it: a stranger's repository, a PR twice, too many, the engine's own no.
@@ -208,6 +208,24 @@ test('🤝 a review panel of several PRs: kanban.pr.brief answers the meeting fo
   await parts.plugin.ws!['kanban.pr.brief']!(c, { t: 'kanban.pr.brief', project: 'web', prs: [{ repo: 'o/api', number: 3 }, { repo: 'o/api', number: 10 }], rid: 'q' });
   assert.match((c.got.at(-1) as { message: string }).message, /posts its review on a pull request of the project's own repository \(o\/web\): pick one there too/);
   assert.match(String(await parts.api.brief!({ project: 'nope', prs: [{ repo: 'o/web', number: 10 }] })), /no project nope/);
+  // The brief still checks the task it is opened from.
+  assert.match(String(await parts.api.brief!({ project: 'web', prs: [{ repo: 'o/web', number: 10 }], taskId: 999 })), /There's no task #999 in this project/);
+  ctx.repo.updateTask(t.id, { status: 'on_hold' });
+  assert.match(String(await parts.api.brief!({ project: 'web', prs: [{ repo: 'o/web', number: 10 }], taskId: t.id })), new RegExp(`Task #${t.id} is on hold: resume it first`));
+});
+
+test('a review of the pull requests of a task on hold is not refused: it names no task', async () => {
+  const { ctx } = project();
+  const asked: Record<string, unknown>[] = [];
+  ctx.engine = { ...ctx.engine, reviewPrs: async (req: Record<string, unknown>) => (asked.push(req), { taskId: 5 }) } as typeof ctx.engine;
+  ctx.floors.set('web', { githubFor: () => ({ pulls: { items: LISTS[0].pulls, fetchedAt: 1, loading: false } }) } as unknown as Floor);
+  const parts = createPullsParts(ctx, { gh: async () => Promise.reject(new Error('gh not needed')) });
+  const t = ctx.repo.createTask({ project: 'web', title: 'Login', tool: 'claude', usePlan: true, planApproval: 'auto', useReview: true, createdBy: 't' });
+  ctx.repo.updateTask(t.id, { status: 'on_hold' });
+  const c = client();
+  await parts.plugin.ws!['kanban.pr.review']!(c, { t: 'kanban.pr.review', project: 'web', prs: [{ repo: 'o/web', number: 10 }], taskId: t.id, rid: 'h' });
+  assert.deepEqual(c.got.at(-1), { t: 'kanban.ok', rid: 'h', taskId: 5 });
+  assert.equal(asked.length, 1);
 });
 
 test('the brief of PR_REVIEW_MAX pull requests with long titles fits the 20,000 characters a meeting keeps of a prompt', async () => {
