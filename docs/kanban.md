@@ -900,10 +900,10 @@ would tell a colleague: what to install and copy, which databases and apps there
 see it is up, what must be removed afterwards, and how the ports and names depend on the task (see the variables below).
 Saving a changed, non-empty text starts a **generation task** (an ordinary task, "Environment scripts for <project>", in all of
 the project's repositories, without a plan or a review; open it from the board like any other). The agent reads the
-repositories, writes the scripts in a draft folder (`<data>/kanban/grants/task-<id>/env-draft/`, outside the repositories) and
+repositories (its description only points at its instructions, a file in the task's own folder of files, `env-generation.md`, so what the field says isn't in the task's text that visitors of a shared office could read), writes the scripts in a draft folder (`<data>/kanban/grants/task-<id>/env-draft/`, outside the repositories) and
 **tests them with the office's own runner** in this order: setup, each app until it is ready, cleanup, setup again, cleanup.
-The office publishes the scripts only when every script has a passing test run on exactly the content it publishes, so the
-agent can't skip the test. If something can't be tested (a database or Docker isn't running, a secret is missing) it asks you in the task
+The office publishes the scripts only when every script has a passing test run on exactly the content it publishes (an app must have shown its *ready* log line) and the last cleanup ran after the last setup, so
+the draft environment is left clean and the agent can't skip the test. If something can't be tested (a database or Docker isn't running, a secret is missing) it asks you in the task
 and doesn't publish. Under the field a line says where the scripts stand: *No scripts*, *Generating (task #N)*, *Ready*, *Out of date*
 (the text changed since; saving while a generation is open doesn't make a second task) or *Failed* (the generation task ended without publishing).
 The line links to the generation task while it names one. **Regenerate** (admins) makes the scripts again from the saved text (save first; it waits while a generation is open). An emptied field removes the project's scripts; tasks that were
@@ -928,15 +928,16 @@ variables whether an agent or a button runs it. macOS and Linux only.
 | `OFFICE_ENV_DIR`, `OFFICE_ENV_INFO_FILE` | The task's environment folder (for pid files and state) and its `info.json`, where logins and addresses for testing go. |
 
 A script also gets the office's `PATH` with `office-tasks`, and the sign-ins of the task's owner like a shell tab. There are exactly one `setup`
-and one `cleanup` script and any number of `start` scripts (the apps: they stay in the foreground, may say what log line means *ready*, a
-URL, and which other apps they need first). Setup runs once per worktree and must be repeatable; cleanup must work when the worktree is gone or
+and one `cleanup` script and any number of `start` scripts (the apps: they stay in the foreground, must say with `ready.log` which log line means *ready*
+(a manifest without it is refused), may give a URL, and say which other apps they need first). Setup runs once per worktree and must be repeatable; cleanup must work when the worktree is gone or
 the setup stopped half-way.
 
 **The task's life.** When a task in progress, waiting or review gets a workspace, the setup runs in the background (it doesn't hold the agent
 back; the agent's instructions say to wait for it). A pull-request reviewer's or tester's worktree is set up on its first `office-tasks env` call.
-A setup that failed isn't repeated by card updates: run it from the tab. Putting the task **on hold** stops its apps. When the task is **done, archived, put
+A setup that failed or that you stopped isn't repeated by card updates: run it from the tab. Putting the task **on hold** stops its apps. When the task is **done, archived, put
 back in To do (reset) or deleted**, the apps are stopped, the cleanup runs from the scripts the task was set up with, and the environment folder is removed.
-A cleanup that fails keeps the folder, shows the failure on the tab and in a toast, and is run again by its button. Starting an app that isn't set up in
+A cleanup that fails keeps the folder, shows the failure on the tab and in a toast, and is run again by its button and every time the office starts; after the third failure the
+folder and the slot are released anyway, with a toast and a line in the office's log naming the task (what the cleanup left may need cleaning by hand). Once a cleanup has succeeded the setup reads *idle* again. Starting an app that isn't set up in
 the worktree it runs from runs the setup first. The apps are your processes: they are stopped when the office stops and don't come back by themselves.
 
 **The Environment tab** of the task window (shown when the project has scripts or the task has an environment): a row per script with its state, **Run** and **Stop**
@@ -950,7 +951,7 @@ with its exit code, a failed cleanup in a notice on top with **Run again**. Befo
 | Command | What |
 |---|---|
 | `env list` | The scripts with their states, the variables and the info. |
-| `env run [--draft <dir>] <id> [--wait <s>]` | Runs a script and follows it, printing its log. Exits 0 when it is ok or ready, 1 when it failed, 3 when it is still running after `--wait` seconds (default 100): then `env wait <id>`. `env run setup` joins a setup that is running. Apps keep running after the command returns. |
+| `env run [--draft <dir>] <id> [--wait <s>]` | Runs a script and follows it, printing its log. Exits 0 when it is ok or ready, 1 when it failed, 3 when it is still running after `--wait` seconds (default 100): then `env wait <id>`. `env run setup` joins a setup that is running, and in a worktree that is set up already it does nothing and says so: `--force` runs it again (the Run button of the tab always runs it). Running an app that already runs joins it, and the reply says when it runs from another worktree than yours (stop it first to run it from yours). Apps keep running after the command returns. |
 | `env wait <id> [--wait <s>]`, `env status [<id>]`, `env logs <id> [--from <n>]`, `env show <id>` | Follow, ask, read the log, read the script's source. |
 | `env stop <id>` | Stops an app. |
 | `env info`, `env info-set "<label>" "<value>" [--secret]` | The logins and addresses of the task's environment: write down what you made for testing. |
@@ -958,7 +959,7 @@ with its exit code, a failed cleanup in a notice on top with **Run again**. Befo
 
 Limits: macOS and Linux (scripts need a shebang). The generation and the scripts are as trusted as the agents: admins write the description, anyone signed in
 may press the buttons; visitors of a shared office see none of it. At most 99 task environments exist at once (the slots). A setup is stopped after 30 minutes.
-Apps stop when the office restarts.
+Apps stop when the office restarts; one that outlived a crashed office is ended at the next start when it is provably the app the office started (its pid is a process group leader and its command line or its start time matches the recorded run), and never by name or port.
 
 ## Pull requests
 
