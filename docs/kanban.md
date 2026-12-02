@@ -915,10 +915,12 @@ suggestion, and **Review** opens it: each text beside the current one, with **Us
 suggested texts you picked at once (and puts them in the page's boxes) and drops the suggestion; **Dismiss** drops it and keeps every text.
 
 **What the scripts get.** Every script is run in the task's workspace with the same variables whether an agent or a button runs it.
-What runs a file depends on its extension: a Node script (`.mjs`, `.cjs`, `.js`, in any letter case) is run by the office's own Node
-on every platform (no shebang or executable bit needed); any other file is run as itself on macOS and Linux (a bash script with a shebang,
-made executable), and on Windows it is refused with a message that says to regenerate the scripts. So on Windows the generated scripts are
-Node scripts, and a project whose bash scripts were published on another machine regenerates them there.
+What runs a file depends on the platform. On Windows a Node script (`.mjs`, `.cjs`, `.js`, in any letter case) is run by the office's
+own Node, and any other file is refused with a message that says to regenerate the scripts: the generated scripts are Node scripts
+there, and a project whose bash scripts were published on another machine regenerates them. On macOS and Linux a file is run as itself
+(a script with a shebang, made executable: bash, or Node with the interpreter its shebang names), and a Node script without a shebang
+or the executable bit is run by the office's own Node. On Windows the file modes that keep a task's `info.json` private do nothing:
+it is as private as the user's profile folder.
 
 | Variable | Meaning |
 |---|---|

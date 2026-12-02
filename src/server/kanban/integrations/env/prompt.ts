@@ -83,7 +83,7 @@ ${manifestExample(win ? 'mjs' : 'sh')}
 - A \`start\` script is an app that keeps running: it must have \`ready\` (\`log\`: a regular expression its output matches when the app is up, so that a test run shows the pattern was really seen; \`timeoutSec\`), and may have \`url\` (where to open the app, with no arithmetic possible: an address that depends on the slot is left out and recorded with the info commands below instead; it may use the variables below as \`\${NAME}\`) and \`needs\` (ids of start scripts that must be ready first).
 - ${win
     ? "Every script is a Node script (`.mjs`): the office runs it with its own Node, so it needs no shebang and no chmod. It runs with the task's variables as environment variables (`process.env`), in OFFICE_WORKSPACE_DIR."
-    : "Every script is an executable file with a shebang (bash or node), made executable (chmod +x). It runs with the task's variables as environment variables, in OFFICE_WORKSPACE_DIR. A `.mjs`, `.cjs` or `.js` script is run by the office's own Node and needs no shebang."}
+    : "Every script is an executable file with a shebang (bash or node), made executable (chmod +x). It runs with the task's variables as environment variables, in OFFICE_WORKSPACE_DIR. A `.mjs`, `.cjs` or `.js` script without a shebang is run by the office's own Node."}
 
 ## The variables every script gets
 

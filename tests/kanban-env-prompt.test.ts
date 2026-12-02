@@ -30,6 +30,6 @@ test('the macOS/Linux prompt still asks for bash scripts with a shebang', () => 
   assert.match(p, /"file": "setup\.sh"/);
   assert.match(p, /shebang \(bash or node\), made executable \(chmod \+x\)/);
   assert.match(p, /end with `exec` of the app/);
-  assert.match(p, /run by the office's own Node and needs no shebang/);
+  assert.match(p, /script without a shebang is run by the office's own Node/);
   assert.doesNotMatch(p, /\.mjs"/);
 });
