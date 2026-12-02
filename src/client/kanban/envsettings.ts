@@ -127,7 +127,8 @@ export function envSettingsField(api: Pick<KanbanApi, 'request' | 'on'>, project
 
   /** The environments whose cleanup failed: Retry runs the cleanup again (its end comes as kanban.envProject), Release gives one up. */
   const paintLeft = () => {
-    const mark = leftEl.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    const focus = (document.activeElement as HTMLElement | null)?.dataset?.focus;
+    const mark = focus?.startsWith('env-left-') ? focus : undefined;
     const rows = leftoverRows(status, kstore.me.admin);
     if (!rows.length) return leftEl.replaceChildren();
     const items = rows.map((r) => {
