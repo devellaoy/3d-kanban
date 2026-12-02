@@ -67,6 +67,8 @@ interface Live {
   req: EnvRunRequest;
   script: EnvScript;
   child?: ChildProcess;
+  /** Its script's process was started. */
+  started?: boolean;
   state: StoredRun;
   stopRequested: boolean;
   /** Why the runner ended it, for the log. */
@@ -78,6 +80,9 @@ interface Live {
 }
 
 const idle = (): StoredRun => ({ status: 'idle' });
+
+/** Where a run works: its folder AND each repository's (a workspace of several repositories has one folder whichever worktrees are in it). */
+const place = (r: Pick<EnvRunRequest, 'workspace' | 'params'>): string => runDirs(r.workspace, r.params).sort().join('\n');
 
 /** A stored run as browsers and agents see it. */
 const publicState = ({ pid: _pid, hash: _hash, reachedReady: _ready, selfEnded: _self, cleaned: _cleaned, ...state }: StoredRun): EnvRunState => state;
@@ -206,11 +211,14 @@ export class EnvRunner {
         if (script.kind === 'cleanup') return `Another version of the cleanup is running (${have.script.id}, version ${running}, you asked for ${asked}): wait for it to end (office-tasks env wait ${have.script.id}) and run yours again`;
         return `Another version of ${script.id} is ${have.state.status} (version ${running}, you asked for ${asked}): stop it first (office-tasks env stop ${script.id})`;
       }
-      if (script.kind === 'setup' && have.req.workspace !== req.workspace && !have.stopRequested) {
-        const same = (this.queued.get(key) ?? []).find((r) => r.workspace === req.workspace);
+      // A run that is being stopped is not one to join: its state may still read ready, and what was asked for would never start.
+      if (have.stopRequested) return `${have.script.id} is being stopped: wait for it to end (office-tasks env wait ${have.script.id}) and run it again`;
+      const at = place(req);
+      if (script.kind === 'setup' && place(have.req) !== at) {
+        const same = (this.queued.get(key) ?? []).find((r) => place(r) === at);
         // The same worktree asking again takes the place in the line, and keeps its run id.
         const runId = same?.runId ?? req.runId ?? this.book.newId();
-        const q = (this.queued.get(key) ?? []).filter((r) => r.workspace !== req.workspace);
+        const q = (this.queued.get(key) ?? []).filter((r) => place(r) !== at);
         this.queued.set(key, [...q, { ...req, runId }]);
         this.book.put(req.taskId, runId, { script: script.id, status: 'running', workspace: req.workspace, queued: true });
         return { ...this.state(req.taskId, script.id), runId, script: script.id };
@@ -347,8 +355,8 @@ export class EnvRunner {
     updateTaskState(this.d.filesDir, live.req.taskId, (s) => {
       s.runs[live.script.id] = { ...live.state };
       // Only a run whose script was started claims the task's variables and workspace as the environment's: one that still waits (its
-      // `before`, what it needs) or was refused (its folder is gone) has made nothing, and what the earlier run left is what its cleanup needs.
-      if (live.child) {
+      // `before`, what it needs), was refused (its folder is gone) or could not be started has made nothing, and what the earlier run left is what its cleanup needs.
+      if (live.started) {
         s.params = live.req.params;
         s.workspace = live.req.workspace;
       }
@@ -416,6 +424,9 @@ export class EnvRunner {
       // Without `before`: what it did (the setup) was done once, for this run.
       const r = this.run({ ...req, script: need, before: undefined });
       if (typeof r === 'string') return this.finish(live, 'failed', undefined, r);
+      // One that already runs elsewhere is other code than was asked for (a pull request's front end must not be told it is up on the target branch's API).
+      const dep = this.live.get(this.key(req.taskId, need, 'start'));
+      if (dep && place(dep.req) !== place(req)) return this.finish(live, 'failed', undefined, `${need} is running from other folders (${runDirs(dep.req.workspace, dep.req.params).join(', ')}): stop it (office-tasks env stop ${need}) and run ${script.id} again`);
       const got = await this.waitFor(req.taskId, need, ['ready', 'ok', 'failed', 'stopped'], this.needTimeoutMs(req.set, need));
       if (live.stopRequested) return;
       // Only a dependency that is up counts (a start script never ends `ok`).
@@ -448,6 +459,7 @@ export class EnvRunner {
     const cwd = existsSync(req.workspace) ? req.workspace : taskEnvDir(this.d.filesDir, req.taskId);
     const child = spawn(file, [], { cwd, env: { ...this.d.baseEnv(req.taskId), ...req.params }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     live.child = child;
+    live.started = child.pid !== undefined; // no pid: it could not be started (the `error` event says why)
     live.state.pid = child.pid;
     this.changed(live);
     const onData = (b: Buffer) => {

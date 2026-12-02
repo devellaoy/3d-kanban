@@ -168,7 +168,7 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
         const have = core.runner.state(task.id, script.id);
         // The same folders: the workspace, and (a workspace of several repositories has one folder for all of them) each repository's.
         const params = readTaskState(ctx.filesDir, task.id)?.params;
-        const own = have.workspace === ws.dir && (b.in === undefined || !params || runDirs(ws.dir, params).every((d) => wsDirs(ws).includes(d)));
+        const own = have.workspace === ws.dir && (!params || (runDirs(ws.dir, params).length === wsDirs(ws).length && runDirs(ws.dir, params).every((d) => wsDirs(ws).includes(d))));
         // A setup that ran for this worktree (with the task's current snapshot) is not run again by every call: the agent says so with force.
         // The answer is this worktree's own and final: `have` may be another worktree's setup, which the caller must not follow.
         if (!use && script.kind === 'setup' && b.force !== true && !(have.status === 'running' && own) && isPrepared(ctx.filesDir, task.id, ws.dir, wsDirs(ws))) {

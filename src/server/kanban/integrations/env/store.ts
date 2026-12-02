@@ -269,7 +269,11 @@ export function allocateSlot(filesDir: string, taskId: number): number | undefin
   while (used.has(slot)) slot++;
   if (slot > SLOT_MAX) return undefined;
   const dir = taskEnvDir(filesDir, taskId);
+  // The folder is the owner's alone and info.json is there from the start with its mode: a script that writes the logins straight
+  // into it (`> "$OFFICE_ENV_INFO_FILE"`) fills a file that is already private, whatever its umask.
   mkdirSync(path.join(dir, 'logs'), { recursive: true });
+  chmodSync(dir, 0o700);
+  writeJson(taskInfoFile(filesDir, taskId), { items: [] }, 0o600);
   writeJson(path.join(dir, 'state.json'), { slot, prepared: [], runs: {} } satisfies TaskEnvState);
   return slot;
 }
