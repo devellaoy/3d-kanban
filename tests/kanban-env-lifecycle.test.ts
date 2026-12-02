@@ -5,6 +5,9 @@ import path from 'node:path';
 import { allocateSlot, contentHash, hasTaskEnv, readDraftSet, taskScripts, readLog, readTaskState, updateTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { envRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const until = async (what: string, fn: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
   while (!fn()) {
@@ -23,7 +26,7 @@ const alive = (pid: number) => {
   }
 };
 
-test('without published scripts nothing happens, whatever the card does', async (t) => {
+test('without published scripts nothing happens, whatever the card does', { skip }, async (t) => {
   const r = envRig(t);
   const task = r.task();
   await r.plugin.lifecycle.reconcile(task.id);
@@ -31,7 +34,7 @@ test('without published scripts nothing happens, whatever the card does', async 
   assert.deepEqual(r.seen(), []);
 });
 
-test('a workspace gets its setup once, a card update does not repeat it and a new workspace does', async (t) => {
+test('a workspace gets its setup once, a card update does not repeat it and a new workspace does', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task({ status: 'todo', wt: null });
@@ -53,7 +56,7 @@ test('a workspace gets its setup once, a card update does not repeat it and a ne
   assert.ok(r.ctx.sent.some((s) => s.msg.t === 'kanban.env' && s.project === 'app'), 'the browsers are told');
 });
 
-test('a setup that failed is not run again by card updates', async (t) => {
+test('a setup that failed is not run again by card updates', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ setupExit: 1 });
   const task = r.task();
@@ -64,7 +67,7 @@ test('a setup that failed is not run again by card updates', async (t) => {
   assert.equal(r.seen().length, 1);
 });
 
-test('the generation task gets no automatic setup', async (t) => {
+test('the generation task gets no automatic setup', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -73,7 +76,7 @@ test('the generation task gets no automatic setup', async (t) => {
   assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
 });
 
-test('done, archived, reset and removed stop the apps and clean up with the task\'s own snapshot', async (t) => {
+test('done, archived, reset and removed stop the apps and clean up with the task\'s own snapshot', { skip }, async (t) => {
   for (const end of ['done', 'archived', 'todo', 'removed'] as const) {
     const r = envRig(t);
     r.publish({ tag: 'v1' });
@@ -101,7 +104,7 @@ test('done, archived, reset and removed stop the apps and clean up with the task
   }
 });
 
-test('a cleanup that fails keeps the folder, tells the user and is not retried by itself', async (t) => {
+test('a cleanup that fails keeps the folder, tells the user and is not retried by itself', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task();
@@ -116,7 +119,7 @@ test('a cleanup that fails keeps the folder, tells the user and is not retried b
   assert.equal(r.seen().filter((s) => s.startsWith('cleanup')).length, 1);
 });
 
-test('on hold stops the apps and keeps the environment', async (t) => {
+test('on hold stops the apps and keeps the environment', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -131,7 +134,7 @@ test('on hold stops the apps and keeps the environment', async (t) => {
   assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')), []);
 });
 
-test('a setup the user stopped is not started again by a card update', async (t) => {
+test('a setup the user stopped is not started again by a card update', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -142,7 +145,7 @@ test('a setup the user stopped is not started again by a card update', async (t)
   assert.deepEqual(r.seen(), []);
 });
 
-test('a failed cleanup keeps the environment (slot, snapshot, params, logs) however often it fails until a release', async (t) => {
+test('a failed cleanup keeps the environment (slot, snapshot, params, logs) however often it fails until a release', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task();
@@ -174,7 +177,7 @@ test('a failed cleanup keeps the environment (slot, snapshot, params, logs) howe
   assert.deepEqual(r.plugin.generator.status('app').leftovers, []);
 });
 
-test('a cleanup that succeeds again after a failure removes the environment', async (t) => {
+test('a cleanup that succeeds again after a failure removes the environment', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task();
@@ -193,7 +196,7 @@ test('a cleanup that succeeds again after a failure removes the environment', as
   assert.deepEqual(r.plugin.generator.status('app').leftovers, []);
 });
 
-test('a failed cleanup of a draft environment keeps it like any other', async (t) => {
+test('a failed cleanup of a draft environment keeps it like any other', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -208,7 +211,7 @@ test('a failed cleanup of a draft environment keeps it like any other', async (t
   assert.equal(r.plugin.generator.status('app').leftovers[0]?.taskId, task.id);
 });
 
-test('a cleanup stops a running setup and waits for it; nothing else starts while it runs', async (t) => {
+test('a cleanup stops a running setup and waits for it; nothing else starts while it runs', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ setup: 'sleep 30', cleanupExit: 0 });
   const task = r.task();
@@ -224,7 +227,7 @@ test('a cleanup stops a running setup and waits for it; nothing else starts whil
   assert.equal(readTaskState(r.ctx.filesDir, task.id)?.dirty, undefined);
 });
 
-test('setups of two worktrees of a task go one after another, each ending with its own result', async (t) => {
+test('setups of two worktrees of a task go one after another, each ending with its own result', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ setup: 'sleep 0.3' });
   const task = r.task();
@@ -237,7 +240,7 @@ test('setups of two worktrees of a task go one after another, each ending with i
   assert.deepEqual(r.seen().map((s) => s.split(':')[2]), [wsOf(r, 'a').dir, wsOf(r, 'b').dir]);
 });
 
-test('after a cleanup the setup reads idle, not Done, while its run stays as the evidence', async (t) => {
+test('after a cleanup the setup reads idle, not Done, while its run stays as the evidence', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -252,7 +255,7 @@ test('after a cleanup the setup reads idle, not Done, while its run stays as the
   assert.equal(core.view(task.id)?.scripts.find((s) => s.id === 'setup')?.run.status, 'idle');
 });
 
-test('starting an app that needs another runs the setup once, not again for the dependency', async (t) => {
+test('starting an app that needs another runs the setup once, not again for the dependency', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ dep: 'echo dep up; exec sleep 60' });
   const task = r.task();
@@ -266,7 +269,7 @@ test('starting an app that needs another runs the setup once, not again for the 
   await core.stopApps(task.id);
 });
 
-test('a cleanup run of a dirty environment goes where the environment was made, from whichever worktree it is asked', async (t) => {
+test('a cleanup run of a dirty environment goes where the environment was made, from whichever worktree it is asked', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task();

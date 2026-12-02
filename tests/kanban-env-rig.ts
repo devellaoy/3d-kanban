@@ -22,6 +22,8 @@ export interface DraftOpts {
   setup?: string;
   /** The body of a start script `dep` that `app` needs. */
   dep?: string;
+  /** Node scripts (.mjs, which run on every platform) instead of sh ones: only `tag` and the exit codes are supported, the app is ready at once and runs until stopped. */
+  node?: boolean;
 }
 
 export interface EnvRig {
@@ -42,6 +44,8 @@ export interface EnvRig {
   /** Moves a task's workspace. */
   moveTo(id: number, wt: string | null): void;
   wsDir(wt: string): string;
+  /** The Node-script draft (see DraftOpts.node). */
+  nodeDraft(dir: string, tag: string, setupExit: number, cleanupExit: number): EnvManifest;
 }
 
 export function envRig(t: { after(fn: () => void): void }, runner: Parameters<typeof createEnvPlugin>[1] = {}): EnvRig {
@@ -73,8 +77,9 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
     project: 'app',
     wsDir,
     seen: () => readFileSync(marks, 'utf8').split('\n').filter(Boolean),
-    draft: (dir, { tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60', setup = '', cleanup = '', dep } = {}) => {
+    draft: (dir, { tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60', setup = '', cleanup = '', dep, node = false } = {}) => {
       mkdirSync(dir, { recursive: true });
+      if (node) return rig.nodeDraft(dir, tag, setupExit, cleanupExit);
       const files: Record<string, string> = {
         'setup.sh': `echo "setup:${tag}:$OFFICE_WORKSPACE_DIR" >> ${marks}\n${setup}\nexit ${setupExit}`,
         ...(dep ? { 'dep.sh': dep } : {}),
@@ -92,6 +97,23 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
           ...(dep ? [{ id: 'dep', kind: 'start' as const, file: 'dep.sh', label: 'Dep', ready: { log: 'dep up', timeoutSec: 30 } }] : []),
           { id: 'app', kind: 'start', file: 'app.sh', label: 'App', ready: { log: 'up', timeoutSec: 30 }, ...(dep ? { needs: ['dep'] } : {}) },
           { id: 'cleanup', kind: 'cleanup', file: 'cleanup.sh', label: 'Clean up' },
+        ],
+      };
+      writeFileSync(path.join(dir, 'env.json'), JSON.stringify(manifest));
+      return manifest;
+    },
+    nodeDraft: (dir, tag, setupExit, cleanupExit) => {
+      mkdirSync(dir, { recursive: true });
+      const mark = (what: string) => `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(marks)}, ${JSON.stringify(what)} + ':' + process.env.OFFICE_WORKSPACE_DIR + '\\n'); process.exit(${what.startsWith('setup') ? setupExit : cleanupExit});`;
+      writeFileSync(path.join(dir, 'setup.mjs'), mark(`setup:${tag}`));
+      writeFileSync(path.join(dir, 'cleanup.mjs'), mark(`cleanup:${tag}`));
+      writeFileSync(path.join(dir, 'app.mjs'), `console.log('up'); setInterval(() => {}, 1000);`);
+      const manifest: EnvManifest = {
+        version: 1,
+        scripts: [
+          { id: 'setup', kind: 'setup', file: 'setup.mjs', label: 'Set up' },
+          { id: 'app', kind: 'start', file: 'app.mjs', label: 'App', ready: { log: 'up', timeoutSec: 30 } },
+          { id: 'cleanup', kind: 'cleanup', file: 'cleanup.mjs', label: 'Clean up' },
         ],
       };
       writeFileSync(path.join(dir, 'env.json'), JSON.stringify(manifest));

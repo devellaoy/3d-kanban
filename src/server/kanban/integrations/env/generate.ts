@@ -155,7 +155,7 @@ export class EnvGenerator {
       prReview: { file: path.join(currentDir, 'pr-review.md'), text: ps.prReviewInstructions },
       repos: repos.map((r) => ({ id: r.id, name: r.name, file: path.join(currentDir, `repo-${r.id}.md`), text: r.instructions ?? '' })),
     };
-    const prompt = generationPrompt({ projectName: def.name, instructions: ps.environmentInstructions, draftDir, current });
+    const prompt = generationPrompt({ projectName: def.name, instructions: ps.environmentInstructions, draftDir, platform: process.platform, current });
     const file = generationFileOf(ctx.filesDir, task.id);
     try {
       mkdirSync(currentDir, { recursive: true, mode: 0o700 });

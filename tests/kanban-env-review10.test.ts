@@ -9,6 +9,9 @@ import type { Floor } from '../src/server/floor.js';
 import { hasTaskEnv, isPrepared, readTaskState } from '../src/server/kanban/integrations/env/store.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const wsOf = (r: EnvRig, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
 const alive = (pid: number) => {
   try {
@@ -19,7 +22,7 @@ const alive = (pid: number) => {
   }
 };
 
-test('a tester runs the app from the pull request\'s worktree inside its workspace with --in: that code, that folder in the variables', async (t) => {
+test('a tester runs the app from the pull request\'s worktree inside its workspace with --in: that code, that folder in the variables', { skip }, async (t) => {
   const r = envRig(t);
   const code = (where: string) => `echo "code:$(cat version.txt):${where}" >> ${r.marks}`;
   r.publish({ setup: code('setup:$OFFICE_REPO_APP_DIR'), app: `${code('app:$OFFICE_WORKSPACE_DIR')}; echo up; exec sleep 60` });
@@ -73,7 +76,7 @@ test('a tester runs the app from the pull request\'s worktree inside its workspa
   assert.match(plain.body.error, /worktree of one of this task's repositories/);
 });
 
-test('a setup refused for a folder that is gone leaves the environment\'s cleanup variables alone', async (t) => {
+test('a setup refused for a folder that is gone leaves the environment\'s cleanup variables alone', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -94,7 +97,7 @@ test('a setup refused for a folder that is gone leaves the environment\'s cleanu
   assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup:')), [`cleanup:v1:${task.id}:1:${r.wsDir('a')}`]);
 });
 
-test('a cleanup that fails half-way: the worktree is not prepared any more, the next app start sets up again, and closing the task stops that app', async (t) => {
+test('a cleanup that fails half-way: the worktree is not prepared any more, the next app start sets up again, and closing the task stops that app', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task();

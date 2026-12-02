@@ -5,6 +5,9 @@ import path from 'node:path';
 import { allocateSlot, hasTaskEnv, readDraftSet, readTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const wsOf = (r: EnvRig, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
 const until = async (what: string, fn: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
@@ -23,7 +26,7 @@ function renamedDraft(r: EnvRig, dir: string, id: string, opts: Parameters<EnvRi
 }
 
 for (const [name, earlierFailure, newExit] of [['after an earlier failed cleanup', true, 0], ['without an earlier failure', false, 0], ['when the renamed cleanup fails', true, 2]] as const) {
-  test(`closing a task while a corrected draft's renamed cleanup runs waits for it and runs no second cleanup (${name})`, async (t) => {
+  test(`closing a task while a corrected draft's renamed cleanup runs waits for it and runs no second cleanup (${name})`, { skip }, async (t) => {
     const r = envRig(t);
     r.publish();
     const task = r.task();
@@ -62,7 +65,7 @@ for (const [name, earlierFailure, newExit] of [['after an earlier failed cleanup
   });
 }
 
-test('a cleanup of other content under the same id is not joined: the request is refused with how to try again, and runs its own once the first has ended', async (t) => {
+test('a cleanup of other content under the same id is not joined: the request is refused with how to try again, and runs its own once the first has ended', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();

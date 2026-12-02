@@ -8,7 +8,8 @@ import { appendFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type { EnvRunState, EnvRunStatus, EnvScript } from '../../../../shared/kanban/env.js';
 import { runChanged, runStarted, runStarting } from './envstate.js';
-import { startScript, type ScriptProcess } from './proc.js';
+import { scriptCommand } from './interp.js';
+import { startScript, type ScriptProcess, type ScriptProcessOpts } from './proc.js';
 import { RunBook } from './runs.js';
 import { contentHash, listTaskEnvIds, resetLog, trimLog, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
 
@@ -30,6 +31,9 @@ export interface EnvRunnerDeps {
   drainMs?: number;
   /** The most a log keeps (the oldest part goes). Default 2 MB. */
   logCapBytes?: number;
+  /** The platform to act for and the runner of taskkill (see ScriptProcessOpts); tests force the Windows branch with them. */
+  platform?: NodeJS.Platform;
+  kill?: ScriptProcessOpts['kill'];
 }
 
 /** What a run needs. */
@@ -283,7 +287,7 @@ export class EnvRunner {
     for (const w of [...this.waiters]) if (w.key === key) w.fn();
   }
 
-  /** Stops a running script: SIGTERM to its process group, SIGKILL after the grace period; what waits for it goes too. Returns its state. */
+  /** Stops a running script: SIGTERM to its process group (on Windows its process tree is killed at once), SIGKILL after the grace period; what waits for it goes too. Returns its state. */
   stop(taskId: number, script: string): EnvRunState {
     for (const k of [...this.queued.keys()]) if (k.startsWith(`${taskId}:${script}:`)) this.dropQueued(k);
     for (const live of this.liveOf(taskId, script)) this.terminate(live);
@@ -303,7 +307,7 @@ export class EnvRunner {
     await Promise.all(mine.map((l) => this.waitRun(taskId, l.runId, this.d.killGraceMs + 2000)));
   }
 
-  /** Stops everything this runner started (the plugin stops, the office shuts down) and kills the groups now. */
+  /** Stops everything this runner started (the plugin stops, the office shuts down) and kills the groups (process trees on Windows) now. */
   stopEverything(): void {
     // Nothing waiting may start when a run ends, and nothing new starts.
     this.shutdown = true;
@@ -313,7 +317,7 @@ export class EnvRunner {
     }
     for (const l of [...this.live.values()]) {
       l.stopRequested = true;
-      l.proc?.signal('SIGKILL');
+      l.proc?.signal('SIGKILL', { sync: true });
       if (!l.proc) this.finish(l, 'stopped');
     }
   }
@@ -393,13 +397,20 @@ export class EnvRunner {
     // Only a cleanup runs without its folder (it has to work when the worktree is gone already), in the task's environment folder.
     const there = existsSync(req.workspace);
     if (script.kind !== 'cleanup' && !there) return fail(`the folder ${req.workspace} isn't there: ${script.id} was not started`);
+    // A script this platform can't run is refused BEFORE the environment is marked dirty: the mark freezes the task's scripts, and a
+    // refused setup has made nothing, so regenerated scripts must still reach this task.
+    const file = path.join(req.set.dir, script.file);
+    const cmd = scriptCommand(file, this.d.platform);
+    if (typeof cmd === 'string') return fail(`couldn't start ${script.file}: ${cmd}`);
     updateTaskState(this.d.filesDir, req.taskId, (s) => runStarting(s, script.kind, req.workspace, live.state.hash));
     const proc = startScript({
-      file: path.join(req.set.dir, script.file),
+      file,
       cwd: there ? req.workspace : taskEnvDir(this.d.filesDir, req.taskId),
       env: { ...this.d.baseEnv(req.taskId), ...req.params },
       ...(script.kind === 'start' && script.ready ? { ready: new RegExp(script.ready.log) } : {}),
       drainMs: this.d.drainMs,
+      platform: this.d.platform,
+      kill: this.d.kill,
       // A run that was ended (a timeout, a stop) is not this process's to write for any more.
       onOutput: (text) => void (this.live.get(live.key) === live && this.append(live, text)),
       onReady: () => this.ready(live),
@@ -454,7 +465,11 @@ export class EnvRunner {
   }
 
   private terminate(live: Live) {
-    if (live.stopRequested) return;
+    if (live.stopRequested) {
+      // Windows: the stop (taskkill) may have failed and left the process running, so a new request signals it again; elsewhere the first one stands.
+      if ((this.d.platform ?? process.platform) === 'win32' && live.proc?.running()) live.proc.signal('SIGTERM');
+      return;
+    }
     live.stopRequested = true;
     if (live.failReason) this.append(live, `[office] ${live.failReason}; stopping it\n`);
     if (!live.proc) return this.finish(live, 'stopped'); // still waiting for what it needs: launch() sees it ended

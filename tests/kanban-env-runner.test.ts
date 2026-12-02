@@ -7,6 +7,9 @@ import type { EnvManifest, EnvScript } from '../src/shared/kanban/env.js';
 import { EnvRunner } from '../src/server/kanban/integrations/env/runner.js';
 import { allocateSlot, contentHash, readLog, readTaskState, type ScriptSet } from '../src/server/kanban/integrations/env/store.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 /** A task environment with the given scripts (id -> [manifest entry, shell body]); the runner is stopped with the test. */
 function rig(t: { after(fn: () => void): void }, scripts: Record<string, [Omit<EnvScript, 'id' | 'file' | 'label'>, string]>, opts: { runTimeoutMs?: number; killGraceMs?: number } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'env-runner-'));
@@ -45,7 +48,7 @@ const alive = (pid: number) => {
   }
 };
 
-test('a setup runs to its end: exit code, log, the variables and the workspace it ran in', async (t) => {
+test('a setup runs to its end: exit code, log, the variables and the workspace it ran in', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, 'echo "key=$OFFICE_TASK_KEY slot=$OFFICE_ENV_SLOT"; pwd'], bad: [{ kind: 'setup' }, 'echo oops >&2; exit 3'] });
   assert.equal((r.run('setup', { OFFICE_TASK_KEY: 'k1', OFFICE_ENV_SLOT: '2' }) as { status: string }).status, 'running');
   const done = await r.wait('setup', ['ok', 'failed']);
@@ -63,7 +66,7 @@ test('a setup runs to its end: exit code, log, the variables and the workspace i
   assert.equal(r.runner.run({ taskId: 1, script: 'nope', set: r.set, workspace: r.work, params: {} }), "There's no script nope");
 });
 
-test('a second run of a script that is running joins it', async (t) => {
+test('a second run of a script that is running joins it', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, 'echo once >> "$OFFICE_ENV_DIR/count"; sleep 0.3'] });
   const dir = path.join(r.filesDir, 'env', 'tasks', 'task-1');
   r.run('setup', { OFFICE_ENV_DIR: dir });
@@ -72,7 +75,7 @@ test('a second run of a script that is running joins it', async (t) => {
   assert.equal(readFileSync(path.join(dir, 'count'), 'utf8'), 'once\n');
 });
 
-test('a start script is ready by its log pattern and stopping it ends the whole process group', async (t) => {
+test('a start script is ready by its log pattern and stopping it ends the whole process group', { skip }, async (t) => {
   const r = rig(t, { api: [{ kind: 'start', ready: { log: 'listening on \\d+', timeoutSec: 20 } }, 'sleep 60 &\necho $! > "$OFFICE_ENV_DIR/child.pid"\necho "listening on 8080"\nwait'] });
   const dir = path.join(r.filesDir, 'env', 'tasks', 'task-1');
   r.run('api', { OFFICE_ENV_DIR: dir });
@@ -88,7 +91,7 @@ test('a start script is ready by its log pattern and stopping it ends the whole 
   assert.equal(alive(pid), false);
 });
 
-test('a start without a ready pattern is ready once it has lived a moment, and one that never gets ready fails and is stopped', async (t) => {
+test('a start without a ready pattern is ready once it has lived a moment, and one that never gets ready fails and is stopped', { skip }, async (t) => {
   const r = rig(t, { quiet: [{ kind: 'start' }, 'sleep 30'], slow: [{ kind: 'start', ready: { log: 'never', timeoutSec: 1 } }, 'sleep 30'] });
   r.run('quiet');
   assert.equal((await r.wait('quiet', ['ready', 'failed'])).status, 'ready');
@@ -100,7 +103,7 @@ test('a start without a ready pattern is ready once it has lived a moment, and o
   assert.equal((await r.wait('quiet', ['stopped'])).status, 'stopped');
 });
 
-test('what a start needs is started first and awaited; a setup that outlives its timeout fails', async (t) => {
+test('what a start needs is started first and awaited; a setup that outlives its timeout fails', { skip }, async (t) => {
   const r = rig(t, {
     db: [{ kind: 'start', ready: { log: 'db up', timeoutSec: 10 } }, 'sleep 0.2; echo db up; sleep 30'],
     web: [{ kind: 'start', needs: ['db'] }, 'echo web; sleep 30'],
@@ -118,7 +121,7 @@ test('what a start needs is started first and awaited; a setup that outlives its
   assert.match(r.log('setup'), /took longer/);
 });
 
-test('a chain of three: each script\'s ready limit runs from its own start, not from when the first one was asked for', async (t) => {
+test('a chain of three: each script\'s ready limit runs from its own start, not from when the first one was asked for', { skip }, async (t) => {
   const r = rig(t, {
     db: [{ kind: 'start', ready: { log: 'db up', timeoutSec: 10 } }, 'sleep 0.3; echo db up; sleep 30'],
     api: [{ kind: 'start', needs: ['db'], ready: { log: 'api up', timeoutSec: 20 } }, 'echo api up; sleep 30'],
@@ -134,7 +137,7 @@ test('a chain of three: each script\'s ready limit runs from its own start, not 
   assert.equal(r.runner.state(1, 'db').status, 'ready');
 });
 
-test('a setup or an app whose folder is gone is not started; a cleanup still runs, in the task\'s environment folder', async (t) => {
+test('a setup or an app whose folder is gone is not started; a cleanup still runs, in the task\'s environment folder', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, 'touch made-here'], app: [{ kind: 'start', ready: { log: 'up', timeoutSec: 30 } }, 'echo up; sleep 30'], cleanup: [{ kind: 'cleanup' }, 'pwd'] });
   const gone = path.join(r.root, 'no-such-worktree');
   for (const id of ['setup', 'app']) {
@@ -149,14 +152,14 @@ test('a setup or an app whose folder is gone is not started; a cleanup still run
   assert.match(r.log('cleanup'), /task-1/);
 });
 
-test('a ready line at the start of one long piece of output counts', async (t) => {
+test('a ready line at the start of one long piece of output counts', { skip }, async (t) => {
   // One write of the ready line and far more than the tail keeps after it.
   const r = rig(t, { app: [{ kind: 'start', ready: { log: 'server is up', timeoutSec: 30 } }, `node -e "process.stdout.write('server is up\\n' + 'x'.repeat(60000) + '\\n'); setTimeout(() => {}, 30000)"`] });
   r.run('app');
   assert.equal((await r.wait('app', ['ready', 'failed'], 30_000)).status, 'ready');
 });
 
-test('a log that outgrows its cap keeps its byte offsets: a reader that follows it gets what is left and the last line', async (t) => {
+test('a log that outgrows its cap keeps its byte offsets: a reader that follows it gets what is left and the last line', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, `node -e "for (let i = 0; i < 40; i++) console.log(String(i).padStart(3, '0') + 'x'.repeat(996)); console.log('the reason it failed'); process.exit(4)"`] }, { logCapBytes: 10_000 });
   r.run('setup');
   // A reader that had read the first bytes before the log was cut.
@@ -180,7 +183,7 @@ test('a log that outgrows its cap keeps its byte offsets: a reader that follows 
   await r.wait('setup', ['ok', 'failed'], 30_000);
 });
 
-test('a run ends when its output has: its last lines are in its own log before the end is told and before the next queued run starts', async (t) => {
+test('a run ends when its output has: its last lines are in its own log before the end is told and before the next queued run starts', { skip }, async (t) => {
   // What the first run's log holds at the moment its end is told (the queued run has not started then).
   let atEnd: string | undefined;
   let first = '';
@@ -199,7 +202,7 @@ test('a run ends when its output has: its last lines are in its own log before t
   assert.equal(r.log('setup'), 'first 0\n', 'nothing of the first run in the second one\'s log');
 });
 
-test('what a start needs must run from the same folders: an API of another worktree is named, not taken for the one asked for', async (t) => {
+test('what a start needs must run from the same folders: an API of another worktree is named, not taken for the one asked for', { skip }, async (t) => {
   const r = rig(t, {
     api: [{ kind: 'start', ready: { log: 'api up', timeoutSec: 30 } }, 'echo "api up from $OFFICE_REPO_API_DIR"; sleep 30'],
     web: [{ kind: 'start', needs: ['api'], ready: { log: 'web up', timeoutSec: 30 } }, 'echo web up; sleep 30'],
@@ -221,7 +224,7 @@ test('what a start needs must run from the same folders: an API of another workt
   assert.match(r.log('api'), /api up from .*api-pr/);
 });
 
-test('setups of one workspace folder with different repository worktrees are two runs, one after the other', async (t) => {
+test('setups of one workspace folder with different repository worktrees are two runs, one after the other', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, 'echo "set up $OFFICE_REPO_APP_DIR" >> "$OFFICE_ENV_DIR/marks"; sleep 0.3'] });
   const OFFICE_ENV_DIR = path.join(r.filesDir, 'env', 'tasks', 'task-1');
   const at = (name: string) => [{ OFFICE_ENV_DIR, OFFICE_REPO_APP_DIR: path.join(r.root, name) }, r.work, [path.join(r.root, name)]] as const;
@@ -234,7 +237,7 @@ test('setups of one workspace folder with different repository worktrees are two
   assert.deepEqual(readFileSync(path.join(OFFICE_ENV_DIR, 'marks'), 'utf8').trim().split('\n').map((l) => path.basename(l)), ['app-target', 'app-pr']);
 });
 
-test('a run asked for while the script is being stopped is refused with what to do, not joined', async (t) => {
+test('a run asked for while the script is being stopped is refused with what to do, not joined', { skip }, async (t) => {
   const r = rig(t, { app: [{ kind: 'start', ready: { log: 'up', timeoutSec: 30 } }, "trap '' TERM; echo up; while true; do sleep 0.1; done"] }, { killGraceMs: 1500 });
   r.run('app');
   assert.equal((await r.wait('app', ['ready', 'failed'], 30_000)).status, 'ready');
@@ -246,7 +249,7 @@ test('a run asked for while the script is being stopped is refused with what to 
   assert.equal((await r.wait('app', ['ready', 'failed'], 30_000)).status, 'ready');
 });
 
-test('a script that could not be started leaves the environment\'s variables and folder as the last started run left them', async (t) => {
+test('a script that could not be started leaves the environment\'s variables and folder as the last started run left them', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, 'true'], broken: [{ kind: 'setup' }, 'true'] });
   r.run('setup', { OFFICE_WORKSPACE_DIR: 'a' });
   assert.equal((await r.wait('setup', ['ok', 'failed'], 30_000)).status, 'ok');
@@ -260,7 +263,7 @@ test('a script that could not be started leaves the environment\'s variables and
   assert.equal(st.workspace, r.work);
 });
 
-test('the environment folder is the owner\'s alone and info.json is private from the start, also when a setup writes straight into it', async (t) => {
+test('the environment folder is the owner\'s alone and info.json is private from the start, also when a setup writes straight into it', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, `umask 022; echo '{"items":[{"label":"Admin","value":"pw"}]}' > "$OFFICE_ENV_INFO_FILE"`] });
   const dir = path.join(r.filesDir, 'env', 'tasks', 'task-1');
   const info = path.join(dir, 'info.json');
@@ -272,7 +275,7 @@ test('the environment folder is the owner\'s alone and info.json is private from
   assert.equal(statSync(info).mode & 0o777, 0o600);
 });
 
-test('a run left running on disk is marked stopped when the office starts again', async (t) => {
+test('a run left running on disk is marked stopped when the office starts again', { skip }, async (t) => {
   const r = rig(t, { quiet: [{ kind: 'start' }, 'sleep 30'] });
   r.run('quiet');
   await r.wait('quiet', ['ready']);
@@ -283,7 +286,7 @@ test('a run left running on disk is marked stopped when the office starts again'
   r.runner.stopEverything();
 });
 
-test('recover marks the last office\'s runs stopped and sends no signal to the pids on record', async (t) => {
+test('recover marks the last office\'s runs stopped and sends no signal to the pids on record', { skip }, async (t) => {
   const r = rig(t, { app: [{ kind: 'start', ready: { log: 'up', timeoutSec: 30 } }, 'echo up; sleep 30; echo done'] }, { killGraceMs: 300 });
   r.run('app');
   await r.wait('app', ['ready'], 30_000);
@@ -295,7 +298,7 @@ test('recover marks the last office\'s runs stopped and sends no signal to the p
   assert.equal(alive(pid), true, 'the process the record names is left alone: its pid may be anything by now');
 });
 
-test('a start script that ends before it is ready has failed, whatever its exit code; one that ends after being ready on its own is stopped (exit 0) or failed', async (t) => {
+test('a start script that ends before it is ready has failed, whatever its exit code; one that ends after being ready on its own is stopped (exit 0) or failed', { skip }, async (t) => {
   const r = rig(t, {
     quick: [{ kind: 'start', ready: { log: 'never', timeoutSec: 20 } }, 'echo hello; exit 0'],
     crash: [{ kind: 'start', ready: { log: 'up', timeoutSec: 20 } }, 'echo up; sleep 0.2; exit 3'],
@@ -317,7 +320,7 @@ test('a start script that ends before it is ready has failed, whatever its exit 
   assert.match(r.log('web'), /dep didn't become ready \(failed\)/);
 });
 
-test('shutdown clears the queued setups, so a stopped run does not start the next one, and refuses new runs', async (t) => {
+test('shutdown clears the queued setups, so a stopped run does not start the next one, and refuses new runs', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, 'echo "ran $OFFICE_WORKSPACE_DIR" >> "$OFFICE_ENV_DIR/marks"; sleep 30'] }, { killGraceMs: 200 });
   const dir = path.join(r.filesDir, 'env', 'tasks', 'task-1');
   const params = { OFFICE_ENV_DIR: dir };
@@ -335,7 +338,7 @@ test('shutdown clears the queued setups, so a stopped run does not start the nex
   assert.equal(r.run('setup'), 'The office is shutting down');
 });
 
-test('every run has an id of its own: a later run of the script takes over its log, a queued run keeps its id when it starts', async (t) => {
+test('every run has an id of its own: a later run of the script takes over its log, a queued run keeps its id when it starts', { skip }, async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, 'echo "hello $OFFICE_WORKSPACE_DIR"; sleep "$SLEEP"'] });
   const other = path.join(r.root, 'other');
   const a = r.run('setup', { OFFICE_WORKSPACE_DIR: 'a', SLEEP: '0.3' }) as { runId: string; script: string };
