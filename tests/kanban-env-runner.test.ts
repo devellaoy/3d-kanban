@@ -204,3 +204,28 @@ test('every run has an id of its own: a later run of the script takes over its l
   assert.equal(r.runner.latestRunId(1, 'setup'), b.runId);
   assert.equal(r.runner.runInfo(1, 'nope'), undefined);
 });
+
+test('runs of another kind never merge by script id: an old cleanup and a new setup that share an id are two runs, the setup waiting for the cleanup', async (t) => {
+  const r = rig(t, { x: [{ kind: 'cleanup' }, 'echo cleaning; sleep 0.2'] });
+  const dir2 = path.join(r.root, 'scripts2');
+  mkdirSync(dir2);
+  writeFileSync(path.join(dir2, 'x.sh'), '#!/bin/sh\necho setting up\n');
+  chmodSync(path.join(dir2, 'x.sh'), 0o755);
+  const set2: ScriptSet = { manifest: { version: 1, scripts: [{ id: 'x', kind: 'setup', file: 'x.sh', label: 'x' }] }, dir: dir2 };
+  let cleaning = '';
+  const setup = r.runner.run({
+    taskId: 1, script: 'x', set: set2, workspace: r.work, params: {},
+    before: async () => {
+      const c = r.runner.run({ taskId: 1, script: 'x', set: r.set, workspace: r.work, params: {} });
+      if (typeof c === 'string') return c;
+      cleaning = c.runId;
+      return (await r.runner.waitRun(1, c.runId, 5000)).status === 'ok' ? undefined : 'the cleanup did not end ok';
+    },
+  }) as { runId: string };
+  const got = await r.runner.waitRun(1, setup.runId, 5000);
+  assert.equal(got.status, 'ok');
+  assert.notEqual(cleaning, setup.runId);
+  assert.equal(r.runner.runInfo(1, cleaning)?.status, 'ok');
+  assert.match(r.log('x'), /setting up/);
+  assert.doesNotMatch(r.log('x'), /cleaning/, 'the setup\'s log is its own');
+});

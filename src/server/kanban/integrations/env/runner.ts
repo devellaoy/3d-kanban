@@ -47,6 +47,8 @@ export interface EnvRunRequest {
   before?: () => Promise<string | undefined>;
   /** The run's id, when it already has one (a setup that was queued has had its id since it was queued). */
   runId?: string;
+  /** Called once the run has ended, with its final status (after its state is recorded). */
+  after?: (status: EnvRunStatus) => void;
 }
 
 /** What run() answers: the state of the script, the id of THIS run (follow it with runInfo) and the script that was started. */
@@ -57,6 +59,8 @@ export interface EnvStarted extends EnvRunState {
 
 interface Live {
   runId: string;
+  /** The run's key in `live`: task, script id AND kind, so runs of different kinds (or versions that give an id another purpose) never merge. */
+  key: string;
   req: EnvRunRequest;
   script: EnvScript;
   child?: ChildProcess;
@@ -96,6 +100,8 @@ const DONE: readonly EnvRunStatus[] = ['ok', 'failed', 'stopped'];
 
 export class EnvRunner {
   private live = new Map<string, Live>();
+  /** Tasks being closed (their environment is being cleaned up and removed): nothing but a cleanup starts for them. */
+  private closing = new Set<number>();
   /** Setups of other worktrees waiting for the running one of the same task (by run key, oldest first, one per worktree). */
   private queued = new Map<string, EnvRunRequest[]>();
   private waiters: { key: string; fn: () => void }[] = [];
@@ -108,7 +114,23 @@ export class EnvRunner {
     this.d = { runTimeoutMs: 30 * 60_000, killGraceMs: 5000, aliveMs: 1000, logCapBytes: 2_000_000, ...deps };
   }
 
-  private key = (taskId: number, script: string) => `${taskId}:${script}`;
+  private key = (taskId: number, script: string, kind: string) => `${taskId}:${script}:${kind}`;
+  /** The waiters' key: every change of a task wakes the task's waiters, each looks at what it waits for. */
+  private tk = (taskId: number) => String(taskId);
+  /** The live runs of a script id of a task (more than one only when a version gave the id another kind). */
+  private liveOf(taskId: number, script: string): Live[] {
+    return [...this.live.values()].filter((l) => l.req.taskId === taskId && l.script.id === script);
+  }
+
+  /** The task's environment is being released: only a cleanup may start until it is removed or its cleanup has failed (see EnvLifecycle). */
+  setClosing(taskId: number, on: boolean): void {
+    if (on) this.closing.add(taskId);
+    else this.closing.delete(taskId);
+  }
+
+  isClosing(taskId: number): boolean {
+    return this.closing.has(taskId);
+  }
 
   /** The state of a script of a task: the live run's, else what the last one left on disk. */
   state(taskId: number, script: string): EnvRunState {
@@ -128,7 +150,7 @@ export class EnvRunner {
 
   /** The last run of a script with its hash (of the script set it ran from) and pid: for a publish gate "this script succeeded with this content". */
   lastRun(taskId: number, script: string): StoredRun | undefined {
-    return this.live.get(this.key(taskId, script))?.state ?? readTaskState(this.d.filesDir, taskId)?.runs[script];
+    return this.liveOf(taskId, script).at(-1)?.state ?? readTaskState(this.d.filesDir, taskId)?.runs[script];
   }
 
   /** The states of all the scripts a task has run. */
@@ -150,7 +172,8 @@ export class EnvRunner {
     if (!script) return `There's no script ${req.script}`;
     if (this.shutdown) return 'The office is shutting down';
     if (!existsSync(taskEnvDir(this.d.filesDir, req.taskId))) return `Task #${req.taskId} has no environment`;
-    const key = this.key(req.taskId, script.id);
+    if (script.kind !== 'cleanup' && this.closing.has(req.taskId)) return `Task #${req.taskId}'s environment is being removed: ${script.id} can't start`;
+    const key = this.key(req.taskId, script.id, script.kind);
     const have = this.live.get(key);
     if (have) {
       if (script.kind === 'setup' && have.req.workspace !== req.workspace && !have.stopRequested) {
@@ -168,7 +191,7 @@ export class EnvRunner {
       return `The cleanup of task #${req.taskId}'s environment is running: ${script.id} can start when it has ended`;
     }
     const runId = req.runId ?? this.book.newId();
-    const live: Live = { runId, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), logSize: 0 }, beforeDone: !req.before, stopRequested: false, timers: [], tail: '', logSize: 0 };
+    const live: Live = { runId, key, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), logSize: 0 }, beforeDone: !req.before, stopRequested: false, timers: [], tail: '', logSize: 0 };
     this.live.set(key, live);
     const log = taskLogFile(this.d.filesDir, req.taskId, script.id);
     mkdirSync(path.dirname(log), { recursive: true });
@@ -181,7 +204,7 @@ export class EnvRunner {
 
   /** Resolves when the script's state is one of `statuses` (at once if it is), or after `timeoutMs` with whatever it is then. */
   waitFor(taskId: number, script: string, statuses: readonly EnvRunStatus[], timeoutMs: number): Promise<EnvRunState> {
-    const key = this.key(taskId, script);
+    const key = this.tk(taskId);
     return new Promise((resolve) => {
       const check = () => {
         const s = this.state(taskId, script);
@@ -200,20 +223,19 @@ export class EnvRunner {
     });
   }
 
-  /**
-   * Resolves when the run of `script` for `workspace` has ended (with its state), or when nothing of it is running or queued any
-   * more (a stop took it away): a setup of another worktree ending first doesn't count.
-   */
-  waitForRun(taskId: number, script: string, workspace: string, timeoutMs: number): Promise<EnvRunState> {
-    const key = this.key(taskId, script);
+  /** Resolves when the run `runId` has ended (with its final state; a queued run that a stop took away reads stopped), or after `timeoutMs` with whatever it is then. */
+  waitRun(taskId: number, runId: string, timeoutMs: number): Promise<EnvRunState> {
     return new Promise((resolve) => {
-      const check = () => {
-        const s = this.state(taskId, script);
-        const pending = this.live.get(key)?.req.workspace === workspace || !!this.queued.get(key)?.some((r) => r.workspace === workspace);
-        if (!pending || (s.workspace === workspace && DONE.includes(s.status))) done(s);
+      const now = (): EnvRunState => {
+        const { script: _s, queued: _q, superseded: _u, ...state } = this.book.get(taskId, runId) ?? { script: '', status: 'stopped' as const, superseded: false };
+        return state;
       };
-      const timer = setTimeout(() => done(this.state(taskId, script)), timeoutMs);
-      const entry = { key, fn: check };
+      const check = () => {
+        const s = now();
+        if (DONE.includes(s.status)) done(s);
+      };
+      const timer = setTimeout(() => done(now()), timeoutMs);
+      const entry = { key: this.tk(taskId), fn: check };
       const done = (s: EnvRunState) => {
         clearTimeout(timer);
         this.waiters = this.waiters.filter((w) => w !== entry);
@@ -236,11 +258,9 @@ export class EnvRunner {
 
   /** Stops a running script: SIGTERM to its process group, SIGKILL after the grace period; what waits for it goes too. Returns its state. */
   stop(taskId: number, script: string): EnvRunState {
-    const key = this.key(taskId, script);
-    this.dropQueued(key);
-    const live = this.live.get(key);
-    if (live) this.terminate(live);
-    this.notify(key);
+    for (const k of [...this.queued.keys()]) if (k.startsWith(`${taskId}:${script}:`)) this.dropQueued(k);
+    for (const live of this.liveOf(taskId, script)) this.terminate(live);
+    this.notify(this.tk(taskId));
     return this.state(taskId, script);
   }
 
@@ -250,7 +270,7 @@ export class EnvRunner {
     for (const k of [...this.queued.keys()]) {
       if (!k.startsWith(`${taskId}:`)) continue;
       this.dropQueued(k);
-      this.notify(k);
+      this.notify(this.tk(taskId));
     }
     for (const l of mine) this.terminate(l);
     await Promise.all(mine.map((l) => this.waitFor(taskId, l.script.id, DONE, this.d.killGraceMs + 2000)));
@@ -262,7 +282,7 @@ export class EnvRunner {
     this.shutdown = true;
     for (const k of [...this.queued.keys()]) {
       this.dropQueued(k);
-      this.notify(k);
+      this.notify(k.split(':')[0]);
     }
     for (const l of [...this.live.values()]) {
       l.stopRequested = true;
@@ -343,7 +363,7 @@ export class EnvRunner {
       // the settings list the environment by this count.
       if (live.script.kind === 'cleanup' && (live.state.status === 'failed' || live.state.status === 'stopped')) s.cleanupFailures = (s.cleanupFailures ?? 0) + 1;
     });
-    for (const w of [...this.waiters]) if (w.key === this.key(live.req.taskId, live.script.id)) w.fn();
+    this.notify(this.tk(live.req.taskId));
     try {
       this.d.onChange(live.req.taskId);
     } catch (e) {
@@ -376,8 +396,12 @@ export class EnvRunner {
       if (why) return this.finish(live, 'failed', undefined, why);
       // `before` may have pointed the run at another set (the version switch): the script and the hash are that set's.
       const now = req.set.manifest.scripts.find((s) => s.id === live.script.id);
-      if (!now) return this.finish(live, 'failed', undefined, `The scripts have no ${live.script.id} any more`);
+      if (!now || now.kind !== live.script.kind) return this.finish(live, 'failed', undefined, `The scripts have no ${live.script.kind} ${live.script.id} any more`);
       live.script = now;
+      // Another run of the same script id may have taken the log over while this one waited: it starts its own.
+      writeFileSync(taskLogFile(this.d.filesDir, req.taskId, now.id), '');
+      live.logSize = 0;
+      this.book.own(req.taskId, now.id, live.runId);
       live.state.hash = contentHash(req.set);
     }
     const { script } = live;
@@ -481,7 +505,7 @@ export class EnvRunner {
   }
 
   private finish(live: Live, status: EnvRunStatus, exitCode?: number, note?: string) {
-    if (this.live.get(this.key(live.req.taskId, live.script.id)) !== live) return;
+    if (this.live.get(live.key) !== live) return;
     for (const t of live.timers) clearTimeout(t);
     // What a start script forked goes with it; a setup may leave a daemon of its own.
     if (live.child && (live.stopRequested || live.script.kind === 'start')) this.signal(live, 'SIGKILL');
@@ -490,10 +514,15 @@ export class EnvRunner {
     live.state.endedAt = Date.now();
     if (exitCode !== undefined) live.state.exitCode = exitCode;
     delete live.state.pid;
-    const key = this.key(live.req.taskId, live.script.id);
+    const key = live.key;
     this.live.delete(key);
     // Kept as the last run on disk; the live map no longer holds it.
     this.changed(live);
+    try {
+      live.req.after?.(status);
+    } catch (e) {
+      console.error(`agent-office: what follows a run of the environment failed: ${(e as Error).message}`);
+    }
     // The setup of the next worktree in line starts now, so nobody sees the task without one in between.
     const next = this.queued.get(key)?.shift();
     if (!this.queued.get(key)?.length) this.queued.delete(key);
@@ -502,7 +531,7 @@ export class EnvRunner {
       if (typeof r === 'string') {
         if (next.runId) this.book.put(next.taskId, next.runId, { script: next.script, status: 'failed', workspace: next.workspace, endedAt: Date.now() });
         console.error(`agent-office: the queued ${next.script} of task #${next.taskId} didn't start: ${r}`);
-        this.notify(key);
+        this.notify(this.tk(next.taskId));
       }
     }
   }

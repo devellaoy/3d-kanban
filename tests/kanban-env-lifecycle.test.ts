@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { allocateSlot, hasTaskEnv, readDraftSet, readLog, readTaskState, updateTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
+import { allocateSlot, contentHash, hasTaskEnv, readDraftSet, taskScripts, readLog, readTaskState, updateTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { envRig } from './kanban-env-rig.js';
 
 const wsOf = (r: ReturnType<typeof envRig>, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
@@ -296,8 +296,8 @@ test('setups of two worktrees of a task go one after another, each ending with i
   const { runner } = r.plugin.core;
   const { core } = r.plugin;
   core.run(task, 'setup', wsOf(r, 'a'));
-  core.run(task, 'setup', wsOf(r, 'b'));
-  assert.equal((await runner.waitForRun(task.id, 'setup', wsOf(r, 'b').dir, 8000)).workspace, wsOf(r, 'b').dir);
+  const second = core.run(task, 'setup', wsOf(r, 'b')) as { runId: string };
+  assert.equal((await runner.waitRun(task.id, second.runId, 8000)).workspace, wsOf(r, 'b').dir);
   assert.deepEqual(readTaskState(r.ctx.filesDir, task.id)?.prepared, [wsOf(r, 'a').dir, wsOf(r, 'b').dir]);
   assert.deepEqual(r.seen().map((s) => s.split(':')[2]), [wsOf(r, 'a').dir, wsOf(r, 'b').dir]);
 });
@@ -380,4 +380,72 @@ test('a changed draft cleans what the previous draft made first, with its variab
   assert.deepEqual(r.seen().map((s) => s.split(':').slice(0, 2).join(':')), ['setup:d1', 'cleanup:d1', 'setup:d2', 'cleanup:d2']);
   assert.match(readFileSync(`${r.ctx.filesDir}/env/tasks/task-${task.id}/scripts/cleanup.sh`, 'utf8'), /cleanup:d2/, 'the old snapshot stays');
   assert.equal(readTaskState(r.ctx.filesDir, task.id)?.dirty !== undefined, true);
+});
+
+test('closing a task during the cleanup of a version switch releases the environment and sets nothing up, for a setup and for a start of a changed draft', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  const task = r.task();
+  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: 'x', genTaskId: task.id, updatedAt: 1 });
+  const dir = `${r.root}/gen-draft`;
+  const { core } = r.plugin;
+  const draft = (tag: string, o: { cleanup?: string } = {}) => (r.draft(dir, { tag, ...o }), readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>);
+  for (const script of ['app', 'setup']) {
+    core.run(task, 'setup', wsOf(r, 'gen'), draft(`old-${script}`, { cleanup: 'sleep 0.6' }));
+    await core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+    // The new draft's request waits for the old cleanup; the task is closed meanwhile and joins that very cleanup.
+    const asked = core.run(task, script, wsOf(r, 'gen'), draft(`new-${script}`)) as { runId: string };
+    await core.runner.waitFor(task.id, 'cleanup', ['running'], 5000);
+    r.ctx.repo.updateTask(task.id, { status: 'done' });
+    await r.plugin.lifecycle.reconcile(task.id);
+    assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false, 'released');
+    const got = await core.runner.waitRun(task.id, asked.runId, 5000);
+    assert.equal(got.status, 'failed');
+    await new Promise((ok) => setTimeout(ok, 150));
+    assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false, 'the switch did not bring the folder back');
+    assert.ok(!r.seen().some((s) => s.startsWith(`setup:new-${script}`)), 'nothing was set up under the release');
+    assert.equal(core.runner.isClosing(task.id), false, 'the mark is gone with the release');
+    r.ctx.repo.updateTask(task.id, { status: 'in_progress' });
+  }
+});
+
+test('a cleanup request with a fixed draft tries the new cleanup on the old environment; the snapshot becomes the draft when it passes, a changed setup says how to fix a failing cleanup', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  const task = r.task();
+  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: 'x', genTaskId: task.id, updatedAt: 1 });
+  const dir = `${r.root}/gen-draft`;
+  const { core } = r.plugin;
+  const draft = (tag: string, o: { cleanupExit?: number } = {}) => (r.draft(dir, { tag, ...o }), readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>);
+  core.run(task, 'setup', wsOf(r, 'gen'), draft('a', { cleanupExit: 2 }));
+  await core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  core.run(task, 'cleanup', wsOf(r, 'gen'), draft('a', { cleanupExit: 2 }));
+  assert.equal((await core.runner.waitFor(task.id, 'cleanup', ['failed', 'ok'], 5000)).status, 'failed');
+  // The setup of the fixed draft is refused with the way out (the old cleanup still fails) ...
+  const b = draft('b');
+  core.run(task, 'setup', wsOf(r, 'other'), b);
+  assert.equal((await core.runner.waitFor(task.id, 'setup', ['failed', 'ok'], 5000)).status, 'failed');
+  assert.match(readLog(r.ctx.filesDir, task.id, 'setup', 0).text, /office-tasks env run --draft .* cleanup/);
+  // ... and the cleanup of the fixed draft is tried on A's environment: A's variables and workspace, the new script.
+  core.run(task, 'cleanup', wsOf(r, 'other'), b);
+  assert.equal((await core.runner.waitFor(task.id, 'cleanup', ['failed', 'ok'], 5000)).status, 'ok');
+  assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup:b')), [`cleanup:b:${task.id}:1:${r.wsDir('gen')}`]);
+  const st = readTaskState(r.ctx.filesDir, task.id);
+  assert.equal(st?.dirty, undefined, 'clean now');
+  assert.equal(contentHash(taskScripts(r.ctx.filesDir, task.id)!), contentHash(b), 'the snapshot is the draft that passed');
+  core.run(task, 'setup', wsOf(r, 'other'), b);
+  assert.equal((await core.runner.waitFor(task.id, 'setup', ['failed', 'ok'], 5000)).status, 'ok');
+});
+
+test('a cleanup run of a dirty environment goes where the environment was made, from whichever worktree it is asked', async (t) => {
+  const r = envRig(t);
+  r.publish({ cleanupExit: 2 });
+  const task = r.task();
+  const { core } = r.plugin;
+  const b = core.run(task, 'setup', wsOf(r, 'b')) as { runId: string };
+  await core.runner.waitRun(task.id, b.runId, 5000);
+  core.run(task, 'cleanup', wsOf(r, 'a'));
+  await core.runner.waitFor(task.id, 'cleanup', ['failed'], 5000);
+  assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')), [`cleanup:v1:${task.id}:1:${r.wsDir('b')}`]);
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.workspace, r.wsDir('b'));
 });

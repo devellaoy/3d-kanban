@@ -167,7 +167,12 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
             ws = undefined;
           }
           const rid = core.runner.latestRunId(task.id, sid, ws);
-          return { ok: true, script: sid, ...(rid ? { runId: rid } : {}), state: core.runner.state(task.id, sid) };
+          // The id and the state are one run's: the script's shared state may be another worktree's later run.
+          if (rid) {
+            const run = runState(task.id, rid);
+            return { ok: true, script: sid, runId: rid, state: run.state, ...(run.queued ? { queued: true } : {}) };
+          }
+          return { ok: true, script: sid, state: core.runner.state(task.id, sid) };
         }
         return { ok: true, states: core.runner.states(task.id) };
       }

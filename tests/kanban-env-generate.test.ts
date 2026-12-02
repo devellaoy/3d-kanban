@@ -194,3 +194,30 @@ test('a task publishes the source hash it was created for: scripts made for text
   assert.equal(readProjectRecord(r.ctx.filesDir, 'app')!.sourceHash, readProjectRecord(r.ctx.filesDir, 'app')!.genSource);
   assert.equal(gen(r).status('app').status, 'stale');
 });
+
+test('fixing a cleanup that failed lets the whole test protocol complete: the fixed draft\'s cleanup is tried on the old environment, then its setup, start, cleanup and a publish', async (t) => {
+  const r = envRig(t);
+  await save(r, 'Use the scripts');
+  const id = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
+  const dir = draftDirOf(r.ctx.filesDir, id);
+  const task = r.ctx.repo.getTask(id)!;
+  const ws = { dir: r.wsDir('gen'), repos: [] };
+  const { core } = r.plugin;
+  const set = () => readDraftSet(dir) as never;
+  const run = async (script: string, want: string) => {
+    assert.equal(typeof core.run(task, script, ws, set()), 'object', script);
+    await core.runner.waitFor(id, script, [want, 'failed'], 5000);
+    assert.equal(core.runner.state(id, script).status, want, script);
+  };
+  r.draft(dir, { tag: 'a', cleanupExit: 2 });
+  await run('setup', 'ok');
+  await run('cleanup', 'failed');
+  r.draft(dir, { tag: 'b' });
+  await run('cleanup', 'ok');
+  await run('setup', 'ok');
+  await run('app', 'ready');
+  core.runner.stop(id, 'app');
+  await core.runner.waitFor(id, 'app', ['stopped'], 5000);
+  await run('cleanup', 'ok');
+  assert.equal(typeof gen(r).publish(id, 'app', dir), 'object');
+});

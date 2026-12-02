@@ -16,6 +16,8 @@ export interface DraftOpts {
   cleanupExit?: number;
   setupExit?: number;
   app?: string;
+  /** A line the cleanup runs before it ends (a slow one, say). */
+  cleanup?: string;
   /** A line the setup runs before it ends (a slow one, say). */
   setup?: string;
   /** The body of a start script `dep` that `app` needs. */
@@ -64,13 +66,13 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
     project: 'app',
     wsDir,
     seen: () => readFileSync(marks, 'utf8').split('\n').filter(Boolean),
-    draft: (dir, { tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60', setup = '', dep } = {}) => {
+    draft: (dir, { tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60', setup = '', cleanup = '', dep } = {}) => {
       mkdirSync(dir, { recursive: true });
       const files: Record<string, string> = {
         'setup.sh': `echo "setup:${tag}:$OFFICE_WORKSPACE_DIR" >> ${marks}\n${setup}\nexit ${setupExit}`,
         ...(dep ? { 'dep.sh': dep } : {}),
         'app.sh': app,
-        'cleanup.sh': `echo "cleanup:${tag}:$OFFICE_TASK_ID:$OFFICE_ENV_SLOT:$OFFICE_WORKSPACE_DIR" >> ${marks}\nexit ${cleanupExit}`,
+        'cleanup.sh': `echo "cleanup:${tag}:$OFFICE_TASK_ID:$OFFICE_ENV_SLOT:$OFFICE_WORKSPACE_DIR" >> ${marks}\n${cleanup}\nexit ${cleanupExit}`,
       };
       for (const [name, body] of Object.entries(files)) {
         writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`);

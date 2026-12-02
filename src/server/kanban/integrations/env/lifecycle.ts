@@ -101,11 +101,14 @@ export class EnvLifecycle {
     // A cleanup that failed waits for the office's next start or its button.
     if (script && !retry && st?.runs[script.id]?.status === 'failed') return;
     this.cleaning.add(taskId);
+    // From here nothing but a cleanup starts for the task (a version switch waiting for the cleanup it shares ends instead of setting up),
+    // until its environment is removed or its cleanup has failed.
+    runner.setClosing(taskId, true);
     try {
       if (snap && script && st?.params) {
         const r = this.core.startCleanup(taskId, snap, st.workspace ?? st.lastWorkspace?.dir ?? ctx.filesDir, st.params);
         if (typeof r === 'string') throw new Error(r);
-        const got = await runner.waitFor(taskId, script.id, ['ok', 'failed', 'stopped'], CLEANUP_WAIT_MS);
+        const got = await runner.waitRun(taskId, r.runId, CLEANUP_WAIT_MS);
         // Released meanwhile: nothing to keep or count.
         if (!hasTaskEnv(ctx.filesDir, taskId)) return;
         if (got.status !== 'ok') {
@@ -122,6 +125,7 @@ export class EnvLifecycle {
       if (project) this.core.projectChanged?.(project);
     } finally {
       this.cleaning.delete(taskId);
+      runner.setClosing(taskId, false);
     }
   }
 }

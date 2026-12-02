@@ -352,3 +352,34 @@ test('a run has an id: status and logs by it are that run\'s, a queued run reads
   assert.equal((await post({ op: 'status', runId: '../x' })).status, 400);
   assert.equal((await post({ op: 'logs', script: 'app', runId: queued.body.runId })).status, 400, 'a run id of another script');
 });
+
+test('status of a script gives the id and the state of one run: a worktree\'s failed setup does not read ok after another worktree\'s', async (t) => {
+  const r = envRig(t);
+  r.publish({ setup: 'case "$OFFICE_WORKSPACE_DIR" in *bad) exit 1;; esac' });
+  seat(r, 'bad');
+  const task = r.task({ wt: 'good' });
+  const post = await hookRig(t, r, () => ({ workerId: 'w9', floorId: 'app', taskId: task.id }));
+  const bad = r.plugin.core.run(task, 'setup', { dir: r.wsDir('bad'), repos: [] }) as { runId: string };
+  await r.plugin.core.runner.waitRun(task.id, bad.runId, 5000);
+  const good = r.plugin.core.run(task, 'setup', { dir: r.wsDir('good'), repos: [] }) as { runId: string };
+  await r.plugin.core.runner.waitRun(task.id, good.runId, 5000);
+  const st = await post({ op: 'status', script: 'setup' });
+  assert.deepEqual([st.body.runId, st.body.state.status], [bad.runId, 'failed']);
+});
+
+test('the cleanup message and the tab\'s run of the cleanup use the environment\'s own workspace, not the task\'s', async (t) => {
+  const r = envRig(t);
+  r.publish({ cleanupExit: 2 });
+  const task = r.task({ wt: 'a' });
+  const ws = r.plugin.ws!;
+  const c = client(true);
+  const other = r.plugin.core.run(task, 'setup', { dir: r.wsDir('b'), repos: [] }) as { runId: string };
+  await r.plugin.core.runner.waitRun(task.id, other.runId, 5000);
+  await ws['kanban.env.cleanup']!(c, { t: 'kanban.env.cleanup', rid: '1', task: task.id });
+  await r.plugin.core.runner.waitFor(task.id, 'cleanup', ['failed'], 5000);
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '2', task: task.id, script: 'cleanup' });
+  await r.plugin.core.runner.waitFor(task.id, 'cleanup', ['running'], 5000);
+  await r.plugin.core.runner.waitFor(task.id, 'cleanup', ['failed'], 5000);
+  assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')).map((s) => s.split(':').slice(4).join(':')), [r.wsDir('b'), r.wsDir('b')]);
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 2);
+});
