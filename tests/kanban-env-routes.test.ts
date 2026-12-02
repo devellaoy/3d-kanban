@@ -230,6 +230,11 @@ test('release is for admins, removes the environment of a task whose row is gone
   assert.equal(c.got.at(-1)?.t, 'kanban.ok');
   await r.plugin.lifecycle.idle();
   assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 2, 'the retry ran the stored snapshot\'s cleanup and failed again');
+  // The project's cleanup may have been renamed since the snapshot: an id the snapshot doesn't know still means its cleanup.
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '2b', task: task.id, script: 'teardown' });
+  assert.equal(c.got.at(-1)?.t, 'kanban.ok');
+  await r.plugin.lifecycle.idle();
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 3);
   const visitor = client(false);
   await ws['kanban.env.release']!(visitor, { t: 'kanban.env.release', rid: '3', task: task.id });
   assert.equal(visitor.got.at(-1)?.t, 'kanban.error');

@@ -31,20 +31,31 @@ export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle)
   };
   const replyProject = (c: KanbanClient, rid: string | undefined, project: string) => c.send({ t: 'kanban.envProject', ...(rid ? { rid } : {}), project, status: gen.status(project) });
 
+  /**
+   * Whether a run request means the task's own cleanup. The browser's retry names the cleanup of the project's
+   * current scripts, which a regeneration may have renamed since the task's snapshot was taken: an id the
+   * snapshot doesn't know counts as its cleanup too, an id of another of its scripts never does.
+   */
+  const asksCleanup = (taskId: number, script: string): boolean => {
+    const scripts = taskScripts(ctx.filesDir, taskId)?.manifest.scripts;
+    if (!scripts) return false;
+    const named = scripts.find((s) => s.id === script);
+    return named ? named.kind === 'cleanup' : true;
+  };
+
   return {
     'kanban.env.get': (c, m) => reply(c, m.rid, m.task),
     'kanban.env.run': (c, m) => {
       const task = ctx.repo.getTask(m.task);
       if (!task) {
         // A task whose row is gone but whose environment is kept (a failed cleanup): its cleanup can be tried again, nothing else can run.
-        const cleanup = taskScripts(ctx.filesDir, m.task)?.manifest.scripts.find((s) => s.kind === 'cleanup');
-        if (!hasTaskEnv(ctx.filesDir, m.task) || !cleanup || cleanup.id !== m.script) return fail(c, m.rid, `There's no task #${m.task}`);
+        if (!hasTaskEnv(ctx.filesDir, m.task) || !asksCleanup(m.task, m.script)) return fail(c, m.rid, `There's no task #${m.task}`);
         if (!readTaskState(ctx.filesDir, m.task)?.params) return fail(c, m.rid, `Task #${m.task}'s environment has no recorded variables to clean up with: release it instead`);
         void lifecycle.reconcile(m.task, true, true);
         return ok(c, m.rid);
       }
       // The cleanup of a task that has ended is the lifecycle's: when it succeeds the environment is removed and its slot freed, as at the task's end.
-      if (lifecycle.ended(task) && hasTaskEnv(ctx.filesDir, task.id) && taskScripts(ctx.filesDir, task.id)?.manifest.scripts.find((s) => s.kind === 'cleanup')?.id === m.script) {
+      if (lifecycle.ended(task) && hasTaskEnv(ctx.filesDir, task.id) && asksCleanup(task.id, m.script)) {
         void lifecycle.reconcile(task.id, false, true);
         return reply(c, m.rid, task.id);
       }
