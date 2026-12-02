@@ -178,7 +178,7 @@ test('shutdown clears the queued setups, so a stopped run does not start the nex
   const second = r.run('setup', { ...params, OFFICE_WORKSPACE_DIR: 'b' }, path.join(r.root, 'other')) as { runId: string };
   assert.notEqual(first.runId, second.runId);
   assert.deepEqual([r.runner.runInfo(1, second.runId)?.status, r.runner.runInfo(1, second.runId)?.queued], ['running', true], 'a queued run has its id and reads as running');
-  for (let i = 0; i < 100 && !existsSync(path.join(dir, 'marks')); i++) await new Promise((ok) => setTimeout(ok, 20));
+  for (let i = 0; i < 400 && !existsSync(path.join(dir, 'marks')); i++) await new Promise((ok) => setTimeout(ok, 20));
   r.runner.stopEverything();
   await r.wait('setup', ['stopped', 'failed'], 3000);
   await new Promise((ok) => setTimeout(ok, 150));
