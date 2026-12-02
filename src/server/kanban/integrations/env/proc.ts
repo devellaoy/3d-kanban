@@ -26,7 +26,7 @@ export interface ScriptProcessOpts {
   /**
    * Runs `taskkill` with these arguments (`sync`: wait for it). Default: really spawns it. A test injects its own. It calls
    * `failed(why)` when the tree was NOT ended (it could not be started, exited non-zero, timed out): the failure is then handled
-   * the same way whoever ran taskkill (see signal()).
+   * the same way whoever ran taskkill (see signal()): logged, with the process left as it is.
    */
   kill?(args: string[], sync: boolean, failed: (why: string) => void): void;
 }
@@ -105,12 +105,12 @@ export function startScript(o: ScriptProcessOpts): ScriptProcess {
       if (platform === 'win32') {
         if (child.exitCode !== null || child.signalCode !== null) return;
         const args = ['/pid', String(child.pid), '/T', '/F'];
-        // A failed taskkill (or one that is not answered) leaves the tree: the root process alone is ended, and the log says so. One
-        // that fails because the process ended meanwhile is no failure.
+        // A failed taskkill (or one that is not answered) is told in the log and nothing else is ended: ending the root process alone
+        // (child.kill()) would leave the app under it running with no root left to find its tree by, so the root stays for a new
+        // stop request. One that fails because the process ended meanwhile is no failure.
         const failed = (why: string) => {
           if (child.exitCode !== null || child.signalCode !== null) return;
-          o.onOutput(`[office] stopping the process tree failed (${why}): ending the script's own process only; a new stop request tries again\n`);
-          child.kill();
+          o.onOutput(`[office] stopping the process tree failed (${why}): it is still running; a new stop request tries again\n`);
         };
         return (o.kill ?? taskkill)(args, !!opts?.sync, failed);
       }
