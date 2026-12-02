@@ -51,6 +51,9 @@ test('repositories whose ids only differ by -main keep their folders apart: work
     [p.OFFICE_REPO_API_DIR, p.OFFICE_CHECKOUT_API_DIR, p.OFFICE_REPO_API_MAIN_DIR, p.OFFICE_CHECKOUT_API_MAIN_DIR, p.OFFICE_REPO_MAIN_DIR, p.OFFICE_CHECKOUT_MAIN_DIR],
     ['/wt/api', '/c/api', '/wt/api-main', '/c/api-main', '/wt/main', '/c/main'],
   );
+  // Ids that differ only in how many dashes they have.
+  const two = envParams({ filesDir: dir, task: { id: 7, project: 'app' }, slot: 1, workspace: { dir: '/wt', repos: [{ id: 'api-main', dir: '/wt/one', mainDir: '/c/one' }, { id: 'api--main', dir: '/wt/two', mainDir: '/c/two' }] } });
+  assert.deepEqual([two.OFFICE_REPO_API_MAIN_DIR, two.OFFICE_CHECKOUT_API_MAIN_DIR, two.OFFICE_REPO_API__MAIN_DIR, two.OFFICE_CHECKOUT_API__MAIN_DIR], ['/wt/one', '/c/one', '/wt/two', '/c/two']);
   rmSync(dir, { recursive: true, force: true });
 });
 

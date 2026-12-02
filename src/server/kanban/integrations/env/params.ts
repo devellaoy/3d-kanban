@@ -40,8 +40,8 @@ export function envKey(task: Pick<EnvTaskFields, 'id' | 'ticket'>): string {
   return slug ? `${slug}_${task.id}` : String(task.id);
 }
 
-/** `my-repo` -> `MY_REPO`. */
-export const repoVar = (id: string): string => id.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+/** `my-repo` -> `MY_REPO`: every character that is not a letter or a digit becomes its own `_`, so two ids (letters, digits and dashes) never give one name (`api-main` and `api--main` stay apart). */
+export const repoVar = (id: string): string => id.toUpperCase().replace(/[^A-Z0-9]/g, '_');
 
 export interface EnvParamsInput {
   filesDir: string;

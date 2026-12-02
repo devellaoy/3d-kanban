@@ -36,7 +36,7 @@ export const ENV_PARAM_TABLE = `| Variable | Meaning |
 | OFFICE_ENV_SLOT | the task's "worktree number" N, 1..99, the smallest free one among the task environments that exist: every port is its default + 100 x N |
 | OFFICE_PROJECT_ID, OFFICE_TASK_BRANCH, OFFICE_TASK_PHASE | the project, the task's branch and its phase |
 | OFFICE_WORKSPACE_DIR | the folder the script runs in (its current directory): the worktree, or the workspace folder that holds the worktrees of several repositories |
-| OFFICE_REPO_<ID>_DIR, OFFICE_CHECKOUT_<ID>_DIR | each repository's worktree and its main checkout (copy configuration files from the main checkout); <ID> is the repository id in capitals, "-" becomes "_" |
+| OFFICE_REPO_<ID>_DIR, OFFICE_CHECKOUT_<ID>_DIR | each repository's worktree and its main checkout (copy configuration files from the main checkout); <ID> is the repository id in capitals, every "-" becomes a "_" |
 | OFFICE_TASK_REPOS | the repository ids, comma separated |
 | OFFICE_TASK_PRS | the pull requests under review, "repo#number,..." (a pull-request review task only) |
 | OFFICE_ENV_DIR | the task's environment folder (keep pid files and your own state here) |
