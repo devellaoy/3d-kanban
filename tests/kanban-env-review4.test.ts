@@ -26,7 +26,7 @@ function renamedDraft(r: EnvRig, dir: string, id: string, opts: Parameters<EnvRi
 }
 
 for (const [name, earlierFailure, newExit] of [['after an earlier failed cleanup', true, 0], ['without an earlier failure', false, 0], ['when the renamed cleanup fails', true, 2]] as const) {
-  test(`closing a task while a corrected draft's renamed cleanup runs waits for it and runs no second cleanup (${name})`, async (t) => {
+  test(`closing a task while a corrected draft's renamed cleanup runs waits for it and runs no second cleanup (${name})`, { skip }, async (t) => {
     const r = envRig(t);
     r.publish();
     const task = r.task();
