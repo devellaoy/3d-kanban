@@ -8,6 +8,7 @@ import { appendFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type { EnvRunState, EnvRunStatus, EnvScript } from '../../../../shared/kanban/env.js';
 import { runChanged, runStarted, runStarting } from './envstate.js';
+import { scriptCommand } from './interp.js';
 import { startScript, type ScriptProcess, type ScriptProcessOpts } from './proc.js';
 import { RunBook } from './runs.js';
 import { contentHash, listTaskEnvIds, resetLog, trimLog, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
@@ -396,9 +397,14 @@ export class EnvRunner {
     // Only a cleanup runs without its folder (it has to work when the worktree is gone already), in the task's environment folder.
     const there = existsSync(req.workspace);
     if (script.kind !== 'cleanup' && !there) return fail(`the folder ${req.workspace} isn't there: ${script.id} was not started`);
+    // A script this platform can't run is refused BEFORE the environment is marked dirty: the mark freezes the task's scripts, and a
+    // refused setup has made nothing, so regenerated scripts must still reach this task.
+    const file = path.join(req.set.dir, script.file);
+    const cmd = scriptCommand(file, this.d.platform);
+    if (typeof cmd === 'string') return fail(`couldn't start ${script.file}: ${cmd}`);
     updateTaskState(this.d.filesDir, req.taskId, (s) => runStarting(s, script.kind, req.workspace, live.state.hash));
     const proc = startScript({
-      file: path.join(req.set.dir, script.file),
+      file,
       cwd: there ? req.workspace : taskEnvDir(this.d.filesDir, req.taskId),
       env: { ...this.d.baseEnv(req.taskId), ...req.params },
       ...(script.kind === 'start' && script.ready ? { ready: new RegExp(script.ready.log) } : {}),

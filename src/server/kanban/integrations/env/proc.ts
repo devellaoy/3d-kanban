@@ -71,7 +71,7 @@ export function startScript(o: ScriptProcessOpts): ScriptProcess {
   };
   const cmd = scriptCommand(o.file, platform);
   if (typeof cmd === 'string') {
-    // Nothing is started: the refusal is told as an end that comes after the caller has the (pid-less) process.
+    // A guard for direct callers (the runner refuses such a script itself, before it marks anything): nothing is started, the refusal is told as an end that comes after the caller has the (pid-less) process.
     setImmediate(() => end({ error: cmd }));
     return { pid: undefined, running: () => false, signal: () => {} };
   }
