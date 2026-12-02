@@ -15,7 +15,8 @@
 //
 // In a task with several repositories an image saved in `ui/<repoId>/` belongs to that repository's pull
 // request(s) (assignShots has the rule); each pull request has its own set and digest. gh's references stay
-// flat (`./name` next to the body file): a set with folder images is staged in a temporary folder first.
+// flat (`./name` next to the body file): every set is staged in a temporary folder first, under names with a
+// random prefix, so that no reference in the description's own text names an attached file.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -179,12 +180,13 @@ export async function ensureScreenshots(o: EnsureScreenshots): Promise<EnsuredSc
     // Done only when the block is this set's and gh rewrote every reference: a partial upload leaves `](./name)` behind.
     const have = BLOCK_RE.exec(body)?.[0] ?? '';
     if (!gone && OPEN_RE.exec(have)?.[1] === digest && !have.includes('](./')) return { edited: false };
-    // gh finds `./name` next to the body file, so pictures from repository folders are staged flat first.
-    let files = o.images.map((i) => i.file);
+    // gh finds `./name` next to the body file, so the pictures are staged flat there, under names the description's own text cannot
+    // hold: gh rewrites every reference to an attached file, and a picture the text itself pointed at would be shown full width.
+    let files: string[] = [];
     let ref: Map<string, string> | undefined;
-    if (!gone && o.images.some((i) => i.repo)) {
+    if (!gone) {
       stage = path.join(o.dir, `.pr-${randomBytes(6).toString('hex')}`);
-      ({ files, ref } = await stageImages(stage, o.images));
+      ({ files, ref } = await stageImages(stage, o.images, `p${randomBytes(6).toString('hex')}-`));
     }
     const text = gone ? '' : screenshotsBlock(o.images, { repoId: o.repoId, names: o.names, ref }).text;
     tmp = path.join(stage ?? o.dir, `.pr-body-${randomBytes(6).toString('hex')}.md`);

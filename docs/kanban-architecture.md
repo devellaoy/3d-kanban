@@ -855,7 +855,7 @@ open or draft GitHub pull request linked to the task from one of its own branche
 its share of the images (`assignShots(images, links, repos)`, below) through `ensureScreenshots`: read the description (`gh pr view --json body,updatedAt`), and unless its block already carries the
 digest of the images now (`imagesDigest`: names, sizes, times and the block's layout version, so a layout change rewrites the blocks once), write the description with the block replaced or appended
 (`<!-- agent-office:screenshots <digest> -->`, `## Screenshots`, a `### <subject>` per pair with an HTML table (`halfWidthTable`, `BLOCK_LAYOUT` 3, part of the digest) whose one row holds the before and the after in two `width="50%"` cells, a lone one beside an empty cell, so no picture is wider than half; each cell holds its `![…](./<name>)` Markdown reference on a line of its own between blank lines, because Markdown inside HTML is parsed only then and gh rewrites only Markdown references (not `<img>`),
-`<!-- /agent-office:screenshots -->`) to a dot file in the images folder, check nobody edited the description meanwhile, and
+`<!-- /agent-office:screenshots -->`) to a dot file in the staging folder (below), check nobody edited the description meanwhile, and
 run `gh pr edit <url> --body-file <file> --attach <image>…` (gh 2.99+ uploads each file and rewrites the `./name`
 references), as the task's owner (`ghEditor`, as for the closing line). The block's digest in the description is the only
 stored state; in memory a `ScreenshotMark` per PR keeps a digest from being queued twice, a failed read is tried three times,
@@ -870,9 +870,9 @@ task is that case), and so does one in a folder that is no repository of the pro
 the office notes when a task first had a picture waiting for it (`FALLBACK_WAIT_MS`, 3 minutes, in memory beside the marks) and uses
 the fallback only after that (`assignShots`' `fallback` option, which `screenshotOne` receives as it was queued). Each pull request has its own set and
 digest (`setDigest`) and its own mark; `screenshotOne` recomputes the split when its turn comes and compares that pull request's
-digest; one whose set is empty has its block removed. gh references stay flat: a set with a subfolder image is hard-linked (else
-copied) under flat names (`web.login-after.png`; `-2` before the extension on a clash) into a temporary `ui/.pr-<random>/`, which
-holds the body file too and is removed afterwards even on an error. The gh timeout grows with the number and size of the images (at most ten minutes). The marks are tied to the task's latest run (`latestRunId`): done counts only for the same run and digest, since a later
+digest; one whose set is empty has its block removed. gh references stay flat: every set is hard-linked (else
+copied) under flat names with a random prefix (`p<random>-web.login-after.png`; `-2` before the extension on a clash) into a temporary `ui/.pr-<random>/`, which
+holds the body file too and is removed afterwards even on an error. The prefix keeps the description's own text from naming an attached file: gh rewrites every reference to one, however its path is spelled, and a picture outside the table would be full width. The gh timeout grows with the number and size of the images (at most ten minutes). The marks are tied to the task's latest run (`latestRunId`): done counts only for the same run and digest, since a later
 run (PR phase, fix) may have rewritten the description; one `gh pr view` then decides whether an edit is needed. A failed
 `gh pr edit` is followed by another view: a description that now carries the block with this digest is a partial upload,
 retried on later refreshes (`READ_TRIES`) with one warning after the last; an unchanged description is a total failure,
