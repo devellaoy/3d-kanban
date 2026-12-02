@@ -814,3 +814,25 @@ test('a task made with a UI testing choice keeps it in its overrides, one made w
   assert.deepEqual(kanban.ctx.repo.getTask(off.taskId as number)!.overrides, { uiTesting: false });
   assert.deepEqual(kanban.ctx.repo.getTask(plain.taskId as number)!.overrides, {});
 });
+
+test('a plugin hears of every card and removal through taskSeen, and one that throws breaks nothing', async (t) => {
+  const seen: string[] = [];
+  const saved: string[] = [];
+  const follower: KanbanPluginFactory = () => ({
+    name: 'follower',
+    taskSeen: (id, removed) => void seen.push(`${id}${removed ? ' removed' : ''}`),
+    projectSettingsSaved: (project, who) => void saved.push(`${project} ${who.name}`),
+  });
+  const broken: KanbanPluginFactory = () => ({ name: 'broken', taskSeen: () => { throw new Error('nope'); }, projectSettingsSaved: async () => { throw new Error('nope'); } });
+  const { client, kanban } = office(t, { plugins: [broken, follower] });
+  const eve = client('Eve', true);
+  const created = okOf(await eve.ask({ t: 'kanban.task.create', task: { project: 'web', title: 'Fix login' } }));
+  const id = created.id!;
+  // The card goes out through the engine's own path too: ctx.broadcast, with no handler of the office involved.
+  kanban.ctx.broadcast({ t: 'kanban.task.removed', id, project: 'web' }, 'web');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(seen.includes(`${id}`), `seen: ${seen}`);
+  assert.ok(seen.includes(`${id} removed`), `seen: ${seen}`);
+  okOf(await eve.ask({ t: 'kanban.project.settings.set', project: 'web', settings: { generalInstructions: 'x' } }));
+  assert.deepEqual(saved, ['web Eve']);
+});

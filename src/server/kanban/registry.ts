@@ -229,6 +229,8 @@ export interface KanbanContext {
   attachmentFile(id: string): string | undefined;
   /** What the plugins add to a task worker's launch (their workerArgs/workerEnv, merged). */
   workerExtras(taskId: number, tool: KanbanTool, phase: string): { args: string[]; env: Record<string, string> };
+  /** Tells the plugins a project's settings were saved (their projectSettingsSaved hook), guarded. */
+  projectSettingsSaved(project: string, who: KanbanCaller): void;
 }
 
 export interface KanbanPlugin {
@@ -250,6 +252,14 @@ export interface KanbanPlugin {
    * start, never for one that failed. A throw or rejection is logged and loses only this plugin's part.
    */
   taskStarted?(taskId: number, who: KanbanCaller): void | Promise<void>;
+  /**
+   * A task's card or its removal went out (every kanban.task / kanban.task.removed message, whoever caused it,
+   * the engine's own updates included), so a plugin can follow a task through its life. Called in a microtask, often:
+   * keep it cheap and idempotent. A throw or rejection is logged and never breaks the broadcast.
+   */
+  taskSeen?(taskId: number, removed: boolean): void | Promise<void>;
+  /** A project's settings were saved (kanban.project.settings.set), by `who`. A throw or rejection is logged. */
+  projectSettingsSaved?(project: string, who: KanbanCaller): void | Promise<void>;
   start?(): void;
   stop?(): void;
 }

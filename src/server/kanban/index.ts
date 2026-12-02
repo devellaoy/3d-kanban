@@ -161,7 +161,25 @@ export function installKanban(opts: KanbanInstallOptions): Kanban {
   /** The tasks on hold and their projects, so a change that has nothing to do with the lounge costs it nothing (seeded from the database). */
   const held = new Map(repo.tasksWhere({ status: ['on_hold'] }).map((t) => [t.id, t.project]));
 
+  /** Runs a hook of every plugin without letting one's failure reach the caller or the others. */
+  const tellPlugins = (what: string, call: (p: KanbanPlugin) => void | Promise<void> | undefined) => {
+    for (const p of plugins) {
+      const failed = (e: unknown) => console.error(`agent-office: the kanban's ${p.name} couldn't follow ${what}: ${(e as Error)?.message ?? String(e)}`);
+      try {
+        void Promise.resolve(call(p)).catch(failed);
+      } catch (e) {
+        failed(e);
+      }
+    }
+  };
+
   const broadcast = (msg: KanbanServerMsg, project: string | null) => {
+    // Plugins that follow tasks (taskSeen) hear of every card and removal, from wherever it came.
+    if (msg.t === 'kanban.task' || msg.t === 'kanban.task.removed') {
+      const taskId = msg.t === 'kanban.task' ? msg.task.id : msg.id;
+      const removed = msg.t === 'kanban.task.removed';
+      queueMicrotask(() => tellPlugins(`task #${taskId}`, (p) => p.taskSeen?.(taskId, removed)));
+    }
     // An archived card leaves the board of anyone not looking at the archive.
     const archived = msg.t === 'kanban.task' && msg.task.status === 'archived';
     for (const s of subscribers.values()) {
@@ -270,6 +288,7 @@ export function installKanban(opts: KanbanInstallOptions): Kanban {
       const a = repo.getAttachment(id);
       return a && attachmentPath(filesDir, a);
     },
+    projectSettingsSaved: (project: string, who: KanbanCaller) => tellPlugins(`the settings of ${project}`, (p) => p.projectSettingsSaved?.(project, who)),
     workerExtras: (taskId: number, tool: KanbanTool, phase: string) => {
       const args: string[] = [];
       const env: Record<string, string> = {};
