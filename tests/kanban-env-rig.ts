@@ -11,6 +11,13 @@ import { publishScripts } from '../src/server/kanban/integrations/env/store.js';
 import { worktreeDir } from '../src/server/worktrees.js';
 import { def, makeCtx, type TestCtx } from './kanban-integrations-ctx.js';
 
+export interface DraftOpts {
+  tag?: string;
+  cleanupExit?: number;
+  setupExit?: number;
+  app?: string;
+}
+
 export interface EnvRig {
   ctx: TestCtx;
   plugin: EnvPlugin;
@@ -21,7 +28,9 @@ export interface EnvRig {
   /** The marks so far. */
   seen(): string[];
   /** Publishes scripts as the project's; `tag` shows in their marks (setup:tag), `app` is the start script's body. */
-  publish(opts?: { tag?: string; cleanupExit?: number; setupExit?: number; app?: string }): void;
+  publish(opts?: DraftOpts): void;
+  /** Writes a draft (env.json and its scripts) into `dir`; the manifest. */
+  draft(dir: string, opts?: DraftOpts): EnvManifest;
   /** A task with a workspace (worktree folder `wt/<name>`); `status` default in_progress. */
   task(opts?: { status?: KanbanTask['status']; wt?: string | null }): KanbanTask;
   /** Moves a task's workspace. */
@@ -51,8 +60,7 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
     project: 'app',
     wsDir,
     seen: () => readFileSync(marks, 'utf8').split('\n').filter(Boolean),
-    publish: ({ tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60' } = {}) => {
-      const dir = path.join(root, `draft-${tag}`);
+    draft: (dir, { tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60' } = {}) => {
       mkdirSync(dir, { recursive: true });
       const files: Record<string, string> = {
         'setup.sh': `echo "setup:${tag}:$OFFICE_WORKSPACE_DIR" >> ${marks}\nexit ${setupExit}`,
@@ -71,7 +79,12 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
           { id: 'cleanup', kind: 'cleanup', file: 'cleanup.sh', label: 'Clean up' },
         ],
       };
-      const r = publishScripts(ctx.filesDir, 'app', manifest, dir);
+      writeFileSync(path.join(dir, 'env.json'), JSON.stringify(manifest));
+      return manifest;
+    },
+    publish: (opts = {}) => {
+      const dir = path.join(root, `draft-${opts.tag ?? 'v1'}`);
+      const r = publishScripts(ctx.filesDir, 'app', rig.draft(dir, opts), dir);
       if (typeof r === 'string') throw new Error(r);
     },
     task: ({ status = 'in_progress', wt = 'a' } = {}) => {

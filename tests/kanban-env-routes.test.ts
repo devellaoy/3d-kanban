@@ -1,0 +1,152 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import type { Floor } from '../src/server/floor.js';
+import type { KanbanHookCaller } from '../src/server/kanban/registry.js';
+import { grantDir } from '../src/server/kanban/uploads.js';
+import { readTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
+import { client } from './kanban-integrations-ctx.js';
+import { envRig, type EnvRig } from './kanban-env-rig.js';
+
+/** The hook route behind a real (loopback) HTTP server; `post` is what office-tasks sends. */
+async function hookRig(t: { after(fn: () => void): void }, r: EnvRig, who: () => KanbanHookCaller) {
+  const handler = r.plugin.hook!['/office/tasks/env'];
+  const server = createServer((req, res) => void handler(req, res, new URL(req.url ?? '/', 'http://x'), who()));
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  t.after(() => void server.close());
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/office/tasks/env`;
+  return async (body: unknown) => {
+    const res = await fetch(base, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+}
+
+/** A floor whose worker `w9` sits in the worktree wt/<name> (what shellSpec says of it). */
+function seat(r: EnvRig, name: string) {
+  r.ctx.floors.set('app', { dir: path.join(r.root, 'app'), workers: { shellSpec: (id: string) => (id === 'w9' ? { info: { worktree: { path: `wt/${name}`, branch: 'b', base: 'x' } }, cwd: r.wsDir(name) } : undefined) } } as unknown as Floor);
+  mkdirSync(r.wsDir(name), { recursive: true });
+}
+
+const settle = async (post: (b: unknown) => Promise<{ body: Record<string, any> }>, script: string, ...want: string[]) => {
+  for (let i = 0; i < 100; i++) {
+    const { body } = await post({ op: 'status', script });
+    if (want.includes(body.state.status)) return body.state;
+    await new Promise((ok) => setTimeout(ok, 50));
+  }
+  throw new Error(`${script} never got to ${want}`);
+};
+
+test('the target is the calling worker\'s worktree, and a start script runs the setup there first', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  seat(r, 'rev');
+  const task = r.task({ wt: 'a' });
+  const post = await hookRig(t, r, () => ({ workerId: 'w9', floorId: 'app', taskId: task.id }));
+  const list = await post({ op: 'list' });
+  assert.equal(list.status, 200);
+  assert.equal(list.body.workspace, r.wsDir('rev'));
+  assert.deepEqual(list.body.scripts.map((s: { id: string }) => s.id), ['setup', 'app', 'cleanup']);
+  const run = await post({ op: 'run', script: 'app' });
+  assert.equal(run.body.state.status, 'running');
+  await settle(post, 'app', 'ready');
+  assert.deepEqual(r.seen(), [`setup:v1:${r.wsDir('rev')}`]);
+  assert.deepEqual(readTaskState(r.ctx.filesDir, task.id)?.prepared, [r.wsDir('rev')]);
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.params?.OFFICE_WORKSPACE_DIR, r.wsDir('rev'));
+  const logs = await post({ op: 'logs', script: 'app', from: 0 });
+  assert.match(logs.body.text, /up/);
+  assert.equal((await post({ op: 'stop', script: 'app' })).status, 200);
+  await settle(post, 'app', 'stopped');
+  const show = await post({ op: 'show', script: 'setup' });
+  assert.match(show.body.content, /setup:v1/);
+  assert.equal((await post({ op: 'run', script: 'nope' })).status, 404);
+});
+
+test('a setup that fails fails the start script with a clear message', async (t) => {
+  const r = envRig(t);
+  r.publish({ setupExit: 4 });
+  seat(r, 'rev');
+  const task = r.task();
+  const post = await hookRig(t, r, () => ({ workerId: 'w9', floorId: 'app', taskId: task.id }));
+  await post({ op: 'run', script: 'app' });
+  const st = await settle(post, 'app', 'failed');
+  assert.equal(st.status, 'failed');
+  const logs = await post({ op: 'logs', script: 'app' });
+  assert.match(logs.body.text, /setup failed \(exit 4\)/);
+});
+
+test('info is set through the office and read back; a call without a task is refused', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  const task = r.task();
+  let taskId: number | undefined = task.id;
+  const post = await hookRig(t, r, () => ({ workerId: 'w1', floorId: 'app', ...(taskId ? { taskId } : {}) }));
+  const set = await post({ op: 'info-set', label: 'Admin login', value: 'a@b / pw', secret: true });
+  assert.equal(set.status, 200);
+  assert.deepEqual((await post({ op: 'info' })).body.items, [{ label: 'Admin login', value: 'a@b / pw', secret: true }]);
+  assert.equal(r.ctx.sent.filter((s) => s.msg.t === 'kanban.env').length > 0, true);
+  taskId = undefined;
+  assert.equal((await post({ op: 'list' })).status, 400);
+  taskId = task.id;
+  assert.equal((await post({ op: 'wat' })).status, 400);
+});
+
+test('a draft belongs to the generation task and lives in its folder of files or the caller\'s worktree', async (t) => {
+  const r = envRig(t);
+  seat(r, 'gen');
+  const gen = r.task({ wt: 'gen' });
+  const other = r.task();
+  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: '', genTaskId: gen.id, status: 'generating', updatedAt: 1 });
+  const post = await hookRig(t, r, () => ({ workerId: 'w9', floorId: 'app', taskId: gen.id }));
+  const inGrant = path.join(grantDir(r.ctx.filesDir, gen.id), 'env-draft');
+  r.draft(inGrant);
+  const elsewhere = mkdtempSync(path.join(os.tmpdir(), 'env-else-'));
+  r.draft(elsewhere);
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  assert.equal((await post({ op: 'run', script: 'setup', draft: elsewhere })).status, 400);
+  assert.equal((await post({ op: 'run', script: 'setup', draft: `${inGrant}/../../..` })).status, 400);
+  assert.equal((await post({ op: 'run', script: 'setup', draft: 'env-draft' })).status, 400, 'a relative path');
+  const link = path.join(grantDir(r.ctx.filesDir, gen.id), 'sneaky');
+  symlinkSync(elsewhere, link);
+  assert.equal((await post({ op: 'run', script: 'setup', draft: link })).status, 400, 'a link out of the folder');
+  const ok = await post({ op: 'run', script: 'setup', draft: inGrant });
+  assert.equal(ok.status, 200);
+  await settle(post, 'setup', 'ok');
+  // In the caller's worktree is fine too.
+  const inWt = path.join(r.wsDir('gen'), 'draft');
+  r.draft(inWt);
+  assert.equal((await post({ op: 'show', script: 'setup', draft: inWt })).status, 200);
+  // Any other task is refused a draft.
+  const asOther = await hookRig(t, r, () => ({ workerId: 'w9', floorId: 'app', taskId: other.id }));
+  assert.equal((await asOther({ op: 'run', script: 'setup', draft: inGrant })).status, 403);
+  assert.equal((await asOther({ op: 'publish', dir: inGrant })).status, 403);
+});
+
+test('the browser: run, log and stop on the task\'s workspace; generating is for admins', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  const task = r.task({ wt: 'a' });
+  const c = client(false);
+  const ws = r.plugin.ws!;
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '1', task: task.id, script: 'app' });
+  const got = c.got.at(-1) as { t: string; view: { scripts: { id: string; run: { status: string } }[] } };
+  assert.equal(got.t, 'kanban.env');
+  assert.equal(got.view.scripts.find((s) => s.id === 'app')?.run.status, 'running');
+  await r.plugin.core.runner.waitFor(task.id, 'app', ['ready'], 5000);
+  assert.deepEqual(r.seen(), [`setup:v1:${r.wsDir('a')}`]);
+  await ws['kanban.env.log']!(c, { t: 'kanban.env.log', rid: '2', task: task.id, script: 'app', from: 0 });
+  assert.match((c.got.at(-1) as { text: string }).text, /up/);
+  await ws['kanban.env.stop']!(c, { t: 'kanban.env.stop', rid: '3', task: task.id, script: 'app' });
+  await r.plugin.core.runner.waitFor(task.id, 'app', ['stopped'], 5000);
+  await ws['kanban.env.get']!(c, { t: 'kanban.env.get', rid: '4', task: task.id });
+  assert.equal((c.got.at(-1) as { view: { scripts: { id: string; run: { status: string } }[] } }).view.scripts.find((s) => s.id === 'app')?.run.status, 'stopped');
+  await ws['kanban.env.generate']!(c, { t: 'kanban.env.generate', rid: '5', project: 'app' });
+  assert.equal(c.got.at(-1)?.t, 'kanban.error');
+  await ws['kanban.env.proposal.get']!(c, { t: 'kanban.env.proposal.get', rid: '6', project: 'app' });
+  assert.equal(c.got.at(-1)?.t, 'kanban.error');
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '7', task: 999, script: 'app' });
+  assert.equal(c.got.at(-1)?.t, 'kanban.error');
+});

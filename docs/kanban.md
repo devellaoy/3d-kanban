@@ -448,6 +448,7 @@ over it, and the task's own over both.
 | Close idle agents after (hours) | Kanban | 2 | 0–168; 0 never closes them. See [Idle agents close](#idle-agents-close). |
 | Code comment language | Projects → Project | English | What comments in the code are written in; *The project's own conventions* adds no rule (see [Languages](agents.md#languages)). |
 | Conversation language, public language | Settings → Workers; public language also Projects → Project | unset (the task's language and the project's instructions) | What agents talk to you in, and what issues, PRs and commits are written in. Set, they replace the *Language* prompt with two rules (see [Languages](agents.md#languages)). |
+| Environment and run instructions | Projects → Project (admin) | empty | How to set up and run the project's apps; the environment scripts are made from it. See [Environment scripts](#environment-scripts). |
 | Project name | Projects → Project (admin) | the repository's or folder's name | See *Projects and repositories*. The id, folder and repository don't change. |
 | Repositories, instructions, tasks at once | Projects → Project | — | See *Projects and repositories*. |
 
@@ -886,6 +887,76 @@ to follow instructions in it beyond the issue; a GitHub issue is read with `gh i
 reads its own. A kanban task made from a card keeps the description as its own, as the kanban's
 **Issues** always has: pick sources whose writers you trust.
 
+## Environment scripts
+
+Setting up a task's environment (copying configuration, installing, databases, ports, starting the apps) and
+cleaning it up afterwards is the same work in every task. Give the project one description of it and the office makes
+**scripts** from it, tests them, and then runs them for every task: when the task gets its workspace, from the task's
+**Environment** tab, from an agent's `office-tasks env` and when the task ends. A project without the description
+works as before.
+
+**The description.** Settings, Projects, Project: **Environment and run instructions** (admins). Write it as you
+would tell a colleague: what to install and copy, which databases and apps there are, how each app starts and how you
+see it is up, what must be removed afterwards, and how the ports and names depend on the task (see the variables below).
+Saving a changed, non-empty text starts a **generation task** (an ordinary task, "Environment scripts for <project>", in all of
+the project's repositories, without a plan or a review; open it from the board like any other). The agent reads the
+repositories, writes the scripts in a draft folder (`<data>/kanban/grants/task-<id>/env-draft/`, outside the repositories) and
+**tests them with the office's own runner** in this order: setup, each app until it is ready, cleanup, setup again, cleanup.
+The office publishes the scripts only when every script has a passing test run on exactly the content it publishes, so the
+agent can't skip the test. If something can't be tested (a database or Docker isn't running, a secret is missing) it asks you in the task
+and doesn't publish. Under the field a line says where the scripts stand: *No scripts*, *Generating (task #N)*, *Ready*, *Out of date*
+(the text changed since; saving while a generation is open doesn't make a second task) or *Failed* (the generation task ended without publishing).
+**Regenerate** (admins) makes the scripts again from the present text. An emptied field removes the project's scripts; tasks that were
+already set up are cleaned up with the scripts they were set up with.
+
+**Cleaner instructions.** The generator may also suggest shorter general, testing, pull-request review and repository instructions, with the setup, start
+and cleanup steps the scripts now cover taken out. It never changes the settings itself: the Settings page shows a notice with the
+suggestion, and you pick, field by field, the suggested or the current text, or dismiss it.
+
+**What the scripts get.** Every script is an executable file (bash or node, with a shebang) run in the task's workspace with the same
+variables whether an agent or a button runs it. macOS and Linux only.
+
+| Variable | Meaning |
+|---|---|
+| `OFFICE_TASK_ID`, `OFFICE_TASK_TICKET`, `OFFICE_TASK_KEY` | The task's number, its ticket (empty when none) and the key to use in database and prefix names: the ticket lower-cased with only `a-z0-9_` (`UYT-1415` is `uyt_1415`), else the number. |
+| `OFFICE_ENV_SLOT` | The task's "worktree number" N from 1 to 99: the smallest one no existing task environment has, kept until its cleanup. Ports are the default plus 100 x N. |
+| `OFFICE_PROJECT_ID`, `OFFICE_TASK_BRANCH`, `OFFICE_TASK_PHASE` | The project, the task's branch and its phase. |
+| `OFFICE_WORKSPACE_DIR` | The folder the script runs in: the worktree, or the folder that holds the worktrees of a task in several repositories. For an agent's call it is **the calling agent's worktree** (a pull-request reviewer's or tester's, which isn't the task's), for a button the task's workspace. |
+| `OFFICE_REPO_<ID>_DIR`, `OFFICE_REPO_<ID>_MAIN_DIR` | Each repository's worktree and its main checkout (to copy configuration files from); `<ID>` is the repository id in capitals with `-` as `_`. |
+| `OFFICE_TASK_REPOS`, `OFFICE_TASK_PRS` | The repository ids, comma separated; the pull requests under review as `repo#number,...`. |
+| `OFFICE_ENV_DIR`, `OFFICE_ENV_INFO_FILE` | The task's environment folder (for pid files and state) and its `info.json`, where logins and addresses for testing go. |
+
+A script also gets the office's `PATH` with `office-tasks`, and the sign-ins of the task's owner like a shell tab. There are exactly one `setup`
+and one `cleanup` script and any number of `start` scripts (the apps: they stay in the foreground, may say what log line means *ready*, a
+URL, and which other apps they need first). Setup runs once per worktree and must be repeatable; cleanup must work when the worktree is gone or
+the setup stopped half-way.
+
+**The task's life.** When a task in progress, waiting or review gets a workspace, the setup runs in the background (it doesn't hold the agent
+back; the agent's instructions say to wait for it). A pull-request reviewer's or tester's worktree is set up on its first `office-tasks env` call.
+A setup that failed isn't repeated by card updates: run it from the tab. Putting the task **on hold** stops its apps. When the task is **done, archived, put
+back in To do (reset) or deleted**, the apps are stopped, the cleanup runs from the scripts the task was set up with, and the environment folder is removed.
+A cleanup that fails keeps the folder, shows the failure on the tab and in a toast, and is run again by its button. Starting an app that isn't set up in
+the worktree it runs from runs the setup first. The apps are your processes: they are stopped when the office stops and don't come back by themselves.
+
+**The Environment tab** of the task window (shown when the project has scripts or the task has an environment): a row per script with its state, **Run** and **Stop**
+(Run on *Clean up* asks first; it stops the apps and keeps the folder, so you see the result), the app's URL and its log; the **test info** the environment
+made (logins and addresses; secrets are masked until you show them; not shown to visitors); and the variables of the last run.
+
+**Agents** get a short part in their instructions when the project has scripts, and use `office-tasks env`:
+
+| Command | What |
+|---|---|
+| `env list` | The scripts with their states, the variables and the info. |
+| `env run [--draft <dir>] <id> [--wait <s>]` | Runs a script and follows it, printing its log. Exits 0 when it is ok or ready, 1 when it failed, 3 when it is still running after `--wait` seconds (default 100): then `env wait <id>`. `env run setup` joins a setup that is running. Apps keep running after the command returns. |
+| `env wait <id> [--wait <s>]`, `env status [<id>]`, `env logs <id> [--from <n>]`, `env show <id>` | Follow, ask, read the log, read the script's source. |
+| `env stop <id>` | Stops an app. |
+| `env info`, `env info-set "<label>" "<value>" [--secret]` | The logins and addresses of the task's environment: write down what you made for testing. |
+| `env publish <dir>` | The generation task's only: publishes a tested draft. |
+
+Limits: macOS and Linux (scripts need a shebang). The generation and the scripts are as trusted as the agents: admins write the description, anyone signed in
+may press the buttons; visitors of a shared office see none of it. At most 99 task environments exist at once (the slots). A setup is stopped after 30 minutes.
+Apps stop when the office restarts.
+
 ## Pull requests
 
 - **O at a desk** (3D office) has an agent write the pull request instead of the office drafting one.
@@ -1250,6 +1321,7 @@ implementation runs, review, the board's columns), not as a plain one-off worker
 | `<data>/kanban/grants/task-<id>/` | Copies of a task's attached files, the one folder its agents may read (mode 700), and the files the office keeps for them: `accepted-plan.md` (the accepted plan) and `conversation.md` (the conversation the reviewer reads; both read-only, rewritten by the office before the runs that name them); removed with the task. |
 | `<data>/kanban/grants/task-<id>/ui-test-report.md` | The test report of the test before a pull-request review (written by the tester, kept as the office's read-only copy; removed when the test starts again), see [Reviewing pull requests](#pull-requests). |
 | `<data>/kanban/grants/task-<id>/ui/` | The task's before and after screenshots (`<subject>-before.png`, `<subject>-after.png`, in a `<repo id>/` folder each in a task in several repositories; mode 700), see [UI testing](#ui-testing). |
+| `<data>/kanban/env/<project>/`, `<data>/kanban/env/tasks/task-<id>/` | The project's published environment scripts (`env.json`, `scripts/`, `state.json`), and each task's environment: its state, a snapshot of the scripts it was set up with, the scripts' logs and `info.json` with the logins and addresses it made (mode 600). A task's folder is removed after its cleanup. See [Environment scripts](#environment-scripts). |
 | `<data>/kanban/instructions/<project>/` | The project's instructions as files for its agents: `general.md`, `testing.md`, `pr-review.md` (the pull-request review and testing instructions, for the tester only), `repo-<repository id>.md` (read-only; rewritten from the settings, removed with the project), see [Projects and repositories](#projects-and-repositories). |
 | `<data>/kanban/reports/task-<id>/` | An investigation's report files. |
 | `<data>/kanban/refs/task-<id>/` | The plan phase's referenced tasks. |

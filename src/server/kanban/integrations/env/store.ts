@@ -53,6 +53,8 @@ export interface ProjectEnvRecord {
   genTaskId?: number;
   /** Hash of the instructions text the latest generation task was made for. */
   genHash?: string;
+  /** The generation task whose publish made the scripts. */
+  publishedGen?: number;
   status: 'none' | 'generating' | 'ready' | 'stale' | 'failed';
   updatedAt: number;
   proposal?: EnvProposal;

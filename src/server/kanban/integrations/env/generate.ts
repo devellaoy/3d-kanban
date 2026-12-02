@@ -44,10 +44,14 @@ export class EnvGenerator {
     const text = this.text(project);
     const h = textHash(text);
     const open = this.open(rec);
+    const current = !!set && rec?.sourceHash === h;
     let status: ProjectEnvState;
-    if (open) status = rec?.genHash === h ? 'generating' : 'stale';
-    else if (set) status = text && rec?.sourceHash === h ? 'ready' : text ? 'stale' : 'ready';
-    else status = text && rec?.genHash === h ? 'failed' : 'none';
+    if (!text) status = 'none';
+    // Published for this text by the generation task that is still open: done, whatever the task goes on doing.
+    else if (current && (!open || rec?.publishedGen === open)) status = 'ready';
+    else if (open) status = rec?.genHash === h ? 'generating' : 'stale';
+    else if (set) status = 'stale';
+    else status = rec?.genHash === h ? 'failed' : 'none';
     return {
       status,
       ...(rec?.genTaskId ? { genTaskId: rec.genTaskId } : {}),
@@ -175,7 +179,7 @@ export class EnvGenerator {
     const done = publishScripts(ctx.filesDir, project, set.manifest, dir);
     if (typeof done === 'string') return done;
     const { proposal, notes } = this.readProposal(project, dir);
-    this.save(project, { sourceHash: rec.genHash ?? textHash(this.text(project)), proposal });
+    this.save(project, { sourceHash: rec.genHash ?? textHash(this.text(project)), publishedGen: taskId, proposal });
     this.push(project);
     return { scripts: set.manifest.scripts.length, proposal: !!proposal, notes };
   }
