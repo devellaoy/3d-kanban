@@ -61,16 +61,13 @@ export interface LeftoverRow {
   link: boolean;
   /** "Cleanup failed twice". */
   said: string;
-  /** The id of the cleanup script Retry runs; '' when the project has none to name. */
-  retry: string;
   /** Release frees the environment without a cleanup: admins only. */
   release: boolean;
 }
 
-/** A row per kept environment under the status line, in the order the office lists them. */
-export function leftoverRows(s: Pick<ProjectEnvStatus, 'leftovers' | 'scripts'> | null, admin: boolean): LeftoverRow[] {
-  const retry = s?.scripts.find((x) => x.kind === 'cleanup')?.id ?? '';
-  return (s?.leftovers ?? []).map((l) => ({ taskId: l.taskId, name: `${l.removed ? 'Removed task' : 'Task'} #${l.taskId}`, link: !l.removed, said: `Cleanup failed ${times(Math.max(1, l.failures))}`, retry, release: admin }));
+/** A row per kept environment under the status line, in the order the office lists them. Retry runs the task's own cleanup (kanban.env.cleanup), so it doesn't depend on the project's scripts. */
+export function leftoverRows(s: Pick<ProjectEnvStatus, 'leftovers'> | null, admin: boolean): LeftoverRow[] {
+  return (s?.leftovers ?? []).map((l) => ({ taskId: l.taskId, name: `${l.removed ? 'Removed task' : 'Task'} #${l.taskId}`, link: !l.removed, said: `Cleanup failed ${times(Math.max(1, l.failures))}`, release: admin }));
 }
 
 /** What the question before a release says: the same on the task's tab and in the settings. */

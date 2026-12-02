@@ -50,6 +50,7 @@ test('the env messages parse through the kanban gate', () => {
   assert.deepEqual(parseKanbanClientMsg({ t: 'kanban.env.log', task: 4, script: 'api', from: 10 }), { t: 'kanban.env.log', task: 4, script: 'api', from: 10 });
   assert.deepEqual(parseKanbanClientMsg({ t: 'kanban.env.generate', project: 'app' }), { t: 'kanban.env.generate', project: 'app' });
   assert.deepEqual(parseKanbanClientMsg({ t: 'kanban.env.release', task: 4 }), { t: 'kanban.env.release', task: 4 });
+  assert.deepEqual(parseKanbanClientMsg({ t: 'kanban.env.cleanup', task: 4, script: 'x' }), { t: 'kanban.env.cleanup', task: 4 });
   for (const t of ['kanban.env.project.get', 'kanban.env.proposal.get', 'kanban.env.proposal.dismiss']) assert.deepEqual(parseKanbanClientMsg({ t, project: 'app' }), { t, project: 'app' });
   for (const bad of [{ t: 'kanban.env.get', task: 'x' }, { t: 'kanban.env.run', task: 4, script: '../x' }, { t: 'kanban.env.log', task: 4, script: 'a', from: -1 }, { t: 'kanban.env.generate', project: 'No Good' }]) {
     assert.equal(typeof parseKanbanClientMsg(bad), 'string', JSON.stringify(bad));

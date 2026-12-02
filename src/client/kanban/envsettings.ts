@@ -137,12 +137,12 @@ export function envSettingsField(api: Pick<KanbanApi, 'request' | 'on'>, project
         ? h('a.kb-env-task.kb-env-left-name', { href: `/kanban?project=${encodeURIComponent(projectId)}&task=${r.taskId}&tab=env`, title: `Open task #${r.taskId}’s environment on the kanban board` }, r.name, icon('arrow-right', { size: 13 }))
         : h('span.kb-env-left-name', {}, r.name);
       const retry = btn('Retry cleanup', { kind: 'secondary', size: 'sm', icon: 'rotate-cw', attrs: { 'data-focus': `env-left-retry-${r.taskId}` } });
-      retry.disabled = busy || !r.retry;
-      retry.title = busy ? 'The cleanup is running' : r.retry ? 'Run the cleanup script of this environment again' : 'The project has no cleanup script to name: release the environment instead';
+      retry.disabled = busy;
+      retry.title = busy ? 'The cleanup is running' : 'Run the cleanup script of this environment again';
       retry.addEventListener('click', () => {
         retrying.set(r.taskId, status?.leftovers.find((l) => l.taskId === r.taskId)?.failures ?? 0);
         paintLeft();
-        void run(() => api.request({ t: 'kanban.env.run', task: r.taskId, script: r.retry })).then((ok) => {
+        void run(() => api.request({ t: 'kanban.env.cleanup', task: r.taskId })).then((ok) => {
           if (!ok) retrying.delete(r.taskId);
           paintLeft();
           watch();

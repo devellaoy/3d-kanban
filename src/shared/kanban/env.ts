@@ -156,7 +156,7 @@ export interface ProjectEnvStatus {
   /** The generator suggested cleaner instructions, waiting for the admin. */
   hasProposal: boolean;
   /**
-   * This project's task environments whose cleanup failed and that are kept for it: Retry is `kanban.env.run {task, script: <the cleanup's id>}`,
+   * This project's task environments whose cleanup failed and that are kept for it: Retry is `kanban.env.cleanup {task}`,
    * Release is `kanban.env.release {task}`. `removed`: the task's row is gone.
    */
   leftovers: { taskId: number; failures: number; removed: boolean }[];
@@ -177,9 +177,16 @@ export type EnvClientMsg =
   | Req<{ t: 'kanban.env.get'; task: number }>
   /**
    * Starts a script (async; answered with kanban.env at once). Running the setup is the explicit way to switch to newer project scripts.
-   * For a task whose row is gone but whose environment is kept, only its cleanup can be run (answered with kanban.ok; the result is pushed as kanban.envProject).
+   * A task whose row is gone can't run anything here (its kept environment's cleanup is `kanban.env.cleanup`).
    */
   | Req<{ t: 'kanban.env.run'; task: number; script: string }>
+  /**
+   * Runs the cleanup of the task's OWN snapshot of the scripts (whatever the project's scripts are now, or whether it has any) with the
+   * environment's variables: for a live task like Run on its cleanup, for an ended task through the lifecycle (the environment is
+   * removed when it succeeds), and for a task whose row is gone but whose environment is kept (answered with kanban.ok; the result is
+   * pushed as kanban.envProject). Otherwise answered with kanban.env at once.
+   */
+  | Req<{ t: 'kanban.env.cleanup'; task: number }>
   /**
    * Admins: stops the task's apps, removes its environment folder and frees its slot WITHOUT running the cleanup (what is left
    * must be removed by hand). Works whether or not the task still exists; answered with kanban.ok, and kanban.env (when the task exists) and kanban.envProject are pushed.
@@ -210,6 +217,7 @@ export type EnvServerMsg =
 export const ENV_CLIENT_TYPE_LIST: Readonly<Record<EnvClientMsg['t'], true>> = {
   'kanban.env.get': true,
   'kanban.env.run': true,
+  'kanban.env.cleanup': true,
   'kanban.env.release': true,
   'kanban.env.stop': true,
   'kanban.env.log': true,
@@ -229,6 +237,7 @@ function scriptId(v: unknown): string {
 export function parseEnvMsg(t: EnvClientMsg['t'], r: Obj): Bare<EnvClientMsg> {
   switch (t) {
     case 'kanban.env.get':
+    case 'kanban.env.cleanup':
     case 'kanban.env.release':
       return { t, task: id(r.task, 'task') };
     case 'kanban.env.run':

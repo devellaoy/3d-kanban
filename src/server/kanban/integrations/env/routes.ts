@@ -31,31 +31,16 @@ export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle)
   };
   const replyProject = (c: KanbanClient, rid: string | undefined, project: string) => c.send({ t: 'kanban.envProject', ...(rid ? { rid } : {}), project, status: gen.status(project) });
 
-  /**
-   * Whether a run request means the task's own cleanup. The browser's retry names the cleanup of the project's
-   * current scripts, which a regeneration may have renamed since the task's snapshot was taken: an id the
-   * snapshot doesn't know counts as its cleanup too, an id of another of its scripts never does.
-   */
-  const asksCleanup = (taskId: number, script: string): boolean => {
-    const scripts = taskScripts(ctx.filesDir, taskId)?.manifest.scripts;
-    if (!scripts) return false;
-    const named = scripts.find((s) => s.id === script);
-    return named ? named.kind === 'cleanup' : true;
-  };
+  /** Whether `script` is the cleanup of the task's OWN snapshot (the only cleanup a task's environment ever runs). */
+  const ownCleanup = (taskId: number, script: string): boolean => taskScripts(ctx.filesDir, taskId)?.manifest.scripts.find((s) => s.id === script)?.kind === 'cleanup';
 
   return {
     'kanban.env.get': (c, m) => reply(c, m.rid, m.task),
     'kanban.env.run': (c, m) => {
       const task = ctx.repo.getTask(m.task);
-      if (!task) {
-        // A task whose row is gone but whose environment is kept (a failed cleanup): its cleanup can be tried again, nothing else can run.
-        if (!hasTaskEnv(ctx.filesDir, m.task) || !asksCleanup(m.task, m.script)) return fail(c, m.rid, `There's no task #${m.task}`);
-        if (!readTaskState(ctx.filesDir, m.task)?.params) return fail(c, m.rid, `Task #${m.task}'s environment has no recorded variables to clean up with: release it instead`);
-        void lifecycle.reconcile(m.task, true, true);
-        return ok(c, m.rid);
-      }
+      if (!task) return fail(c, m.rid, `There's no task #${m.task}`);
       // The cleanup of a task that has ended is the lifecycle's: when it succeeds the environment is removed and its slot freed, as at the task's end.
-      if (lifecycle.ended(task) && hasTaskEnv(ctx.filesDir, task.id) && asksCleanup(task.id, m.script)) {
+      if (lifecycle.ended(task) && hasTaskEnv(ctx.filesDir, task.id) && ownCleanup(task.id, m.script)) {
         void lifecycle.reconcile(task.id, false, true);
         return reply(c, m.rid, task.id);
       }
@@ -63,6 +48,28 @@ export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle)
       if (typeof ws === 'string') return fail(c, m.rid, ws);
       // Asking for the setup is the explicit way to move to newer project scripts.
       const r = core.run(task, m.script, ws, undefined, true);
+      if (typeof r === 'string') return fail(c, m.rid, r);
+      reply(c, m.rid, task.id);
+    },
+    // The cleanup of the task's own snapshot, by task number: the project's scripts (their ids, even whether there are any) don't come into it.
+    'kanban.env.cleanup': (c, m) => {
+      if (!hasTaskEnv(ctx.filesDir, m.task)) return fail(c, m.rid, `Task #${m.task} has no environment to clean up`);
+      const task = ctx.repo.getTask(m.task);
+      if (!task) {
+        // A task whose row is gone but whose environment is kept (a failed cleanup).
+        if (!readTaskState(ctx.filesDir, m.task)?.params) return fail(c, m.rid, `Task #${m.task}'s environment has no recorded variables to clean up with: release it instead`);
+        void lifecycle.reconcile(m.task, true, true);
+        return ok(c, m.rid);
+      }
+      if (lifecycle.ended(task)) {
+        void lifecycle.reconcile(task.id, false, true);
+        return reply(c, m.rid, task.id);
+      }
+      const cleanup = taskScripts(ctx.filesDir, task.id)?.manifest.scripts.find((s) => s.kind === 'cleanup');
+      if (!cleanup) return fail(c, m.rid, `Task #${task.id}'s environment has no scripts of its own to clean up with: release it instead`);
+      const ws = core.browserWorkspace(task);
+      if (typeof ws === 'string') return fail(c, m.rid, ws);
+      const r = core.run(task, cleanup.id, ws);
       if (typeof r === 'string') return fail(c, m.rid, r);
       reply(c, m.rid, task.id);
     },

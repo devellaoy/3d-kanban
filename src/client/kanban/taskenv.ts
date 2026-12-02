@@ -147,11 +147,13 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
 
   // --- Actions ------------------------------------------------------------------------------------
 
-  const send = (t: 'kanban.env.run' | 'kanban.env.stop', s: Script, button?: HTMLButtonElement) =>
-    void run(() => api.request<EnvMsg>({ t, task: taskId, script: s.id }), button).then((m) => m && !dead && take(m.view));
+  const send = (t: 'kanban.env.run' | 'kanban.env.stop' | 'kanban.env.cleanup', s: Script, button?: HTMLButtonElement) =>
+    void run(() => api.request<EnvMsg>(t === 'kanban.env.cleanup' ? { t, task: taskId } : { t, task: taskId, script: s.id }), button).then((m) => m && !dead && take(m.view));
 
   const start = (s: Script, button?: HTMLButtonElement) => {
-    if (s.kind !== 'cleanup' || s.run.status === 'failed') return send('kanban.env.run', s, button);
+    // A failed cleanup is tried again by task number: the office finds the cleanup of this task's own snapshot.
+    if (s.kind === 'cleanup' && s.run.status === 'failed') return send('kanban.env.cleanup', s, button);
+    if (s.kind !== 'cleanup') return send('kanban.env.run', s, button);
     confirmDialog(
       'Clean up the environment?',
       'The task’s apps are stopped and the cleanup script removes what the setup made for this task (its databases, files and the like). The task and its code stay. Run the setup again to use the environment after this.',

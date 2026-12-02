@@ -120,11 +120,11 @@ test('a failed cleanup says how often it failed, and the kept environments list 
   assert.deepEqual(leftoverRows(status({ scripts }), true), []);
   const rows = leftoverRows(status({ scripts, leftovers: [{ taskId: 4, failures: 1, removed: false }, { taskId: 9, failures: 3, removed: true }] }), false);
   assert.deepEqual(rows, [
-    { taskId: 4, name: 'Task #4', link: true, said: 'Cleanup failed once', retry: 'cleanup', release: false },
-    { taskId: 9, name: 'Removed task #9', link: false, said: 'Cleanup failed 3 times', retry: 'cleanup', release: false },
+    { taskId: 4, name: 'Task #4', link: true, said: 'Cleanup failed once', release: false },
+    { taskId: 9, name: 'Removed task #9', link: false, said: 'Cleanup failed 3 times', release: false },
   ]);
   const admin = leftoverRows(status({ leftovers: [{ taskId: 4, failures: 2, removed: false }] }), true);
-  assert.deepEqual([admin[0].release, admin[0].retry], [true, ''], 'no cleanup script to name: only Release is left');
+  assert.equal(admin[0].release, true, 'the rows don\'t depend on the project having a cleanup script: Retry is the task\'s own');
   assert.equal(typeof parseKanbanClientMsg({ t: 'kanban.env.release', task: 4, rid: 'k1' }), 'object');
 });
 

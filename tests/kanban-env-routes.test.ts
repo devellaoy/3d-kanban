@@ -9,7 +9,7 @@ import type { Floor } from '../src/server/floor.js';
 import type { KanbanHookCaller } from '../src/server/kanban/registry.js';
 import { grantDir } from '../src/server/kanban/uploads.js';
 import { hasTaskEnv, readTaskState, updateTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
-import { client } from './kanban-integrations-ctx.js';
+import { client, WHO } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
 /** The hook route behind a real (loopback) HTTP server; `post` is what office-tasks sends. */
@@ -223,18 +223,27 @@ test('release is for admins, removes the environment of a task whose row is gone
   await r.plugin.lifecycle.reconcile(task.id);
   r.ctx.repo.deleteTask(task.id);
   assert.equal(r.plugin.generator.status('app').leftovers[0]?.removed, true);
-  // Only the cleanup runs for a missing task.
-  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '1', task: task.id, script: 'app' });
-  assert.equal(c.got.at(-1)?.t, 'kanban.error');
-  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '2', task: task.id, script: 'cleanup' });
+  // Nothing runs by script id for a missing task; its cleanup is asked for by task number and is the snapshot's own.
+  for (const script of ['app', 'cleanup']) {
+    await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '1', task: task.id, script });
+    assert.equal(c.got.at(-1)?.t, 'kanban.error');
+  }
+  await ws['kanban.env.cleanup']!(c, { t: 'kanban.env.cleanup', rid: '2', task: task.id });
   assert.equal(c.got.at(-1)?.t, 'kanban.ok');
   await r.plugin.lifecycle.idle();
   assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 2, 'the retry ran the stored snapshot\'s cleanup and failed again');
-  // The project's cleanup may have been renamed since the snapshot: an id the snapshot doesn't know still means its cleanup.
-  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '2b', task: task.id, script: 'teardown' });
-  assert.equal(c.got.at(-1)?.t, 'kanban.ok');
+  // The project's scripts changed since (an app where the cleanup was, then emptied): the retry is still the snapshot's own cleanup.
+  r.publish({ tag: 'v2', cleanupExit: 0 });
+  r.ctx.settings.setProject('app', { environmentInstructions: '' });
+  await r.plugin.generator.onSettingsSaved('app', WHO);
+  assert.equal(r.plugin.generator.status('app').status, 'none');
+  assert.deepEqual(r.plugin.generator.status('app').leftovers, [{ taskId: task.id, failures: 2, removed: true }], 'still listed when the instructions are emptied');
+  await ws['kanban.env.cleanup']!(c, { t: 'kanban.env.cleanup', rid: '2b', task: task.id });
   await r.plugin.lifecycle.idle();
   assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 3);
+  assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')).map((s) => s.split(':')[1]), ['v1', 'v1', 'v1'], 'always the snapshot\'s version');
+  await ws['kanban.env.cleanup']!(c, { t: 'kanban.env.cleanup', rid: '2c', task: 9999 });
+  assert.equal(c.got.at(-1)?.t, 'kanban.error');
   const visitor = client(false);
   await ws['kanban.env.release']!(visitor, { t: 'kanban.env.release', rid: '3', task: task.id });
   assert.equal(visitor.got.at(-1)?.t, 'kanban.error');
@@ -279,4 +288,30 @@ test('a cleanup that fails from its button counts and is listed like one at the 
   await r.plugin.lifecycle.idle();
   assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
   assert.deepEqual(r.plugin.generator.status('app').leftovers, []);
+});
+
+test('kanban.env.cleanup runs the task\'s own snapshot\'s cleanup for a live and an ended task, whatever the project has now; the run message no longer guesses', async (t) => {
+  const r = envRig(t);
+  r.publish({ tag: 'v1', cleanupExit: 2 });
+  const task = r.task({ wt: 'a' });
+  const ws = r.plugin.ws!;
+  const c = client(true);
+  await r.plugin.lifecycle.reconcile(task.id);
+  await r.plugin.core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  r.publish({ tag: 'v2' });
+  // An id of no script of the snapshot is not taken for its cleanup.
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '1', task: task.id, script: 'teardown' });
+  assert.equal(c.got.at(-1)?.t, 'kanban.error');
+  assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')), []);
+  await ws['kanban.env.cleanup']!(c, { t: 'kanban.env.cleanup', rid: '2', task: task.id });
+  assert.equal(c.got.at(-1)?.t, 'kanban.env');
+  await r.plugin.core.runner.waitFor(task.id, 'cleanup', ['failed'], 5000);
+  assert.equal(r.plugin.core.view(task.id)?.cleanupFailures, 1);
+  r.ctx.repo.updateTask(task.id, { status: 'done' });
+  await ws['kanban.env.cleanup']!(c, { t: 'kanban.env.cleanup', rid: '3', task: task.id });
+  assert.equal(c.got.at(-1)?.t, 'kanban.env');
+  await r.plugin.lifecycle.idle();
+  assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')).map((s) => s.split(':')[1]), ['v1', 'v1']);
+  await ws['kanban.env.cleanup']!(c, { t: 'kanban.env.cleanup', rid: '4', task: 4242 });
+  assert.match(String((c.got.at(-1) as { message?: string }).message ?? ''), /no environment/);
 });
