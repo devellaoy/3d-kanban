@@ -2,6 +2,7 @@
 // its request had `post`. GitHub gets a COMMENT review (never an approval or a change request), through the board's own `review`, as
 // the account that asked, written in the project's public language (posttexts.ts); Azure DevOps and Bitbucket get a comment on the conversation (hosting/hosted-board.ts). Nothing here throws.
 
+import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Marked } from 'marked';
 import { tmpdir } from 'node:os';
@@ -82,7 +83,7 @@ export interface ReviewBodyOpts {
  * Of a review of several pull requests `pr` gets only its own part (reviewparts.ts) and its own verdict when the part has one; undefined
  * when the review has no part for it, so nothing that is not plainly about a pull request is ever posted on it. The fixed lines are in
  * `language` (posttexts.ts). Cut off, with a line saying so, when it is too long for GitHub; the pictures the reviewer named close it, two to a row in a table of half-width cells
- * under their names (halfWidthTable), so none is wider than half; a picture of one of them in the text itself becomes a link (unpictured). A text that would leave the table inside code or a comment (cut in a code fence, say)
+ * under their names (halfWidthTable), so none is wider than half. A text that would leave the table inside code or a comment (cut in a code fence, say)
  * has the fence closed, and goes without its pictures when that does not help: see picturesShown.
  */
 export function reviewBody(pr: PrRef, prs: readonly PrRef[], text: string, opts: ReviewBodyOpts = {}): string | undefined {
@@ -100,7 +101,7 @@ export function reviewPost(pr: PrRef, prs: readonly PrRef[], text: string, opts:
   const cells = pics.map((i) => ({ head: i.name, body: `![${i.name}](./${opts.ref?.get(i.name) ?? flatName(i)})` }));
   const block = pics.length ? `\n\n${halfWidthTable(Array.from({ length: Math.ceil(cells.length / 2) }, (_, n) => cells.slice(n * 2, n * 2 + 2)))}` : '';
   // The review's own text, then the lines that say it was cut.
-  let own = unpictured(part.text || t.none, new Set(pics.map((i) => opts.ref?.get(i.name) ?? flatName(i))));
+  let own = part.text || t.none;
   let said = opts.cut ? `\n\n${t.cutKept}` : '';
   // With pictures, room is kept for a line that closes a code fence the text ends in.
   const room = POST_MAX - top.length - 2 - block.length - (block ? FENCE_ROOM : 0);
@@ -120,29 +121,6 @@ export function reviewPost(pr: PrRef, prs: readonly PrRef[], text: string, opts:
   }
   return { body: plain, pictures: 0 };
 }
-
-/**
- * `text` with its own pictures of the attached files (`names`, as they are next to the body) turned into links: gh rewrites every
- * reference to an attached file, and an image outside the table would be shown full width. The picture itself stays in the table.
- */
-function unpictured(text: string, names: ReadonlySet<string>): string {
-  if (!names.size) return text;
-  const raws = new Set<string>();
-  lexer.walkTokens(lexer.lexer(text), (t) => {
-    if (t.type === 'image' && typeof t.href === 'string' && names.has(decoded(t.href).replace(/^\.\//, '')) && t.raw.startsWith('![')) raws.add(t.raw);
-  });
-  // A link needs a text: an image without an alt gets one.
-  for (const raw of raws) text = text.split(raw).join(raw.startsWith('![]') ? `[picture]${raw.slice(3)}` : raw.slice(1));
-  return text;
-}
-
-const decoded = (href: string): string => {
-  try {
-    return decodeURIComponent(href);
-  } catch {
-    return href;
-  }
-};
 
 /** The characters kept free for the line that closes a code fence. */
 const FENCE_ROOM = 16;
@@ -216,7 +194,9 @@ export async function postReview(ctx: KanbanContext, project: string, prs: (PrRe
         // A picture that is gone or cannot be read costs the pictures, never the review.
         if (pics.length) {
           try {
-            staged = await stageImages(folder, pics);
+            // Under names the review's text cannot hold: gh rewrites every reference to an attached file, however its path is spelled,
+            // and a picture the text itself pointed at would be shown full width, outside the table.
+            staged = await stageImages(folder, pics, `p${randomBytes(6).toString('hex')}-`);
           } catch (err) {
             note = `the pictures could not be attached: ${firstLine(err)}`;
             pics = [];

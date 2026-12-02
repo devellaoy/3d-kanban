@@ -139,16 +139,16 @@ export function editTimeout(images: readonly KanbanTaskImage[]): number {
 
 /**
  * The images as flat files in `stage` (made here): hard links, else copies, named `<folder>.<file>` for an
- * image from a repository's folder (a number before the extension when that name is taken). Returns the
+ * image from a repository's folder (a number before the extension when that name is taken), each after `prefix`. Returns the
  * files and the reference to each image by its name in the task.
  */
-export async function stageImages(stage: string, images: readonly UiImageFile[]): Promise<{ files: string[]; ref: Map<string, string> }> {
+export async function stageImages(stage: string, images: readonly UiImageFile[], prefix = ''): Promise<{ files: string[]; ref: Map<string, string> }> {
   await mkdir(stage, { mode: 0o700 });
   const ref = new Map<string, string>();
   const taken = new Set<string>();
   const files: string[] = [];
   for (const i of images) {
-    const flat = i.name.replace('/', '.');
+    const flat = prefix + i.name.replace('/', '.');
     let name = flat;
     for (let n = 2; taken.has(name); n++) name = flat.replace(/(\.[a-z]+)$/, `-${n}$1`);
     taken.add(name);

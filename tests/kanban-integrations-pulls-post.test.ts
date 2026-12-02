@@ -252,10 +252,6 @@ test('a review that ends inside a code fence has the fence closed before the pic
   assert.equal(openFence('a\n~~~~js\nx\n```\ny'), '~~~~');
   assert.equal(openFence('```\nx\n```\n~~~\ny\n~~~'), '');
   assert.equal(openFence('```foo``` is wrong\n\n```js\nx'), '```', 'a code span opens no fence');
-  // The text's own picture of an attached file becomes a link, so gh shows that file only in the table; other pictures are left alone.
-  const twice = one('See ![failure](./login-after.png), ![](login-after.png) and ![d](./diagram.png).\nPictures: login-after.png');
-  assert.ok(twice.includes('See [failure](./login-after.png), [picture](login-after.png) and ![d](./diagram.png).'), twice);
-  assert.equal(twice.split('![login-after.png](./login-after.png)').length, 2, 'the picture is in the table, once');
   // A picture reference of the text's own is not one of the table's: the table stays.
   assert.ok(one('See ![diagram](./diagram.png).\nPictures: login-after.png').includes('<table>'));
 });
@@ -273,13 +269,20 @@ test('GitHub: pictures go as attachments of a conversation comment; without them
     // #3's part names the picture; #4's part names none and is posted as a review.
     assert.deepEqual(got.map((r) => [r.number, r.url, r.note]), [[3, 'https://github.com/o/web/pull/3#issuecomment-5', undefined], [4, 'https://github.com/o/web/pull/4#pullrequestreview-77', undefined]]);
     const c = gh.comment(3);
-    assert.deepEqual(c.attached, ['login-after.png']);
-    assert.ok(c.args.includes('--repo') && c.args.includes('o/web') && /!\[login-after\.png\]\(\.\/login-after\.png\)\n\n<\/td><td width="50%"><\/td><\/tr>\n<\/table>\n\n<!-- review [0-9a-f]{16} -->\n$/.test(c.body));
-    // The text's own picture reference changes nothing: the table is in the body and its picture attached.
-    await postReview(ctx, 'web', [PRS[0]], 'Bug, see ![diagram](./diagram.png).\nPictures: login-after.png', undefined, { images: images as never });
+    // The file is attached under a name of this posting's own, and the table's reference is to that name.
+    assert.equal(c.attached.length, 1);
+    assert.match(c.attached[0], /^p[0-9a-f]{12}-login-after\.png$/);
+    assert.ok(c.args.includes('--repo') && c.args.includes('o/web') && c.body.includes(`<td width="50%">\n\n![login-after.png](./${c.attached[0]})\n\n</td><td width="50%"></td></tr>\n</table>\n\n<!-- review `));
+    assert.match(c.body, /<\/table>\n\n<!-- review [0-9a-f]{16} -->\n$/);
+    // The text's own pictures and code are posted as written and name no attached file, however the path is spelled (gh would rewrite
+    // a reference to one and show it full width); only the table's reference is to the attached file.
+    const mine = 'Bug, see ![failure](./login-after.png), ![f](././login-after.png), ![shot] and ![shot](./diagram.png).\n\n`![failure](./login-after.png)`\n\n[shot]: ./login-after.png';
+    await postReview(ctx, 'web', [PRS[0]], `${mine}\nPictures: login-after.png`, undefined, { images: images as never });
     const own = gh.comment(3);
-    assert.deepEqual(own.attached, ['login-after.png']);
-    assert.ok(own.body.includes('<td width="50%">\n\n![login-after.png](./login-after.png)'));
+    assert.ok(own.body.includes(mine), own.body);
+    assert.equal(own.attached.length, 1);
+    assert.equal(own.body.split(own.attached[0]).length, 2, 'the attached file is named once, in the table');
+    assert.ok(own.body.includes(`<td width="50%">\n\n![login-after.png](./${own.attached[0]})`));
     // A text that would hide the table: a review without it, nothing attached, and a note.
     const [hid] = await postReview(ctx, 'web', [PRS[0]], 'Bug.\nPictures: login-after.png\n\n<!-- note', undefined, { images: images as never });
     assert.match(hid.note ?? '', /would have hidden them/);
