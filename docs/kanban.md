@@ -961,7 +961,7 @@ with its exit code, a failed cleanup in a notice on top that says how often it h
 
 Limits: macOS and Linux (scripts need a shebang). The generation and the scripts are as trusted as the agents: admins write the description, anyone signed in
 may press the buttons; visitors of a shared office see none of it. At most 99 task environments exist at once (the slots). A setup is stopped after 30 minutes.
-Apps stop when the office stops. One that outlived a crashed office is only marked stopped at the next start: the office never signals a process by a pid it read from a file, by name or by port, so end such an app yourself. A task that has ended (done, archived, or back in To do without a workspace) runs nothing new, from a button or an agent: only the cleanup of an environment it still has. An app that ends by itself after it was ready, with an error or without, does not count as a passing test run for publishing.
+A setup or an app is not started when its folder (the worktree) isn't there; only a cleanup runs without it. Apps stop when the office stops. One that outlived a crashed office is only marked stopped at the next start: the office never signals a process by a pid it read from a file, by name or by port, so end such an app yourself. A task that has ended (done, archived, or back in To do without a workspace) runs nothing new, from a button or an agent: only the cleanup of an environment it still has. An app that ends by itself after it was ready, with an error or without, does not count as a passing test run for publishing.
 
 ## Pull requests
 

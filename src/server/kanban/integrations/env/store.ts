@@ -7,7 +7,7 @@
 //
 
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ENV_LIMITS, ENV_SCRIPT_ID_RE, parseEnvManifest, type EnvInfoItem, type EnvManifest, type EnvRunState, type EnvProposal } from '../../../../shared/kanban/env.js';
 import { writeAtomic } from '../../settings.js';
@@ -353,18 +353,49 @@ export const removeTaskEnv = (filesDir: string, taskId: number) => rmSync(taskEn
 
 // --- Logs -----------------------------------------------------------------------------------------
 
-/** Up to `max` bytes of a script's log from byte `from`; `next` is where to go on, `size` the log's size. */
+// A log's byte offsets go on for the whole run: when its oldest part is dropped (trimLog), how much went is kept beside it in
+// `<log>.base`, so a reader's offset keeps meaning the same byte and what is left is still found.
+const logBase = (file: string): number => {
+  try {
+    return Number(readFileSync(`${file}.base`, 'utf8')) || 0;
+  } catch {
+    return 0;
+  }
+};
+
+/** Empties a script's log for a new run. */
+export function resetLog(file: string): void {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, '');
+  rmSync(`${file}.base`, { force: true });
+}
+
+/** Keeps the newest `keep` bytes of a log file and counts what went. The file's size after it. */
+export function trimLog(file: string, keep: number): number {
+  const all = readFileSync(file);
+  const rest = all.subarray(-keep);
+  const base = logBase(file) + all.length - rest.length;
+  writeFileSync(file, rest);
+  writeFileSync(`${file}.base`, String(base));
+  return rest.length;
+}
+
+/**
+ * Up to `max` bytes of a script's log from byte `from` of the run's output; `next` is where to go on, `size` how much the run has
+ * printed. An offset in a part that was dropped reads on from the oldest byte that is left.
+ */
 export function readLog(filesDir: string, taskId: number, script: string, from: number, max = 65_536): { text: string; next: number; size: number } {
   if (!ENV_SCRIPT_ID_RE.test(script)) return { text: '', next: 0, size: 0 };
   const file = taskLogFile(filesDir, taskId, script);
   let fd: number | undefined;
   try {
-    const size = statSync(file).size;
-    const start = Math.min(Math.max(0, from), size);
+    const base = logBase(file);
+    const size = base + statSync(file).size;
+    const start = Math.min(Math.max(base, from), size);
     const len = Math.min(max, size - start);
     const buf = Buffer.alloc(len);
     fd = openSync(file, 'r');
-    const got = len ? readSync(fd, buf, 0, len, start) : 0;
+    const got = len ? readSync(fd, buf, 0, len, start - base) : 0;
     return { text: buf.subarray(0, got).toString('utf8'), next: start + got, size };
   } catch {
     return { text: '', next: 0, size: 0 };

@@ -4,11 +4,11 @@
 // are ever signalled (their group), never one found by name or port or by a pid read from a file.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type { EnvRunState, EnvRunStatus, EnvScript } from '../../../../shared/kanban/env.js';
 import { RunBook, type RunInfo } from './runs.js';
-import { contentHash, dirsId, listTaskEnvIds, runDirs, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
+import { contentHash, dirsId, listTaskEnvIds, resetLog, runDirs, trimLog, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
 
 export interface EnvRunnerDeps {
   filesDir: string;
@@ -223,9 +223,7 @@ export class EnvRunner {
     const runId = req.runId ?? this.book.newId();
     const live: Live = { runId, key, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), logSize: 0 }, beforeDone: !req.before, stopRequested: false, timers: [], tail: '', logSize: 0 };
     this.live.set(key, live);
-    const log = taskLogFile(this.d.filesDir, req.taskId, script.id);
-    mkdirSync(path.dirname(log), { recursive: true });
-    writeFileSync(log, '');
+    resetLog(taskLogFile(this.d.filesDir, req.taskId, script.id));
     this.book.own(req.taskId, script.id, runId);
     this.changed(live);
     void this.launch(live).catch((e) => this.finish(live, 'failed', undefined, (e as Error).message));
@@ -388,12 +386,8 @@ export class EnvRunner {
     try {
       appendFileSync(file, text);
       live.logSize += Buffer.byteLength(text);
-      if (live.logSize > this.d.logCapBytes) {
-        // Keeps the newest half.
-        const keep = readFileSync(file).subarray(-Math.floor(this.d.logCapBytes / 2));
-        writeFileSync(file, keep);
-        live.logSize = keep.length;
-      }
+      // Keeps the newest half; the readers' offsets go on (see trimLog).
+      if (live.logSize > this.d.logCapBytes) live.logSize = trimLog(file, Math.floor(this.d.logCapBytes / 2));
     } catch {
       // the task's folder is gone: nothing to log into
     }
@@ -411,7 +405,7 @@ export class EnvRunner {
       if (!now || now.kind !== live.script.kind) return this.finish(live, 'failed', undefined, `The scripts have no ${live.script.kind} ${live.script.id} any more`);
       live.script = now;
       // Another run of the same script id may have taken the log over while this one waited: it starts its own.
-      writeFileSync(taskLogFile(this.d.filesDir, req.taskId, now.id), '');
+      resetLog(taskLogFile(this.d.filesDir, req.taskId, now.id));
       live.logSize = 0;
       this.book.own(req.taskId, now.id, live.runId);
       live.state.hash = contentHash(req.set);
@@ -429,6 +423,8 @@ export class EnvRunner {
       if (got.status !== 'ready') return this.finish(live, 'failed', undefined, `${need} didn't become ready (${got.status})`);
     }
     if (live.stopRequested) return;
+    // A setup or an app started elsewhere than in its folder would do its work in the wrong place and may well report success.
+    if (script.kind !== 'cleanup' && !existsSync(req.workspace)) return this.finish(live, 'failed', undefined, `the folder ${req.workspace} isn't there: ${script.id} was not started`);
     // What the setup is about to make may exist from now on, whatever becomes of the run: the snapshot is frozen until a cleanup succeeds.
     // The folder it runs for is not prepared until this run has succeeded: a failed run again (`--force`) must not leave the mark of an earlier one.
     if (script.kind === 'setup') {
@@ -440,6 +436,7 @@ export class EnvRunner {
       });
     }
     const file = path.join(req.set.dir, script.file);
+    // Only a cleanup runs without its folder (it has to work when the worktree is gone already), in the task's environment folder.
     const cwd = existsSync(req.workspace) ? req.workspace : taskEnvDir(this.d.filesDir, req.taskId);
     const child = spawn(file, [], { cwd, env: { ...this.d.baseEnv(req.taskId), ...req.params }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     live.child = child;
@@ -448,8 +445,10 @@ export class EnvRunner {
     const onData = (b: Buffer) => {
       const t = b.toString('utf8');
       this.append(live, t);
-      live.tail = (live.tail + t).slice(-20_000);
-      if (live.state.status === 'running' && script.kind === 'start' && script.ready && new RegExp(script.ready.log).test(live.tail)) this.ready(live);
+      // The pattern is looked for in the tail so far and ALL of the new piece, and only then is the tail cut: a ready line at the start of a long piece counts.
+      const seen = live.tail + t;
+      live.tail = seen.slice(-20_000);
+      if (live.state.status === 'running' && script.kind === 'start' && script.ready && new RegExp(script.ready.log).test(seen)) this.ready(live);
     };
     child.stdout?.on('data', onData);
     child.stderr?.on('data', onData);

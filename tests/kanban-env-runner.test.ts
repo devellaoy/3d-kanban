@@ -15,6 +15,7 @@ function rig(t: { after(fn: () => void): void }, scripts: Record<string, [Omit<E
   const work = path.join(root, 'work');
   mkdirSync(dir, { recursive: true });
   mkdirSync(work);
+  mkdirSync(path.join(root, 'other')); // a second worktree, for the tests that run in two
   const manifest: EnvManifest = { version: 1, scripts: [] };
   for (const [id, [entry, body]] of Object.entries(scripts)) {
     manifest.scripts.push({ id, file: `${id}.sh`, label: id, ...entry });
@@ -130,6 +131,52 @@ test('a chain of three: each script\'s ready limit runs from its own start, not 
   assert.equal((await r.wait('web', ['ready', 'failed'], 30_000)).status, 'ready');
   assert.equal(r.runner.state(1, 'api').status, 'ready');
   assert.equal(r.runner.state(1, 'db').status, 'ready');
+});
+
+test('a setup or an app whose folder is gone is not started; a cleanup still runs, in the task\'s environment folder', async (t) => {
+  const r = rig(t, { setup: [{ kind: 'setup' }, 'touch made-here'], app: [{ kind: 'start', ready: { log: 'up', timeoutSec: 30 } }, 'echo up; sleep 30'], cleanup: [{ kind: 'cleanup' }, 'pwd'] });
+  const gone = path.join(r.root, 'no-such-worktree');
+  for (const id of ['setup', 'app']) {
+    r.run(id, {}, gone);
+    assert.equal((await r.wait(id, ['ok', 'ready', 'failed'], 30_000)).status, 'failed', id);
+    assert.match(r.log(id), /no-such-worktree isn't there: \w+ was not started/);
+  }
+  assert.equal(existsSync(path.join(r.filesDir, 'env', 'tasks', 'task-1', 'made-here')), false, 'nothing was made in the fallback folder');
+  assert.equal(readTaskState(r.filesDir, 1)?.dirty, undefined, 'a setup that never started made nothing');
+  r.run('cleanup', {}, gone);
+  assert.equal((await r.wait('cleanup', ['ok', 'failed'], 30_000)).status, 'ok');
+  assert.match(r.log('cleanup'), /task-1/);
+});
+
+test('a ready line at the start of one long piece of output counts', async (t) => {
+  // One write of the ready line and far more than the tail keeps after it.
+  const r = rig(t, { app: [{ kind: 'start', ready: { log: 'server is up', timeoutSec: 30 } }, `node -e "process.stdout.write('server is up\\n' + 'x'.repeat(60000) + '\\n'); setTimeout(() => {}, 30000)"`] });
+  r.run('app');
+  assert.equal((await r.wait('app', ['ready', 'failed'], 30_000)).status, 'ready');
+});
+
+test('a log that outgrows its cap keeps its byte offsets: a reader that follows it gets what is left and the last line', async (t) => {
+  const r = rig(t, { setup: [{ kind: 'setup' }, `node -e "for (let i = 0; i < 40; i++) console.log(String(i).padStart(3, '0') + 'x'.repeat(996)); console.log('the reason it failed'); process.exit(4)"`] }, { logCapBytes: 10_000 });
+  r.run('setup');
+  // A reader that had read the first bytes before the log was cut.
+  const first = readLog(r.filesDir, 1, 'setup', 0, 10);
+  assert.equal((await r.wait('setup', ['ok', 'failed'], 30_000)).status, 'failed');
+  const total = 40 * 1000 + 'the reason it failed\n'.length;
+  let from = Math.max(first.next, 10);
+  let text = '';
+  for (;;) {
+    const got = readLog(r.filesDir, 1, 'setup', from, 4096);
+    assert.ok(got.next >= from, 'offsets never go back');
+    text += got.text;
+    from = got.next;
+    if (got.next >= got.size) break;
+  }
+  assert.ok(readLog(r.filesDir, 1, 'setup', 0).size >= total, 'the size is all the run printed, not the file\'s');
+  assert.match(text, /the reason it failed/);
+  assert.ok(text.length <= 10_000 + 200, 'only what is left is read');
+  // A new run starts from byte 0 again.
+  r.run('setup');
+  await r.wait('setup', ['ok', 'failed'], 30_000);
 });
 
 test('a run left running on disk is marked stopped when the office starts again', async (t) => {

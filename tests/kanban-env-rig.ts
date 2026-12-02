@@ -57,7 +57,14 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
     rmSync(root, { recursive: true, force: true });
     rmSync(ctx.tmp, { recursive: true, force: true });
   });
-  const wsDir = (wt: string) => worktreeDir(checkout, `wt/${wt}`);
+  // The folder is made when it is first named: a setup or an app is not started in a folder that isn't there.
+  const named = new Set<string>();
+  const wsDir = (wt: string) => {
+    const dir = worktreeDir(checkout, `wt/${wt}`);
+    if (!named.has(wt)) mkdirSync(dir, { recursive: true });
+    named.add(wt);
+    return dir;
+  };
   const rig: EnvRig = {
     ctx,
     plugin,
