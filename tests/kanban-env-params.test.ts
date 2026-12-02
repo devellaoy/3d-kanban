@@ -24,7 +24,7 @@ test('the variables of a single-repository and a multi-repository task', () => {
   const dir = filesDir();
   const one = envParams({ filesDir: dir, task: { id: 7, project: 'app', ticket: 'A-1', branch: 'feat', phase: 'implement' }, slot: 3, workspace: { dir: '/wt/app', repos: [{ id: 'app', dir: '/wt/app', mainDir: '/code/app' }] } });
   assert.equal(one.OFFICE_TASK_ID, '7');
-  assert.equal(one.OFFICE_TASK_KEY, 'a_1');
+  assert.equal(one.OFFICE_TASK_KEY, 'a_1_7');
   assert.equal(one.OFFICE_ENV_SLOT, '3');
   assert.equal(one.OFFICE_WORKSPACE_DIR, '/wt/app');
   assert.equal(one.OFFICE_REPO_APP_DIR, '/wt/app');
