@@ -11,19 +11,21 @@ export interface GenerationPromptInput {
   instructions: string;
   /** The folder the draft goes in (absolute). */
   draftDir: string;
+  /** The platform the scripts will run on (process.platform): on Windows they are Node scripts. */
+  platform: NodeJS.Platform;
   /** The project's current instruction texts, for the clean-up proposal: each is a file that holds the COMPLETE text (empty text: no file). */
   current: { dir: string; general: Current; testing: Current; prReview: Current; repos: (Current & { id: string; name: string })[] };
 }
 
-const MANIFEST_EXAMPLE = `{
+const manifestExample = (ext: string) => `{
   "version": 1,
   "scripts": [
-    { "id": "setup", "kind": "setup", "file": "setup.sh", "label": "Set up environment" },
-    { "id": "api", "kind": "start", "file": "start-api.sh", "label": "API",
+    { "id": "setup", "kind": "setup", "file": "setup.${ext}", "label": "Set up environment" },
+    { "id": "api", "kind": "start", "file": "start-api.${ext}", "label": "API",
       "ready": { "log": "Now listening on", "timeoutSec": 180 } },
-    { "id": "web", "kind": "start", "file": "start-web.sh", "label": "Web app", "needs": ["api"],
+    { "id": "web", "kind": "start", "file": "start-web.${ext}", "label": "Web app", "needs": ["api"],
       "ready": { "log": "ready on", "timeoutSec": 120 } },
-    { "id": "cleanup", "kind": "cleanup", "file": "cleanup.sh", "label": "Clean up" }
+    { "id": "cleanup", "kind": "cleanup", "file": "cleanup.${ext}", "label": "Clean up" }
   ]
 }`;
 
@@ -52,7 +54,12 @@ const fence = (text: string) => (text.trim() ? `\`\`\`\n${text.trim()}\n\`\`\`` 
 
 /** The generation task's description. */
 export function generationPrompt(i: GenerationPromptInput): string {
-  const where = (c: Current) => (c.text.trim() ? `in ${c.file} (${c.text.trim().length} characters)` : 'empty (no file)');
+  const win = i.platform === 'win32';
+  // Paths the prompt prints use forward slashes (Git Bash eats backslashes) and are quoted where they are part of a command.
+  const slash = (p: string) => (win ? p.replace(/\\/g, '/') : p);
+  const draft = slash(i.draftDir);
+  const dq = win ? `"${draft}"` : draft;
+  const where = (c: Current) => (c.text.trim() ? `in ${slash(c.file)} (${c.text.trim().length} characters)` : 'empty (no file)');
   return `# Make the environment scripts of ${i.projectName}
 
 You make the scripts that set up, run and clean up a task's environment in this project. The office runs them for every task: automatically when a task gets its workspace and when it ends, and on the buttons of the task's Environment tab and the commands \`office-tasks env ...\` of the agents. The scripts replace the manual steps in the project's instructions. You do NOT change any application code and you do NOT commit anything.
@@ -63,18 +70,20 @@ ${fence(i.instructions)}
 
 ## What to produce
 
-A draft folder with a manifest \`env.json\` and the script files it names, in ${i.draftDir} (make it; it is outside the repositories on purpose, do not put the scripts in a repository).
+A draft folder with a manifest \`env.json\` and the script files it names, in ${draft} (make it; it is outside the repositories on purpose, do not put the scripts in a repository).
 
 \`env.json\`:
 
 \`\`\`json
-${MANIFEST_EXAMPLE}
+${manifestExample(win ? 'mjs' : 'sh')}
 \`\`\`
 
 - Exactly one \`setup\` script and exactly one \`cleanup\` script, and any number of \`start\` scripts (at most ${ENV_LIMITS.scripts} scripts in all, each file at most ${ENV_LIMITS.fileBytes / 1000} kB).
 - \`id\`: lower case letters, digits and "-", at most 30 characters, starting with a letter or digit. \`file\`: a bare file name in the draft folder (no path). \`label\`: shown on the Environment tab.
 - A \`start\` script is an app that keeps running: it must have \`ready\` (\`log\`: a regular expression its output matches when the app is up, so that a test run shows the pattern was really seen; \`timeoutSec\`), and may have \`url\` (where to open the app, with no arithmetic possible: an address that depends on the slot is left out and recorded with the info commands below instead; it may use the variables below as \`\${NAME}\`) and \`needs\` (ids of start scripts that must be ready first).
-- Every script is an executable file with a shebang (bash or node), made executable (chmod +x). It runs with the task's variables as environment variables, in OFFICE_WORKSPACE_DIR.
+- ${win
+    ? "Every script is a Node script (`.mjs`): the office runs it with its own Node, so it needs no shebang and no chmod. It runs with the task's variables as environment variables (`process.env`), in OFFICE_WORKSPACE_DIR."
+    : "Every script is an executable file with a shebang (bash or node), made executable (chmod +x). It runs with the task's variables as environment variables, in OFFICE_WORKSPACE_DIR. A `.mjs`, `.cjs` or `.js` script is run by the office's own Node and needs no shebang."}
 
 ## The variables every script gets
 
@@ -86,13 +95,19 @@ Ports: never use a default port. Every port is its default plus 100 x OFFICE_ENV
 
 - setup is idempotent: running it again in the same worktree (or in a new one for the same task) must work and end in the same state. It copies configuration files from the main checkouts (OFFICE_CHECKOUT_<ID>_DIR), installs dependencies, makes the task's databases and so on, and fails (non-zero exit) when something is wrong.
 - cleanup removes everything setup and the apps made outside the worktree (databases, containers, files in OFFICE_ENV_DIR you made). It must work when the worktree is already gone (the current directory may be the environment folder then, so use OFFICE_ENV_DIR and absolute paths, not OFFICE_WORKSPACE_DIR) and when setup stopped half-way (every step checks that there is something to remove). It must be idempotent too.
-- Start scripts stay in the foreground and end with \`exec\` of the app (the office stops an app by signalling its process group); they do not daemonize.
-- Never print secrets to the output (the output is shown in the browser). Credentials and addresses a person needs for testing go to the task's info: \`office-tasks env info-set "<label>" "<value>" [--secret]\` from your own shell, or from a script by writing \`{"items":[{"label":"...","value":"...","secret":true}]}\` to $OFFICE_ENV_INFO_FILE (merge with what is in it).
+- ${win
+    ? "A start script stays in the foreground: it starts the app as a child process (`stdio: 'inherit'`), waits for it and exits with its exit code. It never detaches anything and never daemonizes: the office stops an app by killing the script's whole process tree, and that stop is forced (there is no graceful shutdown), so cleanup must not assume the app tidied up after itself. `.cmd` tools such as npm, pnpm and yarn need `shell: true` (or `execSync`), otherwise Node refuses to start them."
+    : "Start scripts stay in the foreground and end with `exec` of the app (the office stops an app by signalling its process group); they do not daemonize."}
+${win ? `- A start script must work after an earlier forced stop (the test protocol runs it, stops it and runs it again): it must not fail on a container that already exists, a lock file left behind and so on.
+- Cleanup also ends the leftovers: processes still listening on the task's ports (default + 100 x OFFICE_ENV_SLOT) and the task's containers, because an app can outlive an office that crashed or whose console window was closed.
+` : ''}- Never print secrets to the output (the output is shown in the browser). Credentials and addresses a person needs for testing go to the task's info: ${win
+    ? 'from a script, ONLY by writing `{"items":[{"label":"...","value":"...","secret":true}]}` to the file `process.env.OFFICE_ENV_INFO_FILE` (merge with what is in it); do not use `office-tasks env info-set` in a script, because the Windows `.cmd` wrapper mangles the characters `% & ^ "` in arguments. From your own shell `office-tasks env info-set "<label>" "<value>" [--secret]` is fine.'
+    : '`office-tasks env info-set "<label>" "<value>" [--secret]` from your own shell, or from a script by writing `{"items":[{"label":"...","value":"...","secret":true}]}` to $OFFICE_ENV_INFO_FILE (merge with what is in it).'}
 - Read the repositories to find out how the apps really start; do not trust the instructions blindly and do not guess. Ask the user (a question in this task) when the instructions leave something open.
 
 ## Test protocol (mandatory)
 
-Run the draft with the office's real runner, the same one that will run it later: \`office-tasks env run --draft ${i.draftDir} <id>\` (add \`--wait <seconds>\` for slow steps; it prints the log as it goes and exits 0 when the script is ok/ready, 1 when it failed, 3 when it is still running: then \`office-tasks env wait <id>\`). Test in this order, fixing the scripts and starting over whenever a step fails:
+Run the draft with the office's real runner, the same one that will run it later: \`office-tasks env run --draft ${dq} <id>\` (add \`--wait <seconds>\` for slow steps; it prints the log as it goes and exits 0 when the script is ok/ready, 1 when it failed, 3 when it is still running: then \`office-tasks env wait <id>\`). Test in this order, fixing the scripts and starting over whenever a step fails:
 
 1. \`setup\`
 2. every \`start\` script, one by one in the order of \`needs\`: run it until it is ready, check that the app really works (open its URL or call it), then \`office-tasks env stop <id>\`
@@ -100,15 +115,15 @@ Run the draft with the office's real runner, the same one that will run it later
 4. \`setup\` again (idempotency)
 5. \`cleanup\` again, last: the office publishes only when the last cleanup run ended after the last setup run, so that the draft environment is left clean
 
-The office keeps the scripts an environment was made with until a cleanup has succeeded: after you change the draft while a setup has run and no cleanup has passed since, \`setup\` and the start scripts of the changed draft are refused, and you run \`office-tasks env run --draft ${i.draftDir} cleanup\` first. That runs the cleanup of your changed draft on the environment as it is (its own variables and worktree), which is also how you fix a cleanup that is broken; when it passes the environment is clean and you go on with \`setup\`.
+The office keeps the scripts an environment was made with until a cleanup has succeeded: after you change the draft while a setup has run and no cleanup has passed since, \`setup\` and the start scripts of the changed draft are refused, and you run \`office-tasks env run --draft ${dq} cleanup\` first. That runs the cleanup of your changed draft on the environment as it is (its own variables and worktree), which is also how you fix a cleanup that is broken; when it passes the environment is clean and you go on with \`setup\`.
 
 Any change to any file of the draft makes the earlier test runs count for nothing: the office compares the content of the draft with the content each run used. So the last full pass must be on the final content. If something can't be tested (a required service, Docker or a VPN isn't running, a secret is missing), ask the user in this task and do not publish.
 
-When everything passed, publish: \`office-tasks env publish ${i.draftDir}\`. The office refuses it and says which scripts lack a passing run on the current content (a start script must have reached its \`ready\` pattern), or that the cleanup did not run last. Do not change settings or the repositories' files yourself.
+When everything passed, publish: \`office-tasks env publish ${dq}\`. The office refuses it and says which scripts lack a passing run on the current content (a start script must have reached its \`ready\` pattern), or that the cleanup did not run last. Do not change settings or the repositories' files yourself.
 
 ## Cleaner instructions (propose, do not apply)
 
-The project's other instructions may still describe steps the scripts now cover (setting up, starting, cleaning up). Each current text is a file that holds all of it (read the whole file: the replacement you write is the complete text, not an excerpt). If they do describe such steps, write ${i.draftDir}/instructions.json before you publish, with the full replacement text of each field that should change and only those:
+The project's other instructions may still describe steps the scripts now cover (setting up, starting, cleaning up). Each current text is a file that holds all of it (read the whole file: the replacement you write is the complete text, not an excerpt). If they do describe such steps, write ${draft}/instructions.json before you publish, with the full replacement text of each field that should change and only those:
 
 \`\`\`json
 { "general": "...", "testing": "...", "prReview": "...", "repos": { "<repo id>": "..." } }

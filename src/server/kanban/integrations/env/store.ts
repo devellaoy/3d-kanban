@@ -175,7 +175,8 @@ function copySet(set: ScriptSet, toManifest: string, toScripts: string) {
     const dest = path.join(toScripts, s.file);
     rmSync(dest, { force: true });
     copyFileSync(path.join(set.dir, s.file), dest);
-    chmodSync(dest, 0o555);
+    // Read-only and executable; on Windows the mode would only set the read-only attribute, which can block a later replace or removal.
+    if (process.platform !== 'win32') chmodSync(dest, 0o555);
   }
   writeJson(toManifest, set.manifest, 0o644);
 }

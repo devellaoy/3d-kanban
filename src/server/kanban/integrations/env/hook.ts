@@ -37,6 +37,8 @@ const within = (root: string, p: string) => {
   const rel = path.relative(root, p);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
+/** Both paths are the same place (path.relative ignores letter case on Windows, where git's path and realpath's may differ in it). */
+const samePath = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && path.relative(a, b) === '';
 const real = (p: string): string | undefined => {
   try {
     return realpathSync(p);
@@ -81,10 +83,10 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
     const roots = wsDirs(ws).map(real).filter((r): r is string => !!r);
     if (!roots.some((r) => within(r, dir))) throw new Refused('--in takes a worktree inside your own workspace folder');
     // The top of a worktree, not a folder inside one (which would be the caller's own code under another name).
-    const common = gitSays(dir, '--show-toplevel') === dir ? commonDir(dir) : undefined;
-    const repo = common ? ws.repos.find((r) => commonDir(r.dir) === common) : undefined;
+    const common = samePath(gitSays(dir, '--show-toplevel'), dir) ? commonDir(dir) : undefined;
+    const repo = common ? ws.repos.find((r) => samePath(commonDir(r.dir), common)) : undefined;
     if (!repo) throw new Refused(`${raw} is not (the top folder of) a worktree of one of this task's repositories`);
-    if (real(repo.dir) === dir) return ws;
+    if (samePath(real(repo.dir), dir)) return ws;
     return { dir: ws.dir === repo.dir ? dir : ws.dir, repos: ws.repos.map((r) => (r === repo ? { ...r, dir } : r)) };
   };
 
