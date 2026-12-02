@@ -906,12 +906,13 @@ The office publishes the scripts only when every script has a passing test run o
 agent can't skip the test. If something can't be tested (a database or Docker isn't running, a secret is missing) it asks you in the task
 and doesn't publish. Under the field a line says where the scripts stand: *No scripts*, *Generating (task #N)*, *Ready*, *Out of date*
 (the text changed since; saving while a generation is open doesn't make a second task) or *Failed* (the generation task ended without publishing).
-**Regenerate** (admins) makes the scripts again from the present text. An emptied field removes the project's scripts; tasks that were
+The line links to the generation task while it names one. **Regenerate** (admins) makes the scripts again from the saved text (save first; it waits while a generation is open). An emptied field removes the project's scripts; tasks that were
 already set up are cleaned up with the scripts they were set up with.
 
 **Cleaner instructions.** The generator may also suggest shorter general, testing, pull-request review and repository instructions, with the setup, start
 and cleanup steps the scripts now cover taken out. It never changes the settings itself: the Settings page shows a notice with the
-suggestion, and you pick, field by field, the suggested or the current text, or dismiss it.
+suggestion, and **Review** opens it: each text beside the current one, with **Use suggested** or **Keep current** per text. **Apply** saves the
+suggested texts you picked at once (and puts them in the page's boxes) and drops the suggestion; **Dismiss** drops it and keeps every text.
 
 **What the scripts get.** Every script is an executable file (bash or node, with a shebang) run in the task's workspace with the same
 variables whether an agent or a button runs it. macOS and Linux only.
@@ -939,8 +940,10 @@ A cleanup that fails keeps the folder, shows the failure on the tab and in a toa
 the worktree it runs from runs the setup first. The apps are your processes: they are stopped when the office stops and don't come back by themselves.
 
 **The Environment tab** of the task window (shown when the project has scripts or the task has an environment): a row per script with its state, **Run** and **Stop**
-(Run on *Clean up* asks first; it stops the apps and keeps the folder, so you see the result), the app's URL and its log; the **test info** the environment
-made (logins and addresses; secrets are masked until you show them; not shown to visitors); and the variables of the last run.
+(Run on *Clean up* asks first; it stops the apps and keeps the folder, so you see the result), the folder it runs from, the app's address with **Open** once it is ready, and **Log**,
+which shows what the script printed and follows it while it is open; the **test info** the environment
+made (logins and addresses, each with **Copy**; secrets are masked until you press **Show**; not shown to visitors); and **Parameters**, the variables of the last run. A failed setup says so in its row
+with its exit code, a failed cleanup in a notice on top with **Run again**. Before the task has a workspace the buttons wait: the environment is set up when the task starts. The tab's link is `&tab=env`.
 
 **Agents** get a short part in their instructions when the project has scripts, and use `office-tasks env`:
 
