@@ -2,16 +2,17 @@
 // scripts (fixed English text; only present when the task's project has published scripts).
 
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
-import { projectScripts, readProjectRecord, taskScripts } from './store.js';
+import { projectScripts, readProjectRecord, readTaskState, taskScripts } from './store.js';
 
 /**
  * '' when the project has no scripts, or the task is the one that makes them. The scripts named are the ones `office-tasks env` runs
- * for the task: its own snapshot when it has one (frozen while its environment may exist), else the project's.
+ * for the task: its own snapshot while its environment may exist (the scripts are frozen from a setup to a successful cleanup), else the project's.
  */
 export function envPromptPart(filesDir: string, task: Pick<KanbanTask, 'id' | 'project'>): string {
   const published = projectScripts(filesDir, task.project);
   if (!published || readProjectRecord(filesDir, task.project)?.genTaskId === task.id) return '';
-  const set = taskScripts(filesDir, task.id) ?? published;
+  // As EnvCore.scripts: the task's own snapshot while its environment may exist, else the project's newest.
+  const set = (readTaskState(filesDir, task.id)?.dirty ? taskScripts(filesDir, task.id) : undefined) ?? published;
   const setup = set.manifest.scripts.find((s) => s.kind === 'setup')?.id ?? 'setup';
   const list = set.manifest.scripts.map((s) => `- ${s.id} (${s.kind}): ${s.label}`).join('\n');
   return `## The environment

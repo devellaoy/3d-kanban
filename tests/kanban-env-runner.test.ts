@@ -180,13 +180,20 @@ test('a log that outgrows its cap keeps its byte offsets: a reader that follows 
 });
 
 test('a run ends when its output has: its last lines are in its own log before the end is told and before the next queued run starts', async (t) => {
-  const r = rig(t, { setup: [{ kind: 'setup' }, 'if [ "$LATE" = 1 ]; then (sleep 0.4; echo late-line) & fi; echo "first $LATE"; sleep "$SLEEP"'] });
-  let atEnd = '';
-  const a = r.runner.run({ taskId: 1, script: 'setup', set: r.set, workspace: r.work, params: { LATE: '1', SLEEP: '0' }, after: () => void (atEnd = r.log('setup')) });
+  // What the first run's log holds at the moment its end is told (the queued run has not started then).
+  let atEnd: string | undefined;
+  let first = '';
+  const r = rig(t, { setup: [{ kind: 'setup' }, 'if [ "$LATE" = 1 ]; then (sleep 0.4; echo late-line) & fi; echo "first $LATE"; sleep "$SLEEP"'] }, {
+    onChange: () => {
+      if (atEnd === undefined && first && r.runner.runInfo(1, first)?.status === 'ok') atEnd = r.log('setup');
+    },
+  });
+  const a = r.runner.run({ taskId: 1, script: 'setup', set: r.set, workspace: r.work, params: { LATE: '1', SLEEP: '0' } });
+  if (typeof a !== 'string') first = a.runId;
   const b = r.run('setup', { LATE: '0', SLEEP: '0.8' }, path.join(r.root, 'other')) as { runId: string };
   assert.ok(typeof a !== 'string');
   assert.equal((await r.runner.waitRun(1, a.runId, 30_000)).status, 'ok');
-  assert.match(atEnd, /first 1\nlate-line\n/, 'the first run\'s log was whole when it ended');
+  assert.match(atEnd ?? '', /first 1\nlate-line\n/, 'the first run\'s log was whole when it ended');
   assert.equal((await r.runner.waitRun(1, b.runId, 30_000)).status, 'ok');
   assert.equal(r.log('setup'), 'first 0\n', 'nothing of the first run in the second one\'s log');
 });
@@ -341,29 +348,4 @@ test('every run has an id of its own: a later run of the script takes over its l
   assert.equal(r.runner.latestRunId(1, 'setup', r.work), a.runId);
   assert.equal(r.runner.latestRunId(1, 'setup'), b.runId);
   assert.equal(r.runner.runInfo(1, 'nope'), undefined);
-});
-
-test('runs of another kind never merge by script id: an old cleanup and a new setup that share an id are two runs, the setup waiting for the cleanup', async (t) => {
-  const r = rig(t, { x: [{ kind: 'cleanup' }, 'echo cleaning; sleep 0.2'] });
-  const dir2 = path.join(r.root, 'scripts2');
-  mkdirSync(dir2);
-  writeFileSync(path.join(dir2, 'x.sh'), '#!/bin/sh\necho setting up\n');
-  chmodSync(path.join(dir2, 'x.sh'), 0o755);
-  const set2: ScriptSet = { manifest: { version: 1, scripts: [{ id: 'x', kind: 'setup', file: 'x.sh', label: 'x' }] }, dir: dir2 };
-  let cleaning = '';
-  const setup = r.runner.run({
-    taskId: 1, script: 'x', set: set2, workspace: r.work, params: {},
-    before: async () => {
-      const c = r.runner.run({ taskId: 1, script: 'x', set: r.set, workspace: r.work, params: {} });
-      if (typeof c === 'string') return c;
-      cleaning = c.runId;
-      return (await r.runner.waitRun(1, c.runId, 5000)).status === 'ok' ? undefined : 'the cleanup did not end ok';
-    },
-  }) as { runId: string };
-  const got = await r.runner.waitRun(1, setup.runId, 5000);
-  assert.equal(got.status, 'ok');
-  assert.notEqual(cleaning, setup.runId);
-  assert.equal(r.runner.runInfo(1, cleaning)?.status, 'ok');
-  assert.match(r.log('x'), /setting up/);
-  assert.doesNotMatch(r.log('x'), /cleaning/, 'the setup\'s log is its own');
 });

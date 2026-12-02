@@ -62,57 +62,6 @@ for (const [name, earlierFailure, newExit] of [['after an earlier failed cleanup
   });
 }
 
-test('a request for a changed version of a script that runs is refused with how to stop the old one, and goes through after the stop', async (t) => {
-  const r = envRig(t);
-  r.publish();
-  const task = r.task();
-  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: 'x', genTaskId: task.id, updatedAt: 1 });
-  const { core } = r.plugin;
-  const mk = (tag: string, o: Parameters<EnvRig['draft']>[1] = {}) => {
-    const dir = path.join(r.root, `d${tag}`);
-    r.draft(dir, { tag, app: `echo "app:${tag}" >> ${r.marks}; echo up; exec sleep 60`, ...o });
-    return draftSet(dir);
-  };
-  const a = mk('A');
-  const b = mk('B');
-  assert.ok(typeof core.run(task, 'app', wsOf(r, 'gen'), a) !== 'string');
-  assert.equal((await core.runner.waitFor(task.id, 'app', ['ready'], 20_000)).status, 'ready');
-  const refused = core.run(task, 'app', wsOf(r, 'gen'), b);
-  assert.equal(typeof refused, 'string', 'no join of the other version');
-  assert.match(refused as string, /env stop app/);
-  assert.match(refused as string, /version/);
-  assert.ok(typeof core.run(task, 'app', wsOf(r, 'gen'), a) !== 'string', 'the same version still joins');
-  core.runner.stop(task.id, 'app');
-  await core.runner.waitFor(task.id, 'app', ['stopped', 'failed'], 20_000);
-  const ok = core.run(task, 'app', wsOf(r, 'gen'), b);
-  assert.ok(typeof ok !== 'string', String(ok));
-  assert.equal((await core.runner.waitRun(task.id, ok.runId, 20_000)).status, 'ready');
-  const seen = r.seen();
-  assert.ok(seen.some((s) => s.startsWith('cleanup:A')), 'A was cleaned up by the switch');
-  assert.ok(seen.some((s) => s.startsWith('setup:B')), 'B was set up');
-  assert.ok(seen.includes('app:B'), 'B runs');
-  assert.equal(seen.filter((s) => s === 'app:A').length, 1);
-});
-
-test('a setup of a changed version is refused while another version of the setup runs', async (t) => {
-  const r = envRig(t);
-  r.publish();
-  const task = r.task();
-  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: 'x', genTaskId: task.id, updatedAt: 1 });
-  const { core } = r.plugin;
-  const gate = path.join(r.root, 'gate');
-  r.draft(path.join(r.root, 'da'), { tag: 'A', setup: `while [ ! -f ${gate} ]; do sleep 0.05; done` });
-  r.draft(path.join(r.root, 'db'), { tag: 'B' });
-  const a = core.run(task, 'setup', wsOf(r, 'gen'), draftSet(path.join(r.root, 'da')));
-  assert.ok(typeof a !== 'string');
-  await until('A setup', () => r.seen().some((s) => s.startsWith('setup:A')));
-  const refused = core.run(task, 'setup', wsOf(r, 'gen'), draftSet(path.join(r.root, 'db')));
-  assert.equal(typeof refused, 'string');
-  assert.match(refused as string, /env stop setup/);
-  writeFileSync(gate, '');
-  assert.equal((await core.runner.waitRun(task.id, a.runId, 5000)).status, 'ok');
-});
-
 test('a cleanup of other content under the same id is not joined: the request is refused with how to try again, and runs its own once the first has ended', async (t) => {
   const r = envRig(t);
   r.publish();

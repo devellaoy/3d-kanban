@@ -64,8 +64,7 @@ const USAGE = `Usage:
                                               running (then: env wait <id> [--run <runid>]; every run has
                                               an id, which run and wait follow). --draft: a draft of the
                                               scripts, for the task that makes them. A setup that ran
-                                              in your worktree already isn't run again without --force
-                                              (--force also moves the task to the project's newer scripts).
+                                              in your worktree already isn't run again without --force.
                                               --in: run in another worktree you made inside your workspace
                                               (a pull request's head): the scripts get that folder
   office-tasks env wait <id> [--run <runid>] [--wait <s>]

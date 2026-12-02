@@ -293,19 +293,6 @@ export function writeSnapshot(filesDir: string, taskId: number, src: ScriptSet):
   return { manifest: src.manifest, dir: path.join(dir, 'scripts') };
 }
 
-/**
- * Gives the task a snapshot of the project's published scripts, unless it has one (or `replace`). Its
- * environment folder must exist (allocateSlot). The snapshot's set, or why there is none.
- */
-export function snapshotFor(filesDir: string, taskId: number, project: string, replace = false): ScriptSet | string {
-  if (!existsSync(taskEnvDir(filesDir, taskId))) return `Task #${taskId} has no environment yet`;
-  const have = replace ? undefined : taskScripts(filesDir, taskId);
-  if (have) return have;
-  const src = projectScripts(filesDir, project);
-  if (!src) return `Project ${project} has no published scripts`;
-  return writeSnapshot(filesDir, taskId, src);
-}
-
 /** The content hash of the task's snapshot, if it has one. */
 export function snapshotHash(filesDir: string, taskId: number): string | undefined {
   const set = taskScripts(filesDir, taskId);

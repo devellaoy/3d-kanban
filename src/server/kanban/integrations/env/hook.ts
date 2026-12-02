@@ -22,7 +22,7 @@ import { readJson, sendJson } from '../util.js';
 import type { EnvCore } from './core.js';
 import type { EnvGenerator } from './generate.js';
 import { taskWorkspace, wsDirs, type EnvWorkspace } from './params.js';
-import { allocateSlot, getInfo, hasTaskEnv, isPrepared, projectScripts, readDraftSet, readLog, readTaskState, runDirs, setInfo, taskScripts, type ScriptSet } from './store.js';
+import { allocateSlot, getInfo, hasTaskEnv, isPrepared, readDraftSet, readLog, readTaskState, runDirs, setInfo, type ScriptSet } from './store.js';
 
 class Refused extends Error {
   constructor(message: string, readonly status = 400) {
@@ -135,8 +135,8 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
     if (!task) throw new Refused(`There's no task #${who.taskId}`, 404);
     const isGen = core.genTaskId(task.project) === task.id;
     const op = b.op;
-    // The scripts this task runs: its snapshot, else the project's.
-    const set = taskScripts(ctx.filesDir, task.id) ?? projectScripts(ctx.filesDir, task.project);
+    // The scripts a run of this task uses now: its frozen snapshot, or the project's newest (EnvCore.scripts).
+    const set = core.scripts(task)?.set;
     const needSet = () => {
       if (!set) throw new Refused(`Project ${task.project} has no environment scripts${isGen ? ' yet: write and publish them (see your task)' : ''}`, 404);
       return set;
@@ -174,13 +174,11 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
         if (!use && script.kind === 'setup' && b.force !== true && !(have.status === 'running' && own) && isPrepared(ctx.filesDir, task.id, ws.dir, wsDirs(ws))) {
           return { ok: true, script: script.id, state: { status: 'ok', workspace: ws.dir }, final: true, note: 'already set up; use --force to run it again' };
         }
-        // Newer project scripts replace the task's frozen snapshot only on a setup the agent asks for again (--force) or retries after a failure.
-        const explicit = script.kind === 'setup' && (b.force === true || (have.status === 'failed' && own));
-        const r = core.run(task, script.id, ws, use, explicit);
+        const r = core.run(task, script.id, ws, use);
         if (typeof r === 'string') throw new Refused(r, 409);
         const busy = (have.status === 'running' || have.status === 'ready') && have.workspace && !own;
         const note = !busy ? undefined : script.kind === 'setup' ? `the setup of ${have.workspace} is running: yours starts when it has ended` : `already running from ${have.workspace}${have.workspace === ws.dir ? ' (another worktree of a repository)' : ''}; stop it first to run it from your worktree`;
-        // `script` is the one that was started (a setup that switches to newer scripts may have another id), `runId` this run's own.
+        // `runId` is this run's own: what the caller follows, whatever the script's shared state says by then.
         const { runId, script: started, ...state } = r;
         return { ok: true, script: started, runId, state, ...(note ? { note } : {}) };
       }

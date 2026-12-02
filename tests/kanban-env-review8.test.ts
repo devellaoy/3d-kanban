@@ -107,30 +107,6 @@ test('an app that ends by itself with exit 0 after it was ready does not pass th
   assert.ok(typeof refused === 'string' && /no passing test run/.test(refused) && /app \(/.test(refused), JSON.stringify(refused));
 });
 
-test('a version switch stops the old app whose id the new version gives its setup', async (t) => {
-  const r = envRig(t);
-  r.publish();
-  const task = r.task();
-  const { core } = r.plugin;
-  const ws = wsOf(r, 'gen');
-  const a = (r.draft(path.join(r.root, 'da'), { tag: 'A' }), draftSet(path.join(r.root, 'da')));
-  core.run(task, 'app', ws, a);
-  assert.equal((await core.runner.waitFor(task.id, 'app', ['ready', 'failed'], 30_000)).status, 'ready');
-  const pid = core.runner.lastRun(task.id, 'app')!.pid!;
-  // Version B: `app` is now the setup's id, the app is `web`.
-  const db = path.join(r.root, 'db');
-  const m = r.draft(db, { tag: 'B' });
-  m.scripts.find((s) => s.kind === 'start')!.id = 'web';
-  m.scripts.find((s) => s.kind === 'setup')!.id = 'app';
-  writeFileSync(path.join(db, 'env.json'), JSON.stringify(m));
-  const b = core.run(task, 'app', ws, draftSet(db));
-  assert.ok(typeof b !== 'string', String(b));
-  assert.equal((await core.runner.waitRun(task.id, b.runId, 30_000)).status, 'ok');
-  assert.ok(r.seen().some((s) => s.startsWith('cleanup:A')) && r.seen().some((s) => s.startsWith('setup:B')));
-  for (let i = 0; i < 100 && alive(pid); i++) await new Promise((ok) => setTimeout(ok, 50));
-  assert.equal(alive(pid), false, 'the old version\'s app is gone');
-});
-
 test('the run book keeps a task with a run that is still going, however many tasks come after it', () => {
   const book = new RunBook();
   const live = book.newId();

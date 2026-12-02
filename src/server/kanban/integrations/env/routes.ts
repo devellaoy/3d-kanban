@@ -46,8 +46,7 @@ export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle)
       }
       const ws = core.browserWorkspace(task);
       if (typeof ws === 'string') return fail(c, m.rid, ws);
-      // Asking for the setup is the explicit way to move to newer project scripts.
-      const r = core.run(task, m.script, ws, undefined, true);
+      const r = core.run(task, m.script, ws);
       if (typeof r === 'string') return fail(c, m.rid, r);
       reply(c, m.rid, task.id);
     },

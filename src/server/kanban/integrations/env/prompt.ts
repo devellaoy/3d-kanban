@@ -100,7 +100,7 @@ Run the draft with the office's real runner, the same one that will run it later
 4. \`setup\` again (idempotency)
 5. \`cleanup\` again, last: the office publishes only when the last cleanup run ended after the last setup run, so that the draft environment is left clean
 
-If a cleanup is broken and leaves the environment of an earlier version of the draft behind, fix it in the draft and run \`office-tasks env run --draft ${i.draftDir} cleanup\`: the fixed cleanup is tried on that environment (its own variables and worktree), and when it passes the environment counts as clean and you go on with \`setup\`. A \`setup\` with the changed draft while the old environment is still there runs the old cleanup first and is refused if that fails.
+The office keeps the scripts an environment was made with until a cleanup has succeeded: after you change the draft while a setup has run and no cleanup has passed since, \`setup\` and the start scripts of the changed draft are refused, and you run \`office-tasks env run --draft ${i.draftDir} cleanup\` first. That runs the cleanup of your changed draft on the environment as it is (its own variables and worktree), which is also how you fix a cleanup that is broken; when it passes the environment is clean and you go on with \`setup\`.
 
 Any change to any file of the draft makes the earlier test runs count for nothing: the office compares the content of the draft with the content each run used. So the last full pass must be on the final content. If something can't be tested (a required service, Docker or a VPN isn't running, a secret is missing), ask the user in this task and do not publish.
 

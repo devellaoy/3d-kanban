@@ -178,7 +178,7 @@ export function cleanupFailedTitle(cleanup: Pick<EnvRunState, 'exitCode'>, failu
 }
 
 /** What the setup's row says when the project's scripts are newer than the ones the task was set up with. */
-export const SCRIPTS_NEWER_NOTE = 'The project’s scripts were made again since this task was set up. Run the setup to switch to them: it first cleans up with the old scripts, then sets up with the new ones.';
+export const SCRIPTS_NEWER_NOTE = 'The project’s scripts were made again since this task was set up. This environment keeps the scripts it was made with: run the cleanup, and the next setup uses the new ones.';
 
 const KIND_NAMES: Record<EnvScript['kind'], string> = { setup: 'Setup', start: 'App', cleanup: 'Cleanup' };
 export const kindName = (kind: EnvScript['kind']): string => KIND_NAMES[kind];

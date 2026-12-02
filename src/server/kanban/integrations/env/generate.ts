@@ -13,7 +13,7 @@ import { putOfficeFile } from '../../officefile.js';
 import { grantDir } from '../../uploads.js';
 import type { EnvCore } from './core.js';
 import { generationPrompt } from './prompt.js';
-import { cleanupLeftovers, contentHash, projectScripts, publishScripts, readDraftSet, readProjectRecord, removeProjectScripts, textHash, writeProjectRecord, type ProjectEnvRecord } from './store.js';
+import { cleanupLeftovers, projectScripts, publishScripts, readDraftSet, readProjectRecord, removeProjectScripts, textHash, writeProjectRecord, type ProjectEnvRecord } from './store.js';
 
 /** The draft folder of a generation task. */
 export const draftDirOf = (filesDir: string, taskId: number) => path.join(grantDir(filesDir, taskId), 'env-draft');

@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { envPromptPart } from '../src/server/kanban/integrations/env/agentpart.js';
 import { draftDirOf } from '../src/server/kanban/integrations/env/generate.js';
-import { allocateSlot, hasTaskEnv, publishScripts, readDraftSet, readProjectRecord, snapshotFor } from '../src/server/kanban/integrations/env/store.js';
+import { hasTaskEnv, publishScripts, readDraftSet, readProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { client, WHO } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
@@ -83,7 +83,7 @@ test('a folder project: a task without a workspace is set up in the project\'s f
   assert.equal(r.plugin.core.view(idle.id)?.runnable, undefined);
 });
 
-test('an agent is told the scripts its task runs (its frozen snapshot), by their own ids', (t) => {
+test('an agent is told the scripts its task runs: its own snapshot while its environment may exist, by their own ids', async (t) => {
   const r = envRig(t);
   const dir = path.join(r.root, 'named');
   const m = r.draft(dir);
@@ -91,8 +91,9 @@ test('an agent is told the scripts its task runs (its frozen snapshot), by their
   writeFileSync(path.join(dir, 'env.json'), JSON.stringify(m));
   assert.ok(typeof publishScripts(r.ctx.filesDir, 'app', m, dir) !== 'string');
   const old = r.task();
-  allocateSlot(r.ctx.filesDir, old.id);
-  assert.ok(typeof snapshotFor(r.ctx.filesDir, old.id, 'app') !== 'string');
+  const s = r.plugin.core.run(old, 'prepare', wsOf(r, 'a'));
+  assert.ok(typeof s !== 'string', String(s));
+  assert.equal((await r.plugin.core.runner.waitRun(old.id, s.runId, 30_000)).status, 'ok');
   r.publish();
   const told = envPromptPart(r.ctx.filesDir, old);
   assert.match(told, /- prepare \(setup\)/);

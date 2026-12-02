@@ -1,14 +1,16 @@
-// Runs a task's environment scripts: spawns the script file in its own process group with the task's
-// variables, keeps its output in the task's log, and tells how it goes. Every run is asynchronous: run()
-// returns the state at once and callers poll (or wait with waitFor). Only processes this runner started
-// are ever signalled (their group), never one found by name or port or by a pid read from a file.
+// Runs a task's environment scripts: decides whether a run may start, joins one that is the same, queues a
+// setup behind another, waits and stops. Every run is asynchronous: run() returns the state at once and
+// callers poll (or wait with waitFor / waitRun). The process itself is proc.ts, what a run means for the
+// task's environment is envstate.ts. Only processes this runner started are ever signalled (their group),
+// never one found by name or port or by a pid read from a file.
 
-import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type { EnvRunState, EnvRunStatus, EnvScript } from '../../../../shared/kanban/env.js';
-import { RunBook, type RunInfo } from './runs.js';
-import { contentHash, dirsId, listTaskEnvIds, resetLog, runDirs, trimLog, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
+import { runChanged, runStarting } from './envstate.js';
+import { startScript, type ScriptProcess } from './proc.js';
+import { RunBook } from './runs.js';
+import { contentHash, listTaskEnvIds, resetLog, runDirs, trimLog, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
 
 export interface EnvRunnerDeps {
   filesDir: string;
@@ -43,15 +45,12 @@ export interface EnvRunRequest {
   params: Record<string, string>;
   /**
    * Awaited once the run is `running` and before its script starts (the setup a start script needs, the apps a
-   * cleanup stops first); a string it resolves to is why the run fails then. It may point `set` at another set of
-   * the same script id (the version switch of a setup replaces the snapshot): the run then goes on with that one.
-   * Only this run has it: the runs a start script `needs` don't get it.
+   * cleanup stops first); a string it resolves to is why the run fails then. Only this run has it: the runs a
+   * start script `needs` don't get it.
    */
   before?: () => Promise<string | undefined>;
   /** The run's id, when it already has one (a setup that was queued has had its id since it was queued). */
   runId?: string;
-  /** Called once the run has ended, with its final status (after its state is recorded). */
-  after?: (status: EnvRunStatus) => void;
 }
 
 /** What run() answers: the state of the script, the id of THIS run (follow it with runInfo) and the script that was started. */
@@ -66,16 +65,14 @@ interface Live {
   key: string;
   req: EnvRunRequest;
   script: EnvScript;
-  child?: ChildProcess;
-  /** Its script's process was started. */
+  /** The script's process, once it has been asked for; `started`: it really runs (it has a pid). */
+  proc?: ScriptProcess;
   started?: boolean;
   state: StoredRun;
   stopRequested: boolean;
   /** Why the runner ended it, for the log. */
   failReason?: string;
   timers: NodeJS.Timeout[];
-  /** The tail of the output, for the ready pattern. */
-  tail: string;
   logSize: number;
 }
 
@@ -154,6 +151,11 @@ export class EnvRunner {
     return this.releasing.has(taskId);
   }
 
+  /** Whether anything of the task runs or waits to run. */
+  busy(taskId: number): boolean {
+    return [...this.live.values()].some((l) => l.req.taskId === taskId) || [...this.queued.keys()].some((k) => k.startsWith(`${taskId}:`));
+  }
+
   /** The state of a script of a task: the live run's, else what the last one left on disk. */
   state(taskId: number, script: string): EnvRunState {
     const last = this.lastRun(taskId, script) ?? idle();
@@ -229,7 +231,7 @@ export class EnvRunner {
       return `The cleanup of task #${req.taskId}'s environment is running: ${script.id} can start when it has ended`;
     }
     const runId = req.runId ?? this.book.newId();
-    const live: Live = { runId, key, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), logSize: 0 }, stopRequested: false, timers: [], tail: '', logSize: 0 };
+    const live: Live = { runId, key, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), logSize: 0 }, stopRequested: false, timers: [], logSize: 0 };
     this.live.set(key, live);
     resetLog(taskLogFile(this.d.filesDir, req.taskId, script.id));
     this.book.own(req.taskId, script.id, runId);
@@ -240,45 +242,36 @@ export class EnvRunner {
 
   /** Resolves when the script's state is one of `statuses` (at once if it is), or after `timeoutMs` with whatever it is then. */
   waitFor(taskId: number, script: string, statuses: readonly EnvRunStatus[], timeoutMs: number): Promise<EnvRunState> {
-    const key = this.tk(taskId);
-    return new Promise((resolve) => {
-      const check = () => {
-        const s = this.state(taskId, script);
-        if (statuses.includes(s.status)) return done(s);
-        return false;
-      };
-      const timer = setTimeout(() => done(this.state(taskId, script)), timeoutMs);
-      const entry = { key, fn: () => void check() };
-      const done = (s: EnvRunState) => {
-        clearTimeout(timer);
-        this.waiters = this.waiters.filter((w) => w !== entry);
-        resolve(s);
-        return true;
-      };
-      if (!check()) this.waiters.push(entry);
-    });
+    return this.waitUntil(taskId, () => this.state(taskId, script), statuses, timeoutMs);
   }
 
   /** Resolves when the run `runId` has ended (with its final state; a queued run that a stop took away reads stopped), or after `timeoutMs` with whatever it is then. */
   waitRun(taskId: number, runId: string, timeoutMs: number): Promise<EnvRunState> {
+    const now = (): EnvRunState => {
+      const { script: _s, queued: _q, superseded: _u, ...state } = this.book.get(taskId, runId) ?? { script: '', status: 'stopped' as const, superseded: false };
+      return state;
+    };
+    return this.waitUntil(taskId, now, DONE, timeoutMs);
+  }
+
+  /** Resolves with what `read` gives once its status is one of `statuses` (looked at now and at every change of the task), or after `timeoutMs` with whatever it is then. */
+  private waitUntil(taskId: number, read: () => EnvRunState, statuses: readonly EnvRunStatus[], timeoutMs: number): Promise<EnvRunState> {
     return new Promise((resolve) => {
-      const now = (): EnvRunState => {
-        const { script: _s, queued: _q, superseded: _u, ...state } = this.book.get(taskId, runId) ?? { script: '', status: 'stopped' as const, superseded: false };
-        return state;
-      };
-      const check = () => {
-        const s = now();
-        if (DONE.includes(s.status)) done(s);
-      };
-      const timer = setTimeout(() => done(now()), timeoutMs);
-      const entry = { key: this.tk(taskId), fn: check };
-      const done = (s: EnvRunState) => {
+      const end = (s: EnvRunState) => {
         clearTimeout(timer);
         this.waiters = this.waiters.filter((w) => w !== entry);
         resolve(s);
       };
+      const entry = {
+        key: this.tk(taskId),
+        fn: () => {
+          const s = read();
+          if (statuses.includes(s.status)) end(s);
+        },
+      };
+      const timer = setTimeout(() => end(read()), timeoutMs);
       this.waiters.push(entry);
-      check();
+      entry.fn();
     });
   }
 
@@ -322,8 +315,8 @@ export class EnvRunner {
     }
     for (const l of [...this.live.values()]) {
       l.stopRequested = true;
-      this.signal(l, 'SIGKILL');
-      if (!l.child) this.finish(l, 'stopped');
+      l.proc?.signal('SIGKILL');
+      if (!l.proc) this.finish(l, 'stopped');
     }
   }
 
@@ -352,35 +345,8 @@ export class EnvRunner {
   private changed(live: Live) {
     live.state.logSize = live.logSize;
     this.book.put(live.req.taskId, live.runId, { script: live.script.id, ...publicState(live.state) });
-    updateTaskState(this.d.filesDir, live.req.taskId, (s) => {
-      s.runs[live.script.id] = { ...live.state };
-      // Only a run whose script was started claims the task's variables and workspace as the environment's: one that still waits (its
-      // `before`, what it needs), was refused (its folder is gone) or could not be started has made nothing, and what the earlier run left is what its cleanup needs.
-      if (live.started) {
-        s.params = live.req.params;
-        s.workspace = live.req.workspace;
-      }
-      s.project ??= live.req.params.OFFICE_PROJECT_ID;
-      if (live.script.kind === 'setup' && live.state.status === 'ok') {
-        if (!s.prepared.includes(live.req.workspace)) s.prepared.push(live.req.workspace);
-        (s.preparedHash ??= {})[live.req.workspace] = live.state.hash ?? '';
-        const dirs = runDirs(live.req.workspace, live.req.params);
-        (s.preparedDirs ??= {})[live.req.workspace] = { dirs, id: dirsId(dirs) };
-      }
-      // What setup made is gone: the next start script needs the setup again, the snapshot is free to change, and the setup
-      // reads idle (its run stays as evidence).
-      if (live.script.kind === 'cleanup' && live.state.status === 'ok') {
-        s.prepared = [];
-        s.preparedHash = {};
-        s.preparedDirs = {};
-        delete s.dirty;
-        delete s.cleanupFailures;
-        for (const sc of live.req.set.manifest.scripts) if (sc.kind === 'setup' && s.runs[sc.id]?.status === 'ok') s.runs[sc.id].cleaned = true;
-      }
-      // Every cleanup that ended without succeeding counts, whoever asked for it (the task's end, a button, a version switch):
-      // the settings list the environment by this count.
-      if (live.script.kind === 'cleanup' && (live.state.status === 'failed' || live.state.status === 'stopped')) s.cleanupFailures = (s.cleanupFailures ?? 0) + 1;
-    });
+    const setupIds = live.req.set.manifest.scripts.filter((s) => s.kind === 'setup').map((s) => s.id);
+    updateTaskState(this.d.filesDir, live.req.taskId, (s) => runChanged(s, { script: live.script, state: live.state, workspace: live.req.workspace, params: live.req.params, started: !!live.started, setupIds }));
     this.notify(this.tk(live.req.taskId));
     try {
       this.d.onChange(live.req.taskId);
@@ -401,117 +367,73 @@ export class EnvRunner {
     }
   }
 
+  /** The steps of a run, in order: what it waits for, what it needs, the marks its start leaves, its process. */
   private async launch(live: Live) {
-    const { req } = live;
+    const { req, script } = live;
+    const fail = (why: string) => this.finish(live, 'failed', undefined, why);
     if (req.before) {
       const why = await req.before();
       if (live.stopRequested) return;
-      if (why) return this.finish(live, 'failed', undefined, why);
-      // `before` may have pointed the run at another set (the version switch): the script and the hash are that set's.
-      const now = req.set.manifest.scripts.find((s) => s.id === live.script.id);
-      if (!now || now.kind !== live.script.kind) return this.finish(live, 'failed', undefined, `The scripts have no ${live.script.kind} ${live.script.id} any more`);
-      live.script = now;
-      // Another run of the same script id may have taken the log over while this one waited: it starts its own.
-      resetLog(taskLogFile(this.d.filesDir, req.taskId, now.id));
-      live.logSize = 0;
-      this.book.own(req.taskId, now.id, live.runId);
-      live.state.hash = contentHash(req.set);
+      if (why) return fail(why);
     }
-    const { script } = live;
     // The scripts this one needs are started first and awaited.
     for (const need of script.needs ?? []) {
       this.append(live, `[office] waiting for ${need}\n`);
       // Without `before`: what it did (the setup) was done once, for this run.
       const r = this.run({ ...req, script: need, before: undefined });
-      if (typeof r === 'string') return this.finish(live, 'failed', undefined, r);
+      if (typeof r === 'string') return fail(r);
       // One that already runs elsewhere is other code than was asked for (a pull request's front end must not be told it is up on the target branch's API).
       const dep = this.live.get(this.key(req.taskId, need, 'start'));
-      if (dep && place(dep.req) !== place(req)) return this.finish(live, 'failed', undefined, `${need} is running from other folders (${runDirs(dep.req.workspace, dep.req.params).join(', ')}): stop it (office-tasks env stop ${need}) and run ${script.id} again`);
+      if (dep && place(dep.req) !== place(req)) return fail(`${need} is running from other folders (${runDirs(dep.req.workspace, dep.req.params).join(', ')}): stop it (office-tasks env stop ${need}) and run ${script.id} again`);
       const got = await this.waitFor(req.taskId, need, ['ready', 'ok', 'failed', 'stopped'], this.needTimeoutMs(req.set, need));
       if (live.stopRequested) return;
       // Only a dependency that is up counts (a start script never ends `ok`).
-      if (got.status !== 'ready') return this.finish(live, 'failed', undefined, `${need} didn't become ready (${got.status})`);
+      if (got.status !== 'ready') return fail(`${need} didn't become ready (${got.status})`);
     }
     if (live.stopRequested) return;
     // A setup or an app started elsewhere than in its folder would do its work in the wrong place and may well report success.
-    if (script.kind !== 'cleanup' && !existsSync(req.workspace)) return this.finish(live, 'failed', undefined, `the folder ${req.workspace} isn't there: ${script.id} was not started`);
-    // What a cleanup starts to undo is not set up any more, however the cleanup ends (one that fails half-way has removed something):
-    // the next app start runs the setup again. What it needs to be tried again (dirty, the variables, the snapshot) stays.
-    if (script.kind === 'cleanup') {
-      updateTaskState(this.d.filesDir, req.taskId, (s) => {
-        s.prepared = [];
-        s.preparedHash = {};
-        s.preparedDirs = {};
-      });
-    }
-    // What the setup is about to make may exist from now on, whatever becomes of the run: the snapshot is frozen until a cleanup succeeds.
-    // The folder it runs for is not prepared until this run has succeeded: a failed run again (`--force`) must not leave the mark of an earlier one.
-    if (script.kind === 'setup') {
-      updateTaskState(this.d.filesDir, req.taskId, (s) => {
-        s.dirty = live.state.hash;
-        s.prepared = s.prepared.filter((d) => d !== req.workspace);
-        delete s.preparedHash?.[req.workspace];
-        delete s.preparedDirs?.[req.workspace];
-      });
-    }
-    const file = path.join(req.set.dir, script.file);
     // Only a cleanup runs without its folder (it has to work when the worktree is gone already), in the task's environment folder.
-    const cwd = existsSync(req.workspace) ? req.workspace : taskEnvDir(this.d.filesDir, req.taskId);
-    const child = spawn(file, [], { cwd, env: { ...this.d.baseEnv(req.taskId), ...req.params }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    live.child = child;
-    live.started = child.pid !== undefined; // no pid: it could not be started (the `error` event says why)
-    live.state.pid = child.pid;
+    const there = existsSync(req.workspace);
+    if (script.kind !== 'cleanup' && !there) return fail(`the folder ${req.workspace} isn't there: ${script.id} was not started`);
+    updateTaskState(this.d.filesDir, req.taskId, (s) => runStarting(s, script.kind, req.workspace, live.state.hash));
+    const proc = startScript({
+      file: path.join(req.set.dir, script.file),
+      cwd: there ? req.workspace : taskEnvDir(this.d.filesDir, req.taskId),
+      env: { ...this.d.baseEnv(req.taskId), ...req.params },
+      ...(script.kind === 'start' && script.ready ? { ready: new RegExp(script.ready.log) } : {}),
+      drainMs: this.d.drainMs,
+      // A run that was ended (a timeout, a stop) is not this process's to write for any more.
+      onOutput: (text) => void (this.live.get(live.key) === live && this.append(live, text)),
+      onReady: () => this.ready(live),
+      onEnd: (end) => this.ended(live, end),
+    });
+    live.proc = proc;
+    live.started = proc.pid !== undefined; // no pid: it could not be started (onEnd says why)
+    live.state.pid = proc.pid;
     this.changed(live);
-    const onData = (b: Buffer) => {
-      if (this.live.get(live.key) !== live) return; // the run has ended: what a process it left behind prints is not a later run's
-      const t = b.toString('utf8');
-      this.append(live, t);
-      // The pattern is looked for in the tail so far and ALL of the new piece, and only then is the tail cut: a ready line at the start of a long piece counts.
-      const seen = live.tail + t;
-      live.tail = seen.slice(-20_000);
-      if (live.state.status === 'running' && script.kind === 'start' && script.ready && new RegExp(script.ready.log).test(seen)) this.ready(live);
+    const after = (ms: number, fn: () => void) => void live.timers.push(setTimeout(fn, ms));
+    const giveUp = (why: string) => {
+      live.failReason = why;
+      this.terminate(live);
     };
-    child.stdout?.on('data', onData);
-    child.stderr?.on('data', onData);
-    child.on('error', (e) => this.finish(live, 'failed', undefined, `couldn't start ${script.file}: ${e.message}`));
-    // The run ends when its output has ended too (`close`: the process is gone AND its pipes are read to the end), so its last lines are
-    // in its own log before its final state is told and before a queued run starts. A process it left holding the pipes (a daemon) is
-    // waited for only `drainMs` after the exit.
-    let ended = false;
-    child.on('exit', (code, sig) => void live.timers.push(setTimeout(() => end(code, sig), this.d.drainMs)));
-    child.on('close', (code, sig) => end(code, sig));
-    const end = (code: number | null, sig: NodeJS.Signals | null) => {
-      if (ended) return;
-      ended = true;
-      if (live.stopRequested) return this.finish(live, live.failReason ? 'failed' : 'stopped', code ?? undefined);
-      const how = sig ? `ended by ${sig}` : undefined;
-      if (script.kind === 'start') {
-        // An app is meant to keep running. Ending before it was ready is a failure whatever the exit code (nobody saw it up, and a
-        // `needs` must not accept it). After it was ready and not stopped by us it ended on its own: `failed` when it crashed
-        // (non-zero or a signal), `stopped` when it exited 0.
-        if (!live.state.reachedReady) return this.finish(live, 'failed', code ?? undefined, `ended before it was ready${code === null ? '' : ` (exit ${code})`}${sig ? `, ${how}` : ''}`);
-        live.state.selfEnded = true;
-        return this.finish(live, code === 0 ? 'stopped' : 'failed', code ?? undefined, how);
-      }
-      this.finish(live, code === 0 ? 'ok' : 'failed', code ?? undefined, how);
-    };
-    if (script.kind === 'start') {
-      if (script.ready) {
-        const sec = script.ready.timeoutSec;
-        live.timers.push(setTimeout(() => {
-          if (live.state.status !== 'running') return;
-          live.failReason = `didn't become ready within ${sec} s`;
-          this.terminate(live);
-        }, sec * 1000));
-      } else {
-        live.timers.push(setTimeout(() => live.child?.exitCode === null && this.ready(live), this.d.aliveMs));
-      }
-    } else {
-      live.timers.push(setTimeout(() => {
-        live.failReason = `took longer than ${Math.round(this.d.runTimeoutMs / 60_000)} minutes`;
-        this.terminate(live);
-      }, this.d.runTimeoutMs));
-    }
+    if (script.kind !== 'start') after(this.d.runTimeoutMs, () => giveUp(`took longer than ${Math.round(this.d.runTimeoutMs / 60_000)} minutes`));
+    else if (script.ready) after(script.ready.timeoutSec * 1000, () => live.state.status === 'running' && giveUp(`didn't become ready within ${script.ready!.timeoutSec} s`));
+    else after(this.d.aliveMs, () => proc.running() && this.ready(live));
+  }
+
+  /** The script's process has ended (or never started): what that makes of the run. */
+  private ended(live: Live, end: { code?: number; signal?: string; error?: string }) {
+    const { script } = live;
+    if (end.error) return this.finish(live, 'failed', undefined, `couldn't start ${script.file}: ${end.error}`);
+    if (live.stopRequested) return this.finish(live, live.failReason ? 'failed' : 'stopped', end.code);
+    const how = end.signal ? `ended by ${end.signal}` : undefined;
+    if (script.kind !== 'start') return this.finish(live, end.code === 0 ? 'ok' : 'failed', end.code, how);
+    // An app is meant to keep running. Ending before it was ready is a failure whatever the exit code (nobody saw it up, and a
+    // `needs` must not accept it). After it was ready and not stopped by us it ended on its own: `failed` when it crashed
+    // (non-zero or a signal), `stopped` when it exited 0; the publish gate takes neither for a passing run (selfEnded).
+    if (!live.state.reachedReady) return this.finish(live, 'failed', end.code, `ended before it was ready${end.code === undefined ? '' : ` (exit ${end.code})`}${how ? `, ${how}` : ''}`);
+    live.state.selfEnded = true;
+    this.finish(live, end.code === 0 ? 'stopped' : 'failed', end.code, how);
   }
 
   /**
@@ -526,33 +448,19 @@ export class EnvRunner {
   }
 
   private ready(live: Live) {
-    if (live.state.status !== 'running') return;
+    if (live.state.status !== 'running' || this.live.get(live.key) !== live) return;
     live.state.status = 'ready';
     live.state.reachedReady = true;
     this.changed(live);
-  }
-
-  private signal(live: Live, sig: NodeJS.Signals) {
-    const pid = live.child?.pid;
-    if (!pid) return;
-    try {
-      process.kill(-pid, sig);
-    } catch {
-      try {
-        process.kill(pid, sig);
-      } catch {
-        // already gone
-      }
-    }
   }
 
   private terminate(live: Live) {
     if (live.stopRequested) return;
     live.stopRequested = true;
     if (live.failReason) this.append(live, `[office] ${live.failReason}; stopping it\n`);
-    if (!live.child) return this.finish(live, 'stopped'); // still waiting for what it needs: launch() sees it ended
-    this.signal(live, 'SIGTERM');
-    const kill = setTimeout(() => this.signal(live, 'SIGKILL'), this.d.killGraceMs);
+    if (!live.proc) return this.finish(live, 'stopped'); // still waiting for what it needs: launch() sees it ended
+    live.proc.signal('SIGTERM');
+    const kill = setTimeout(() => live.proc?.signal('SIGKILL'), this.d.killGraceMs);
     kill.unref();
     live.timers.push(kill);
   }
@@ -561,7 +469,7 @@ export class EnvRunner {
     if (this.live.get(live.key) !== live) return;
     for (const t of live.timers) clearTimeout(t);
     // What a start script forked goes with it; a setup may leave a daemon of its own.
-    if (live.child && (live.stopRequested || live.script.kind === 'start')) this.signal(live, 'SIGKILL');
+    if (live.stopRequested || live.script.kind === 'start') live.proc?.signal('SIGKILL');
     if (note || live.failReason) this.append(live, `[office] ${live.failReason ?? note}\n`);
     live.state.status = status;
     live.state.endedAt = Date.now();
@@ -571,21 +479,14 @@ export class EnvRunner {
     this.live.delete(key);
     // Kept as the last run on disk; the live map no longer holds it.
     this.changed(live);
-    try {
-      live.req.after?.(status);
-    } catch (e) {
-      console.error(`agent-office: what follows a run of the environment failed: ${(e as Error).message}`);
-    }
     // The setup of the next worktree in line starts now, so nobody sees the task without one in between.
     const next = this.queued.get(key)?.shift();
     if (!this.queued.get(key)?.length) this.queued.delete(key);
-    if (next) {
-      const r = this.run(next);
-      if (typeof r === 'string') {
-        if (next.runId) this.book.put(next.taskId, next.runId, { script: next.script, status: 'failed', workspace: next.workspace, endedAt: Date.now() });
-        console.error(`agent-office: the queued ${next.script} of task #${next.taskId} didn't start: ${r}`);
-        this.notify(this.tk(next.taskId));
-      }
-    }
+    if (!next) return;
+    const r = this.run(next);
+    if (typeof r !== 'string') return;
+    if (next.runId) this.book.put(next.taskId, next.runId, { script: next.script, status: 'failed', workspace: next.workspace, endedAt: Date.now() });
+    console.error(`agent-office: the queued ${next.script} of task #${next.taskId} didn't start: ${r}`);
+    this.notify(this.tk(next.taskId));
   }
 }
