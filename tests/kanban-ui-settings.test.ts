@@ -131,7 +131,8 @@ async function projectPaneFixture(admin: boolean, repos: FixtureRepo[] = [{ id: 
   kstore.me = { admin, name: 'me' };
   const settings = { ...KANBAN_DEFAULTS, projects: {} } as never;
   const sent: unknown[] = [];
-  const api = { request: async (msg: unknown) => void sent.push(msg) };
+  // The environment field asks how the scripts stand as the pane is drawn: not one of the messages the tests count.
+  const api = { request: async (msg: { t: string }) => void (msg.t.startsWith('kanban.env.') || sent.push(msg)), on: () => () => {} };
   const cleanups = new Cleanups();
   const pane = projectPane(api as never, 'shop', settings, cleanups) as unknown as FakeEl;
   const all = [...pane.all()];
