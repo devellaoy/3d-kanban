@@ -2,30 +2,19 @@
 // may look at a task's environment and run its scripts; making the scripts and the suggestion about the
 // instructions are for admins (visitors are denied every kanban.env.* message before it gets here).
 
-import type { TaskEnvView } from '../../../../shared/kanban/env.js';
 import type { KanbanClient, KanbanPlugin } from '../../registry.js';
-import { envKey } from './params.js';
 import type { EnvCore } from './core.js';
 import type { EnvGenerator } from './generate.js';
 import type { EnvLifecycle } from './lifecycle.js';
-import { getInfo, hasTaskEnv, readLog, readTaskState, taskScripts } from './store.js';
+import { hasTaskEnv, readLog, readTaskState, taskScripts } from './store.js';
 import { fail, ok } from '../util.js';
 
 const ADMIN = 'Only an admin can change that';
 
-/** The view of a task's environment, or an empty one (no scripts, nothing run) so a tab can always be drawn. */
-export function viewOrEmpty(core: EnvCore, taskId: number): TaskEnvView | undefined {
-  const view = core.view(taskId);
-  if (view) return view;
-  const task = core.ctx.repo.getTask(taskId);
-  if (!task) return undefined;
-  return { taskId, slot: 0, key: envKey(task), prepared: [], scripts: [], info: getInfo(core.ctx.filesDir, taskId), params: {}, cleanup: { status: 'idle' }, cleanupFailures: 0, scriptsNewer: false };
-}
-
 export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle): NonNullable<KanbanPlugin['ws']> {
   const { ctx } = core;
   const reply = (c: KanbanClient, rid: string | undefined, taskId: number) => {
-    const view = viewOrEmpty(core, taskId);
+    const view = core.viewOrEmpty(taskId);
     if (!view) return fail(c, rid, `There's no task #${taskId}`);
     c.send({ t: 'kanban.env', ...(rid ? { rid } : {}), taskId, view });
   };

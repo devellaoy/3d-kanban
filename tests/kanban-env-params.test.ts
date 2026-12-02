@@ -28,7 +28,7 @@ test('the variables of a single-repository and a multi-repository task', () => {
   assert.equal(one.OFFICE_ENV_SLOT, '3');
   assert.equal(one.OFFICE_WORKSPACE_DIR, '/wt/app');
   assert.equal(one.OFFICE_REPO_APP_DIR, '/wt/app');
-  assert.equal(one.OFFICE_REPO_APP_MAIN_DIR, '/code/app');
+  assert.equal(one.OFFICE_CHECKOUT_APP_DIR, '/code/app');
   assert.equal(one.OFFICE_TASK_REPOS, 'app');
   assert.equal(one.OFFICE_TASK_PRS, '');
   assert.equal(one.OFFICE_ENV_DIR, taskEnvDir(dir, 7));
@@ -39,7 +39,18 @@ test('the variables of a single-repository and a multi-repository task', () => {
   assert.equal(two.OFFICE_TASK_REPOS, 'api,web-ui');
   assert.equal(two.OFFICE_TASK_PRS, 'api#12,web#3');
   assert.equal(two.OFFICE_REPO_WEB_UI_DIR, '/wt/web');
-  assert.equal(two.OFFICE_REPO_API_MAIN_DIR, '/c/api');
+  assert.equal(two.OFFICE_CHECKOUT_API_DIR, '/c/api');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('repositories whose ids only differ by -main keep their folders apart: worktree and main checkout have names that never meet', () => {
+  const dir = filesDir();
+  const repos = [{ id: 'api', dir: '/wt/api', mainDir: '/c/api' }, { id: 'api-main', dir: '/wt/api-main', mainDir: '/c/api-main' }, { id: 'main', dir: '/wt/main', mainDir: '/c/main' }];
+  const p = envParams({ filesDir: dir, task: { id: 7, project: 'app' }, slot: 1, workspace: { dir: '/wt', repos } });
+  assert.deepEqual(
+    [p.OFFICE_REPO_API_DIR, p.OFFICE_CHECKOUT_API_DIR, p.OFFICE_REPO_API_MAIN_DIR, p.OFFICE_CHECKOUT_API_MAIN_DIR, p.OFFICE_REPO_MAIN_DIR, p.OFFICE_CHECKOUT_MAIN_DIR],
+    ['/wt/api', '/c/api', '/wt/api-main', '/c/api-main', '/wt/main', '/c/main'],
+  );
   rmSync(dir, { recursive: true, force: true });
 });
 

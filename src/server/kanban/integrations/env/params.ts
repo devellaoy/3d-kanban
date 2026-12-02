@@ -70,8 +70,9 @@ export function envParams(i: EnvParamsInput): Record<string, string> {
     OFFICE_ENV_INFO_FILE: taskInfoFile(i.filesDir, task.id),
   };
   for (const r of workspace.repos) {
+    // Two names that never meet, whatever the repositories are called (`api` and `api-main` would with a suffix).
     out[`OFFICE_REPO_${repoVar(r.id)}_DIR`] = r.dir;
-    out[`OFFICE_REPO_${repoVar(r.id)}_MAIN_DIR`] = r.mainDir;
+    out[`OFFICE_CHECKOUT_${repoVar(r.id)}_DIR`] = r.mainDir;
   }
   return out;
 }

@@ -126,7 +126,7 @@ test('an agent\'s run and a button\'s run get the same variables for a task\'s p
   const vars = (workspace: typeof agent) => envParams({ filesDir: r.ctx.filesDir, task: taskFields(now), slot: 1, workspace });
   assert.deepEqual(vars(agent), vars(button));
   assert.equal(vars(agent).OFFICE_REPO_DOCS_DIR, docs);
-  assert.equal(vars(agent).OFFICE_REPO_DOCS_MAIN_DIR, docs);
+  assert.equal(vars(agent).OFFICE_CHECKOUT_DOCS_DIR, docs);
 });
 
 test('the cleanup of a deleted task still runs with its owner\'s sign-ins', async (t) => {

@@ -120,9 +120,21 @@ export class EnvCore {
     };
   }
 
-  /** Tells the browsers of the task's project how its environment stands. */
-  push(taskId: number): void {
+  /** The view of a task's environment, or an empty one (no scripts, nothing run) for a task that has none: a tab can always be drawn, and a change always told. */
+  viewOrEmpty(taskId: number): TaskEnvView | undefined {
     const view = this.view(taskId);
+    if (view) return view;
+    const task = this.ctx.repo.getTask(taskId);
+    if (!task) return undefined;
+    return { taskId, slot: 0, key: envKey(task), prepared: [], scripts: [], info: getInfo(this.ctx.filesDir, taskId), params: {}, cleanup: { status: 'idle' }, cleanupFailures: 0, scriptsNewer: false };
+  }
+
+  /**
+   * Tells the browsers of the task's project how its environment stands. Also when it has no scripts any more (the last cleanup of
+   * an environment whose project's scripts were taken away): the empty view is what ends the running state they show.
+   */
+  push(taskId: number): void {
+    const view = this.viewOrEmpty(taskId);
     if (!view) return;
     const project = this.ctx.repo.getTask(taskId)?.project ?? stateProject(readTaskState(this.ctx.filesDir, taskId));
     if (project) this.ctx.broadcast({ t: 'kanban.env', taskId, view }, project);

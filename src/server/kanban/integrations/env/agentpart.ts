@@ -17,7 +17,7 @@ export function envPromptPart(filesDir: string, task: Pick<KanbanTask, 'id' | 'p
   const list = set.manifest.scripts.map((s) => `- ${s.id} (${s.kind}): ${s.label}`).join('\n');
   return `## The environment
 
-This project's environment (dependencies, configuration, databases, the apps to run) is set up, run and cleaned up by scripts of the office, not by hand. They get the same variables whoever runs them: OFFICE_ENV_SLOT (your task's number N: every port is its default + 100 x N), OFFICE_TASK_KEY (unique to your task: for database and prefix names), OFFICE_WORKSPACE_DIR (your worktree) and OFFICE_REPO_<ID>_DIR / OFFICE_REPO_<ID>_MAIN_DIR for each repository. Scripts:
+This project's environment (dependencies, configuration, databases, the apps to run) is set up, run and cleaned up by scripts of the office, not by hand. They get the same variables whoever runs them: OFFICE_ENV_SLOT (your task's number N: every port is its default + 100 x N), OFFICE_TASK_KEY (unique to your task: for database and prefix names), OFFICE_WORKSPACE_DIR (your worktree) and OFFICE_REPO_<ID>_DIR / OFFICE_CHECKOUT_<ID>_DIR for each repository. Scripts:
 ${list}
 
 Commands (from your terminal):

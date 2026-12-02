@@ -36,7 +36,7 @@ export const ENV_PARAM_TABLE = `| Variable | Meaning |
 | OFFICE_ENV_SLOT | the task's "worktree number" N, 1..99, the smallest free one among the task environments that exist: every port is its default + 100 x N |
 | OFFICE_PROJECT_ID, OFFICE_TASK_BRANCH, OFFICE_TASK_PHASE | the project, the task's branch and its phase |
 | OFFICE_WORKSPACE_DIR | the folder the script runs in (its current directory): the worktree, or the workspace folder that holds the worktrees of several repositories |
-| OFFICE_REPO_<ID>_DIR, OFFICE_REPO_<ID>_MAIN_DIR | each repository's worktree and its main checkout (copy configuration files from the main checkout); <ID> is the repository id in capitals, "-" becomes "_" |
+| OFFICE_REPO_<ID>_DIR, OFFICE_CHECKOUT_<ID>_DIR | each repository's worktree and its main checkout (copy configuration files from the main checkout); <ID> is the repository id in capitals, "-" becomes "_" |
 | OFFICE_TASK_REPOS | the repository ids, comma separated |
 | OFFICE_TASK_PRS | the pull requests under review, "repo#number,..." (a pull-request review task only) |
 | OFFICE_ENV_DIR | the task's environment folder (keep pid files and your own state here) |
@@ -84,7 +84,7 @@ Ports: never use a default port. Every port is its default plus 100 x OFFICE_ENV
 
 ## Requirements
 
-- setup is idempotent: running it again in the same worktree (or in a new one for the same task) must work and end in the same state. It copies configuration files from the main checkouts (OFFICE_REPO_<ID>_MAIN_DIR), installs dependencies, makes the task's databases and so on, and fails (non-zero exit) when something is wrong.
+- setup is idempotent: running it again in the same worktree (or in a new one for the same task) must work and end in the same state. It copies configuration files from the main checkouts (OFFICE_CHECKOUT_<ID>_DIR), installs dependencies, makes the task's databases and so on, and fails (non-zero exit) when something is wrong.
 - cleanup removes everything setup and the apps made outside the worktree (databases, containers, files in OFFICE_ENV_DIR you made). It must work when the worktree is already gone (the current directory may be the environment folder then, so use OFFICE_ENV_DIR and absolute paths, not OFFICE_WORKSPACE_DIR) and when setup stopped half-way (every step checks that there is something to remove). It must be idempotent too.
 - Start scripts stay in the foreground and end with \`exec\` of the app (the office stops an app by signalling its process group); they do not daemonize.
 - Never print secrets to the output (the output is shown in the browser). Credentials and addresses a person needs for testing go to the task's info: \`office-tasks env info-set "<label>" "<value>" [--secret]\` from your own shell, or from a script by writing \`{"items":[{"label":"...","value":"...","secret":true}]}\` to $OFFICE_ENV_INFO_FILE (merge with what is in it).

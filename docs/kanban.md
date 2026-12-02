@@ -923,7 +923,7 @@ variables whether an agent or a button runs it. macOS and Linux only.
 | `OFFICE_ENV_SLOT` | The task's "worktree number" N from 1 to 99: the smallest one no existing task environment has, kept until its cleanup. Ports are the default plus 100 x N. |
 | `OFFICE_PROJECT_ID`, `OFFICE_TASK_BRANCH`, `OFFICE_TASK_PHASE` | The project, the task's branch and its phase. |
 | `OFFICE_WORKSPACE_DIR` | The folder the script runs in: the worktree, or the folder that holds the worktrees of a task in several repositories. For an agent's call it is **the calling agent's worktree** (a pull-request reviewer's or tester's, which isn't the task's), for a button the task's workspace. |
-| `OFFICE_REPO_<ID>_DIR`, `OFFICE_REPO_<ID>_MAIN_DIR` | Each repository's worktree and its main checkout (to copy configuration files from); `<ID>` is the repository id in capitals with `-` as `_`. A plain folder the task works in has both as the folder itself, for an agent's run and a button's alike. |
+| `OFFICE_REPO_<ID>_DIR`, `OFFICE_CHECKOUT_<ID>_DIR` | Each repository's worktree and its main checkout (to copy configuration files from); `<ID>` is the repository id in capitals with `-` as `_`. A plain folder the task works in has both as the folder itself, for an agent's run and a button's alike. |
 | `OFFICE_TASK_REPOS`, `OFFICE_TASK_PRS` | The repository ids, comma separated; the pull requests under review (a review task's targets, by the project's repository id) and the task's own, as `repo#number,...`. |
 | `OFFICE_ENV_DIR`, `OFFICE_ENV_INFO_FILE` | The task's environment folder (for pid files and state) and its `info.json`, where logins and addresses for testing go. |
 

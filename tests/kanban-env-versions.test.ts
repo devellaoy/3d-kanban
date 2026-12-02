@@ -114,5 +114,8 @@ test('scripts the project no longer has serve the environment they made until it
   for (const script of ['setup', 'app']) assert.match(await go(r, task.id, script, 'a'), /no published scripts/, script);
   assert.equal(marks(r, 'setup').length, 1);
   assert.equal(core.view(task.id), undefined, 'nothing to run on the tab');
+  // The browsers were told so: the last message of the cleanup is not a running one.
+  const last = r.ctx.sent.filter((m) => m.msg.t === 'kanban.env' && m.msg.taskId === task.id).at(-1)!.msg as { view: { scripts: unknown[]; cleanup: { status: string } } };
+  assert.deepEqual([last.view.scripts.length, last.view.cleanup.status], [0, 'idle']);
   assert.equal(core.scripts(task), undefined);
 });
