@@ -1,0 +1,89 @@
+// A rig for the env plugin's tests: a context with one project whose folder is real, tiny sh scripts that
+// leave marks in a file, and helpers to publish them and to make tasks with a workspace.
+
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { EnvManifest } from '../src/shared/kanban/env.js';
+import type { KanbanTask } from '../src/shared/kanban/types.js';
+import { createEnvPlugin, type EnvPlugin } from '../src/server/kanban/integrations/env/index.js';
+import { publishScripts } from '../src/server/kanban/integrations/env/store.js';
+import { worktreeDir } from '../src/server/worktrees.js';
+import { def, makeCtx, type TestCtx } from './kanban-integrations-ctx.js';
+
+export interface EnvRig {
+  ctx: TestCtx;
+  plugin: EnvPlugin;
+  root: string;
+  /** Where the scripts leave their marks, one line each. */
+  marks: string;
+  project: string;
+  /** The marks so far. */
+  seen(): string[];
+  /** Publishes scripts as the project's; `tag` shows in their marks (setup:tag), `app` is the start script's body. */
+  publish(opts?: { tag?: string; cleanupExit?: number; setupExit?: number; app?: string }): void;
+  /** A task with a workspace (worktree folder `wt/<name>`); `status` default in_progress. */
+  task(opts?: { status?: KanbanTask['status']; wt?: string | null }): KanbanTask;
+  /** Moves a task's workspace. */
+  moveTo(id: number, wt: string | null): void;
+  wsDir(wt: string): string;
+}
+
+export function envRig(t: { after(fn: () => void): void }, runner: Parameters<typeof createEnvPlugin>[1] = {}): EnvRig {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'env-rig-'));
+  const checkout = path.join(root, 'app');
+  mkdirSync(checkout, { recursive: true });
+  const ctx = makeCtx([def('app', checkout)]);
+  const plugin = createEnvPlugin(ctx, { aliveMs: 50, killGraceMs: 300, ...runner });
+  const marks = path.join(root, 'marks');
+  writeFileSync(marks, '');
+  t.after(() => {
+    plugin.stop?.();
+    rmSync(root, { recursive: true, force: true });
+    rmSync(ctx.tmp, { recursive: true, force: true });
+  });
+  const wsDir = (wt: string) => worktreeDir(checkout, `wt/${wt}`);
+  const rig: EnvRig = {
+    ctx,
+    plugin,
+    root,
+    marks,
+    project: 'app',
+    wsDir,
+    seen: () => readFileSync(marks, 'utf8').split('\n').filter(Boolean),
+    publish: ({ tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60' } = {}) => {
+      const dir = path.join(root, `draft-${tag}`);
+      mkdirSync(dir, { recursive: true });
+      const files: Record<string, string> = {
+        'setup.sh': `echo "setup:${tag}:$OFFICE_WORKSPACE_DIR" >> ${marks}\nexit ${setupExit}`,
+        'app.sh': app,
+        'cleanup.sh': `echo "cleanup:${tag}:$OFFICE_TASK_ID:$OFFICE_ENV_SLOT" >> ${marks}\nexit ${cleanupExit}`,
+      };
+      for (const [name, body] of Object.entries(files)) {
+        writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`);
+        chmodSync(path.join(dir, name), 0o755);
+      }
+      const manifest: EnvManifest = {
+        version: 1,
+        scripts: [
+          { id: 'setup', kind: 'setup', file: 'setup.sh', label: 'Set up' },
+          { id: 'app', kind: 'start', file: 'app.sh', label: 'App', ready: { log: 'up', timeoutSec: 5 } },
+          { id: 'cleanup', kind: 'cleanup', file: 'cleanup.sh', label: 'Clean up' },
+        ],
+      };
+      const r = publishScripts(ctx.filesDir, 'app', manifest, dir);
+      if (typeof r === 'string') throw new Error(r);
+    },
+    task: ({ status = 'in_progress', wt = 'a' } = {}) => {
+      const task = ctx.repo.createTask({ project: 'app', title: 'T', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'tester', createdByAccount: 'acc1' });
+      ctx.repo.updateTask(task.id, { status });
+      if (wt) rig.moveTo(task.id, wt);
+      return ctx.repo.getTask(task.id)!;
+    },
+    moveTo: (id, wt) => {
+      if (wt) mkdirSync(wsDir(wt), { recursive: true });
+      ctx.repo.updateTask(id, { workspace: wt ? { worktree: { path: `wt/${wt}`, branch: `b-${wt}`, base: 'abc' } } : undefined });
+    },
+  };
+  return rig;
+}

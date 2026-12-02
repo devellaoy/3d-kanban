@@ -12,7 +12,7 @@ import { contentHash, listTaskEnvIds, readTaskState, taskEnvDir, taskLogFile, up
 export interface EnvRunnerDeps {
   filesDir: string;
   /** The environment every script starts from (the shell tabs': workerHostEnv, the account's sign-ins); the task's variables go over it. */
-  baseEnv(): Record<string, string>;
+  baseEnv(taskId: number): Record<string, string>;
   /** A task's environment changed (a run's state or its log): push the view. */
   onChange(taskId: number): void;
   /** Longest a setup or cleanup may take. Default 30 minutes. */
@@ -36,6 +36,11 @@ export interface EnvRunRequest {
   workspace: string;
   /** The OFFICE_* variables (envParams). */
   params: Record<string, string>;
+  /**
+   * Awaited once the run is `running` and before its script starts (the setup a start script needs, the apps a
+   * cleanup stops first); a string it resolves to is why the run fails then.
+   */
+  before?: () => Promise<string | undefined>;
 }
 
 interface Live {
@@ -68,7 +73,7 @@ export class EnvRunner {
 
   /** The state of a script of a task: the live run's, else what the last one left on disk. */
   state(taskId: number, script: string): EnvRunState {
-    const { pid: _pid, hash: _hash, ...state } = this.lastRun(taskId, script) ?? idle();
+    const { pid: _pid, hash: _hash, reachedReady: _ready, ...state } = this.lastRun(taskId, script) ?? idle();
     return state;
   }
 
@@ -134,9 +139,9 @@ export class EnvRunner {
     return this.state(taskId, script);
   }
 
-  /** Stops every running script of a task; resolves when they have all ended. */
-  async stopAll(taskId: number): Promise<void> {
-    const mine = [...this.live.values()].filter((l) => l.req.taskId === taskId);
+  /** Stops every running script of a task (only those `only` accepts, when given); resolves when they have all ended. */
+  async stopAll(taskId: number, only?: (script: EnvScript) => boolean): Promise<void> {
+    const mine = [...this.live.values()].filter((l) => l.req.taskId === taskId && (!only || only(l.script)));
     for (const l of mine) this.terminate(l);
     await Promise.all(mine.map((l) => this.waitFor(taskId, l.script.id, DONE, this.d.killGraceMs + 2000)));
   }
@@ -178,6 +183,8 @@ export class EnvRunner {
       s.params = live.req.params;
       s.workspace = live.req.workspace;
       if (live.script.kind === 'setup' && live.state.status === 'ok' && !s.prepared.includes(live.req.workspace)) s.prepared.push(live.req.workspace);
+      // What setup made is gone: the next start script needs the setup again.
+      if (live.script.kind === 'cleanup' && live.state.status === 'ok') s.prepared = [];
     });
     for (const w of [...this.waiters]) if (w.key === this.key(live.req.taskId, live.script.id)) w.fn();
     try {
@@ -205,6 +212,11 @@ export class EnvRunner {
 
   private async launch(live: Live) {
     const { script, req } = live;
+    if (req.before) {
+      const why = await req.before();
+      if (live.stopRequested) return;
+      if (why) return this.finish(live, 'failed', undefined, why);
+    }
     // The scripts this one needs are started first and awaited.
     for (const need of script.needs ?? []) {
       this.append(live, `[office] waiting for ${need}\n`);
@@ -217,7 +229,7 @@ export class EnvRunner {
     if (live.stopRequested) return;
     const file = path.join(req.set.dir, script.file);
     const cwd = existsSync(req.workspace) ? req.workspace : taskEnvDir(this.d.filesDir, req.taskId);
-    const child = spawn(file, [], { cwd, env: { ...this.d.baseEnv(), ...req.params }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(file, [], { cwd, env: { ...this.d.baseEnv(req.taskId), ...req.params }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     live.child = child;
     live.state.pid = child.pid;
     this.changed(live);
@@ -261,6 +273,7 @@ export class EnvRunner {
   private ready(live: Live) {
     if (live.state.status !== 'running') return;
     live.state.status = 'ready';
+    live.state.reachedReady = true;
     this.changed(live);
   }
 

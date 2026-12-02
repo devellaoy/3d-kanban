@@ -1,0 +1,22 @@
+// The part of an agent's instructions block that tells it its environment is set up by the office's
+// scripts (fixed English text; only present when the task's project has published scripts).
+
+import type { KanbanTask } from '../../../../shared/kanban/types.js';
+import { projectScripts, readProjectRecord } from './store.js';
+
+/** '' when the project has no scripts, or the task is the one that makes them. */
+export function envPromptPart(filesDir: string, task: Pick<KanbanTask, 'id' | 'project'>): string {
+  const set = projectScripts(filesDir, task.project);
+  if (!set || readProjectRecord(filesDir, task.project)?.genTaskId === task.id) return '';
+  const list = set.manifest.scripts.map((s) => `- ${s.id} (${s.kind}): ${s.label}`).join('\n');
+  return `## The environment
+
+This project's environment (dependencies, configuration, databases, the apps to run) is set up, run and cleaned up by scripts of the office, not by hand. They get the same variables whoever runs them: OFFICE_ENV_SLOT (your task's number N: every port is its default + 100 x N), OFFICE_TASK_KEY (for database and prefix names), OFFICE_WORKSPACE_DIR (your worktree) and OFFICE_REPO_<ID>_DIR / OFFICE_REPO_<ID>_MAIN_DIR for each repository. Scripts:
+${list}
+
+Commands (from your terminal):
+- \`office-tasks env list\`: the scripts with their state and the variables; \`office-tasks env status\`, \`office-tasks env logs <id>\`, \`office-tasks env show <id>\` (the script's source).
+- \`office-tasks env run <id>\`: runs a script and follows it (waits up to 100 s; exit 0 = ok or ready, 1 = failed, 3 = still running: then \`office-tasks env wait <id>\`). Apps (start scripts) keep running after it returns: stop them with \`office-tasks env stop <id>\` when you are done.
+- The setup runs by itself when your task starts, in the background. \`office-tasks env run setup\` joins one that is running: wait for it before testing, and do not set the environment up by hand or follow manual setup, start or cleanup steps in other instructions where a script covers them.
+- Write down the logins and addresses you make for testing with \`office-tasks env info-set "<label>" "<value>" [--secret]\`; people see them on the task's Environment tab.`;
+}

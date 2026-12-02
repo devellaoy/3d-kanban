@@ -27,6 +27,8 @@ export interface StoredRun extends EnvRunState {
   pid?: number;
   /** contentHash of the script set it ran from. */
   hash?: string;
+  /** A start script that got ready (its status turns `stopped` once it is stopped): what the publish gate asks of it. */
+  reachedReady?: boolean;
 }
 
 /** A task's environment state (state.json). */
@@ -36,6 +38,8 @@ export interface TaskEnvState {
   prepared: string[];
   /** The workspace the apps run (ran) from. */
   workspace?: string;
+  /** The workspace (folders and checkouts) of the last run: what a button without a task workspace runs in. */
+  lastWorkspace?: { dir: string; repos: { id: string; dir: string; mainDir: string }[] };
   /** The variables of the last run (the cleanup of a task that is gone needs them). */
   params?: Record<string, string>;
   /** By script id. */
@@ -47,6 +51,8 @@ export interface ProjectEnvRecord {
   /** Hash of the instructions text the scripts were made from. */
   sourceHash: string;
   genTaskId?: number;
+  /** Hash of the instructions text the latest generation task was made for. */
+  genHash?: string;
   status: 'none' | 'generating' | 'ready' | 'stale' | 'failed';
   updatedAt: number;
   proposal?: EnvProposal;

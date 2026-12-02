@@ -16,6 +16,7 @@
 // create_task, plus get_issue for the Jira ticket. Plain Node, no build step, no dependencies.
 
 import { realpathSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const USAGE = `Usage:
@@ -55,6 +56,23 @@ const USAGE = `Usage:
                                               past that the task waits in To do.
                                               --no-description skips reading stdin (with --issue);
                                               stdin that sends nothing for 3 s counts as empty
+  office-tasks env list                       the scripts that set up, run and clean up this task's
+                                              environment: their states, the variables they get
+  office-tasks env run [--draft <dir>] <id> [--wait <s>]
+                                              run a script and follow it (--wait: up to <s> seconds,
+                                              default 100). Exit 0 = ok or ready, 1 = failed, 3 = still
+                                              running (then: env wait <id>). --draft: a draft of the
+                                              scripts, for the task that makes them
+  office-tasks env wait <id> [--wait <s>]     follow a running script (same exit codes)
+  office-tasks env stop <id>                  stop a running app
+  office-tasks env status [<id>]              the state of one script or all
+  office-tasks env logs <id> [--from <n>]     a script's log from byte n
+  office-tasks env show [--draft <dir>] <id>  a script's source
+  office-tasks env info                       the logins and addresses of this task's environment
+  office-tasks env info-set "<label>" "<value>" [--secret]
+                                              note a login or an address for people and agents testing
+                                              (put -- before a value that starts with a dash)
+  office-tasks env publish <dir>              (the task that makes the scripts) publish a tested draft
   office-tasks done                           (a task's own worker, while its run is going) tell the
   office-tasks ask                            office how your turn ends, right before your final reply:
   office-tasks plan-ready                     done = the work is finished and committed, ask = you
@@ -93,6 +111,11 @@ function options(args, valued, bare, many = []) {
   const words = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    // `--` ends the options: what follows are words, even when they start with a dash.
+    if (arg === '--') {
+      words.push(...args.slice(i + 1));
+      break;
+    }
     if (!arg.startsWith('--')) {
       if (arg.startsWith('-') && arg.length > 1) throw new UsageError(`Unknown option: ${arg}`);
       words.push(arg);
@@ -168,12 +191,53 @@ function parseSignal(kind, rest) {
   return { cmd: 'signal', body: { kind } };
 }
 
+const ENV_OPS = ['list', 'run', 'wait', 'stop', 'status', 'logs', 'show', 'info', 'info-set', 'publish'];
+export const ENV_WAIT_DEFAULT = 100;
+
+/** `env <op> ...`: the request body for POST /office/tasks/env, and for run and wait how long to follow. */
+function parseEnv(rest) {
+  const [op, ...args] = rest;
+  if (!ENV_OPS.includes(op)) throw new UsageError(`env takes one of ${ENV_OPS.join(', ')}`);
+  const { opts, words } = options(args, ['--draft', '--wait', '--from'], ['--secret']);
+  const allowed = { run: ['--draft', '--wait'], wait: ['--wait'], logs: ['--from'], show: ['--draft'], 'info-set': ['--secret'] }[op] ?? [];
+  for (const f of Object.keys(opts)) if (!allowed.includes(f)) throw new UsageError(`env ${op} takes no ${f}`);
+  const count = (n, what) => {
+    if (words.length !== n) throw new UsageError(`env ${op} takes ${what}`);
+  };
+  const number = (flag, min) => {
+    if (opts[flag] === undefined) return undefined;
+    const n = Number(opts[flag]);
+    if (!Number.isInteger(n) || n < min) throw new UsageError(`${flag} takes a whole number from ${min}`);
+    return n;
+  };
+  const out = { cmd: 'env', op, body: { op } };
+  if (op === 'list' || op === 'info') count(0, 'nothing more');
+  else if (op === 'status') {
+    if (words.length > 1) throw new UsageError('env status takes at most one script id');
+    if (words.length) out.body.script = words[0];
+  } else if (op === 'info-set') {
+    count(2, 'a label and a value');
+    Object.assign(out.body, { label: words[0], value: words[1], ...(opts['--secret'] ? { secret: true } : {}) });
+  } else if (op === 'publish') {
+    count(1, 'the draft folder');
+    out.body.dir = path.resolve(words[0]);
+  } else {
+    count(1, 'a script id');
+    out.body.script = words[0];
+    if (opts['--draft'] !== undefined) out.body.draft = path.resolve(String(opts['--draft']));
+    if (op === 'logs') out.body.from = number('--from', 0) ?? 0;
+    if (op === 'run' || op === 'wait') out.wait = number('--wait', 0) ?? ENV_WAIT_DEFAULT;
+  }
+  return out;
+}
+
 /** @param {string[]} argv */
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   const help = (a) => a === '-h' || a === '--help';
   if (cmd === undefined || cmd === 'help' || help(cmd) || rest.some(help)) return { cmd: 'help' };
   if (cmd === 'create' || cmd === 'new') return parseCreate(rest);
+  if (cmd === 'env') return parseEnv(rest);
   if (SIGNAL_KINDS.includes(cmd)) return parseSignal(cmd, rest);
   const flags = rest.filter((a) => a.startsWith('--'));
   const words = rest.filter((a) => !a.startsWith('--'));
@@ -210,7 +274,7 @@ export function tasksVisible(env) {
  * issue is a GET of the ticket (no legacy route) and needs the worker variables.
  * create is a POST of the task as JSON and needs the worker variables.
  * create and signal (how the worker's turn ends) are POSTs of JSON and need the worker variables.
- * @param {'get' | 'search' | 'issue' | 'create' | 'signal'} what
+ * @param {'get' | 'search' | 'issue' | 'create' | 'signal' | 'env'} what
  * @param {{ ref?: string, tail?: boolean, query?: string, body?: Record<string, unknown> }} args
  * @param {Record<string, string | undefined>} env
  * @returns {{ method: string, url: string, headers: Record<string, string>, body?: string, timeout: number, legacy: boolean }}
@@ -228,7 +292,7 @@ export function buildRequest(what, args, env) {
   const url = new URL(`${env.AGENT_OFFICE_HOOK_URL.replace(/\/+$/, '')}/office/tasks/${what === 'get' ? 'reference' : what === 'search' ? 'search' : what}`);
   url.searchParams.set('worker', env.AGENT_OFFICE_WORKER_ID);
   const headers = { authorization: `Bearer ${env.AGENT_OFFICE_HOOK_TOKEN}` };
-  if (what === 'create' || what === 'signal') {
+  if (what === 'create' || what === 'signal' || what === 'env') {
     return { method: 'POST', url: url.href, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(args.body ?? {}), timeout: what === 'create' ? CREATE_TIMEOUT_MS : TIMEOUT_MS, legacy: false };
   }
   if (what === 'issue') {
@@ -272,7 +336,7 @@ async function send(req, fetchImpl) {
 
 /**
  * One call: resolves to the office's answer.
- * @param {'get' | 'search' | 'issue' | 'create' | 'signal'} what
+ * @param {'get' | 'search' | 'issue' | 'create' | 'signal' | 'env'} what
  * @param {{ ref?: string, tail?: boolean, query?: string, body?: Record<string, unknown> }} args
  * @param {{ env: Record<string, string | undefined>, fetch: typeof fetch }} io
  */
@@ -392,6 +456,88 @@ export function formatCreated(answer) {
 export function formatSignal(body) {
   const k = body?.kind;
   return `Reported: ${k === 'review' ? `review ${body.verdict}` : k === 'pr' ? `pr ${body.url}` : k}`;
+}
+
+// --- env: the task's environment scripts ------------------------------------------------------------
+
+const POLL_MS = 2000;
+
+/** The state of one script in a few words. */
+function envState(st) {
+  return `${st.status}${st.exitCode !== undefined && st.status === 'failed' ? ` (exit ${st.exitCode})` : ''}`;
+}
+
+/** The answer of `env list`, as text. */
+export function formatEnvList(a) {
+  const out = [`Task #${a.task} · project ${a.project} · slot ${a.slot || '(assigned on the first run)'}${a.key ? ` · key ${a.key}` : ''}`, `Workspace: ${a.workspace}`];
+  if (a.note) out.push(a.note);
+  for (const s of a.scripts ?? []) out.push(`${s.id} (${s.kind}) ${s.label}: ${envState(s)}${s.needs?.length ? ` · needs ${s.needs.join(', ')}` : ''}${s.url ? ` · ${s.url}` : ''}`);
+  const vars = Object.entries(a.params ?? {});
+  if (vars.length) out.push('', 'Variables the scripts get:', ...vars.map(([k, v]) => `  ${k}=${v}`));
+  if (a.info?.length) out.push('', 'Info:', ...a.info.map((i) => `  ${i.label}: ${i.value}`));
+  return out.join('\n');
+}
+
+/**
+ * Follows a script with short requests (status, then the log from where it was): prints the log as it
+ * grows. Resolves to the exit code: 0 ok or ready, 1 failed (or not running), 3 still running when `waitSec` is up.
+ */
+async function followEnv(script, waitSec, ctx, io, out) {
+  const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let from = 0;
+  let waited = 0;
+  let pending = '';
+  const flush = (all) => {
+    const lines = pending.split('\n');
+    pending = all ? '' : lines.pop();
+    for (const l of all ? lines.filter((x, i) => x || i < lines.length - 1) : lines) out(l);
+  };
+  for (;;) {
+    const { state } = await call('env', { body: { op: 'status', script } }, ctx);
+    const log = await call('env', { body: { op: 'logs', script, from } }, ctx);
+    if (log.text) pending += log.text;
+    from = log.next ?? from;
+    const final = state.status !== 'running';
+    flush(final);
+    if (state.status === 'ok' || state.status === 'ready') return out(`${script}: ${state.status}`), 0;
+    if (final) return out(`${script}: ${envState(state)}`), 1;
+    if (waited >= waitSec * 1000) {
+      flush(true);
+      return out(`${script}: still running: office-tasks env wait ${script}`), 3;
+    }
+    await sleep(POLL_MS);
+    waited += POLL_MS;
+  }
+}
+
+/** Runs one `env` command; resolves to the exit code. */
+async function runEnv(cmd, ctx, io, out) {
+  const { op, body } = cmd;
+  if (op === 'run') {
+    const a = await call('env', { body }, ctx);
+    out(`${body.script}: ${envState(a.state)}`);
+    return followEnv(body.script, cmd.wait, ctx, io, out);
+  }
+  if (op === 'wait') return followEnv(body.script, cmd.wait, ctx, io, out);
+  const a = await call('env', { body }, ctx);
+  if (op === 'list') out(formatEnvList(a));
+  else if (op === 'status') {
+    if (body.script) out(`${body.script}: ${envState(a.state)}`);
+    else for (const [id, st] of Object.entries(a.states ?? {})) out(`${id}: ${envState(st)}`);
+  } else if (op === 'stop') out(`${body.script}: ${envState(a.state)}`);
+  else if (op === 'logs') {
+    if (a.text) out(a.text.replace(/\n$/, ''));
+    out(`(next: --from ${a.next}${a.next < a.size ? `; ${a.size - a.next} more bytes` : ''})`);
+  } else if (op === 'show') out(a.content.replace(/\n$/, ''));
+  else if (op === 'info' || op === 'info-set') {
+    if (op === 'info-set') out(`Noted: ${body.label}`);
+    for (const i of a.items ?? []) out(`${i.label}: ${i.value}${i.secret ? '  (secret)' : ''}`);
+    if (op === 'info' && !a.items?.length) out('Nothing noted yet.');
+  } else if (op === 'publish') {
+    out(`Published ${a.scripts} scripts.${a.proposal ? ' A suggestion for cleaner instructions was stored for the admins to review.' : ''}`);
+    for (const n of a.notes ?? []) out(`Note: ${n}`);
+  }
+  return 0;
 }
 
 // --- MCP tools (served by bin/office-workers.js mcp) ----------------------------------------------
@@ -532,7 +678,7 @@ export async function runTaskTool(name, args, io) {
 /**
  * Runs the command; resolves to its exit code.
  * @param {string[]} argv
- * @param {{ env?: Record<string, string | undefined>, stdin?: NodeJS.ReadableStream & { isTTY?: boolean }, fetch?: typeof fetch, out?: (s: string) => void, err?: (s: string) => void }} [io]
+ * @param {{ env?: Record<string, string | undefined>, stdin?: NodeJS.ReadableStream & { isTTY?: boolean }, fetch?: typeof fetch, out?: (s: string) => void, err?: (s: string) => void, sleep?: (ms: number) => Promise<void> }} [io]
  */
 /** Stdin to its end; empty when nothing has arrived within idleMs (a pipe nobody closes). Once data starts, it reads to EOF. */
 function readStdin(stdin, idleMs) {
@@ -588,6 +734,7 @@ export async function main(argv, io = {}) {
       }
       return 0;
     }
+    if (cmd.cmd === 'env') return await runEnv(cmd, ctx, io, out);
     if (cmd.cmd === 'signal') {
       await call('signal', { body: cmd.body }, ctx);
       out(formatSignal(cmd.body));

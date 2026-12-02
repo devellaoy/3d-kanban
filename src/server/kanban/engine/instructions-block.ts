@@ -5,6 +5,7 @@ import { prReviewInstructionsFile, prReviewInstructionsText, type KanbanPromptId
 import type { KanbanTask, ProjectRepo } from '../../../shared/kanban/types.js';
 import type { KanbanContext } from '../registry.js';
 import { projectInstructionTexts, syncInstructionFiles } from '../instructions.js';
+import { envPromptPart } from '../integrations/env/agentpart.js';
 
 type Render = (id: KanbanPromptId, project: string, vars: Record<string, string | number>) => string;
 
@@ -29,7 +30,9 @@ export function instructionsBlock(ctx: KanbanContext, text: Render, task: Kanban
     parts.push(file ? text('kanban.instructions.repo.file', p, { repo: r.name, path: file }) : text('kanban.instructions.repo', p, { repo: r.name, text: own }));
   }
   const filled = parts.filter((x) => x.trim());
-  return filled.length ? text('kanban.instructions', p, { parts: filled.join('\n\n') }) : '';
+  const block = filled.length ? text('kanban.instructions', p, { parts: filled.join('\n\n') }) : '';
+  // The scripts of the project's environment (see integrations/env), when it has any.
+  return [block, envPromptPart(ctx.filesDir, task)].filter(Boolean).join('\n\n');
 }
 
 /** The project's pull-request review instructions for the UI tester of a review (file or text form); '' when there are none. Makes sure the file is there first. */

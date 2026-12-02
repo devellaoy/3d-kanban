@@ -16,6 +16,7 @@ import { createPrCommentsPlugin } from './prcomments/index.js';
 import { createHostingPlugin } from './hosting/index.js';
 import { createOpenFilePlugin } from '../openfile.js';
 import { createInstructionsDraftPlugin } from './instructions-draft/index.js';
+import { createEnvPlugin } from './env/index.js';
 
 /** Every integration plugin, in the order they are consulted. */
 export const integrationPlugins: KanbanPluginFactory[] = [
@@ -32,6 +33,7 @@ export const integrationPlugins: KanbanPluginFactory[] = [
   (ctx) => createHostingPlugin(ctx),
   (ctx) => createOpenFilePlugin(ctx),
   (ctx) => createInstructionsDraftPlugin(ctx),
+  (ctx) => createEnvPlugin(ctx),
 ];
 
 export function createPulls(ctx: KanbanContext): KanbanPullsApi {

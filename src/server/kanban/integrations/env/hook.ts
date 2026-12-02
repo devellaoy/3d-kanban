@@ -1,0 +1,175 @@
+// POST /office/tasks/env: what `office-tasks env ...` asks of the office, from a task worker. The target
+// of a run is the CALLING worker's worktree (a pull-request reviewer's is not its task's workspace), the
+// task is the worker's own. Every operation answers at once; runs are followed with status and logs.
+//   {op: 'list'}                          scripts with their states, the variables, the info
+//   {op: 'run', script, draft?}           starts a script (draft: the generation task's draft folder)
+//   {op: 'status', script?}  {op: 'stop', script}  {op: 'logs', script, from?}  {op: 'show', script, draft?}
+//   {op: 'info'}  {op: 'info-set', label, value, secret?}
+//   {op: 'publish', dir}                  the generation task only
+
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
+import type { EnvScript } from '../../../../shared/kanban/env.js';
+import type { KanbanHookCaller, KanbanHookHandler } from '../../registry.js';
+import { grantDir } from '../../uploads.js';
+import { readJson, sendJson } from '../util.js';
+import type { EnvCore } from './core.js';
+import type { EnvGenerator } from './generate.js';
+import { taskWorkspace, type EnvWorkspace } from './params.js';
+import { allocateSlot, getInfo, hasTaskEnv, projectScripts, readDraftSet, readLog, setInfo, taskScripts, type ScriptSet } from './store.js';
+
+class Refused extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
+const within = (root: string, p: string) => {
+  const rel = path.relative(root, p);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+const real = (p: string): string | undefined => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return undefined;
+  }
+};
+
+export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
+  const { ctx } = core;
+
+  /** The workspace a run goes to: the calling worker's own, else the task's. */
+  const target = (who: KanbanHookCaller, task: NonNullable<ReturnType<typeof ctx.repo.getTask>>): EnvWorkspace => {
+    const own = core.workerWorkspace(who);
+    if (own) return own;
+    const ws = core.browserWorkspace(task);
+    if (typeof ws !== 'string') return ws;
+    const def = ctx.project(task.project);
+    if (!def) throw new Refused(`There's no project ${task.project}`, 404);
+    return taskWorkspace(def, task);
+  };
+
+  /** A draft folder: inside the task's grant folder or the caller's worktree, real paths, no symlinked script files. */
+  const draft = (who: KanbanHookCaller, taskId: number, raw: unknown): { dir: string; set: ScriptSet } => {
+    if (typeof raw !== 'string' || !path.isAbsolute(raw)) throw new Refused('Give the draft folder as an absolute path');
+    const dir = real(raw);
+    if (!dir || !statSync(dir).isDirectory()) throw new Refused(`There's no folder ${raw}`);
+    const own = core.workerWorkspace(who);
+    const roots = [grantDir(ctx.filesDir, taskId), ...(own ? [own.dir, ...own.repos.map((r) => r.dir)] : [])].map(real).filter((r): r is string => !!r);
+    if (!roots.some((r) => within(r, dir))) throw new Refused('A draft must be a folder in this task\'s folder of files or in your worktree');
+    const set = readDraftSet(dir);
+    if (typeof set === 'string') throw new Refused(set);
+    for (const s of set.manifest.scripts) if (lstatSync(path.join(dir, s.file)).isSymbolicLink()) throw new Refused(`${s.file} is a symbolic link: a draft holds real files`);
+    return { dir, set };
+  };
+
+  const scriptOf = (set: ScriptSet | undefined, id: unknown): EnvScript => {
+    if (typeof id !== 'string' || !id) throw new Refused('Say which script: script');
+    const s = set?.manifest.scripts.find((x) => x.id === id);
+    if (!s) throw new Refused(`There's no script ${id}${set ? ` (they are: ${set.manifest.scripts.map((x) => x.id).join(', ')})` : ''}`, 404);
+    return s;
+  };
+
+  async function handle(who: KanbanHookCaller, b: Record<string, unknown>): Promise<unknown> {
+    if (!who.taskId) throw new Refused("office-tasks env works for a kanban task's own worker");
+    const task = ctx.repo.getTask(who.taskId);
+    if (!task) throw new Refused(`There's no task #${who.taskId}`, 404);
+    const isGen = core.genTaskId(task.project) === task.id;
+    const op = b.op;
+    // The scripts this task runs: its snapshot, else the project's.
+    const set = taskScripts(ctx.filesDir, task.id) ?? projectScripts(ctx.filesDir, task.project);
+    const needSet = () => {
+      if (!set) throw new Refused(`Project ${task.project} has no environment scripts${isGen ? ' yet: write and publish them (see your task)' : ''}`, 404);
+      return set;
+    };
+    switch (op) {
+      case 'list': {
+        const view = core.view(task.id);
+        return {
+          ok: true,
+          task: task.id,
+          project: task.project,
+          workspace: target(who, task).dir,
+          slot: view?.slot ?? 0,
+          key: view?.key,
+          scripts: (view?.scripts ?? []).map((s) => ({ id: s.id, kind: s.kind, label: s.label, ...(s.needs?.length ? { needs: s.needs } : {}), ...(s.url ? { url: s.url } : {}), ...s.run })),
+          params: view?.params ?? {},
+          info: getInfo(ctx.filesDir, task.id),
+          ...(set ? {} : { note: `Project ${task.project} has no environment scripts` }),
+        };
+      }
+      case 'run': {
+        let use: ScriptSet | undefined;
+        if (b.draft !== undefined) {
+          if (!isGen) throw new Refused('--draft is only for the task that makes the environment scripts', 403);
+          use = draft(who, task.id, b.draft).set;
+        } else needSet();
+        scriptOf(use ?? set, b.script);
+        const r = core.run(task, b.script as string, target(who, task), use);
+        if (typeof r === 'string') throw new Refused(r, 409);
+        return { ok: true, script: b.script, state: r };
+      }
+      case 'status': {
+        if (b.script !== undefined) {
+          if (typeof b.script !== 'string') throw new Refused('script must be a script id');
+          return { ok: true, script: b.script, state: core.runner.state(task.id, b.script) };
+        }
+        return { ok: true, states: core.runner.states(task.id) };
+      }
+      case 'stop': {
+        if (typeof b.script !== 'string' || !b.script) throw new Refused('Say which script: script');
+        return { ok: true, script: b.script, state: core.runner.stop(task.id, b.script) };
+      }
+      case 'logs': {
+        if (typeof b.script !== 'string' || !b.script) throw new Refused('Say which script: script');
+        const from = b.from === undefined ? 0 : b.from;
+        if (!Number.isSafeInteger(from) || (from as number) < 0) throw new Refused('from is a byte offset');
+        return { ok: true, ...readLog(ctx.filesDir, task.id, b.script, from as number) };
+      }
+      case 'show': {
+        const use = b.draft !== undefined ? (isGen ? draft(who, task.id, b.draft).set : undefined) : needSet();
+        if (!use) throw new Refused('--draft is only for the task that makes the environment scripts', 403);
+        const s = scriptOf(use, b.script);
+        return { ok: true, id: s.id, kind: s.kind, label: s.label, file: s.file, content: readFileSync(path.join(use.dir, s.file), 'utf8') };
+      }
+      case 'info':
+        return { ok: true, items: getInfo(ctx.filesDir, task.id) };
+      case 'info-set': {
+        if (typeof b.label !== 'string' || typeof b.value !== 'string') throw new Refused('Give label and value');
+        if (!set && !isGen) throw new Refused(`Project ${task.project} has no environment scripts`, 404);
+        if (!hasTaskEnv(ctx.filesDir, task.id) && !allocateSlot(ctx.filesDir, task.id)) throw new Refused('All the task environment slots are taken', 409);
+        const items = setInfo(ctx.filesDir, task.id, { label: b.label, value: b.value, ...(b.secret === true ? { secret: true } : {}) });
+        if (typeof items === 'string') throw new Refused(items);
+        core.push(task.id);
+        return { ok: true, items };
+      }
+      case 'publish': {
+        if (!isGen) throw new Refused('Only the task that makes the environment scripts can publish them', 403);
+        const { dir } = draft(who, task.id, b.dir);
+        const done = gen.publish(task.id, task.project, dir);
+        if (typeof done === 'string') throw new Refused(done, 409);
+        return { ok: true, ...done };
+      }
+      default:
+        throw new Refused('op is one of list, run, status, stop, logs, show, info, info-set, publish');
+    }
+  }
+
+  return async (req, res, url, who) => {
+    if (url.pathname !== '/office/tasks/env') return sendJson(res, 404, { error: 'Not found' }), true;
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST only' }), true;
+    const body = await readJson(req);
+    if (typeof body === 'string' || !body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { error: typeof body === 'string' ? body : 'Send a JSON object with op' }), true;
+    try {
+      sendJson(res, 200, await handle(who, body as Record<string, unknown>));
+    } catch (e) {
+      if (e instanceof Refused) sendJson(res, e.status, { error: e.message });
+      else {
+        console.error(`agent-office: office-tasks env failed: ${(e as Error).message}`);
+        sendJson(res, 500, { error: `Something went wrong: ${(e as Error).message}` });
+      }
+    }
+    return true;
+  };
+}
