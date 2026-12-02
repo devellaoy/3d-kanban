@@ -31,7 +31,7 @@ export const ENV_PARAM_TABLE = `| Variable | Meaning |
 |---|---|
 | OFFICE_TASK_ID | the task's number |
 | OFFICE_TASK_TICKET | the ticket id, empty when there is none |
-| OFFICE_TASK_KEY | the ticket or the task number, lower case, only [a-z0-9_]: use it in database and prefix names (it is what the instructions call {ticket} / {tasknumber}) |
+| OFFICE_TASK_KEY | unique to the task: the ticket (at most 20 characters) and the task number, like `uyt_1415_535`, or the task number alone when there is no ticket; lower case, only [a-z0-9_]. Use it in database, container and prefix names (it is what the instructions call {ticket} / {tasknumber}) |
 | OFFICE_ENV_SLOT | the task's "worktree number" N, 1..99, the smallest free one among the task environments that exist: every port is its default + 100 x N |
 | OFFICE_PROJECT_ID, OFFICE_TASK_BRANCH, OFFICE_TASK_PHASE | the project, the task's branch and its phase |
 | OFFICE_WORKSPACE_DIR | the folder the script runs in (its current directory): the worktree, or the workspace folder that holds the worktrees of several repositories |

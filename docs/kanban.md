@@ -919,7 +919,7 @@ variables whether an agent or a button runs it. macOS and Linux only.
 
 | Variable | Meaning |
 |---|---|
-| `OFFICE_TASK_ID`, `OFFICE_TASK_TICKET`, `OFFICE_TASK_KEY` | The task's number, its ticket (empty when none) and the key to use in database and prefix names: the ticket lower-cased with only `a-z0-9_` (`UYT-1415` is `uyt_1415`), else the number. |
+| `OFFICE_TASK_ID`, `OFFICE_TASK_TICKET`, `OFFICE_TASK_KEY` | The task's number, its ticket (empty when none) and the key to use in database and prefix names, unique to the task: the ticket lower-cased with only `a-z0-9_` and clipped to 20 characters, then `_` and the task number (`UYT-1415` of task 535 is `uyt_1415_535`), or the task number alone when there is no ticket. |
 | `OFFICE_ENV_SLOT` | The task's "worktree number" N from 1 to 99: the smallest one no existing task environment has, kept until its cleanup. Ports are the default plus 100 x N. |
 | `OFFICE_PROJECT_ID`, `OFFICE_TASK_BRANCH`, `OFFICE_TASK_PHASE` | The project, the task's branch and its phase. |
 | `OFFICE_WORKSPACE_DIR` | The folder the script runs in: the worktree, or the folder that holds the worktrees of a task in several repositories. For an agent's call it is **the calling agent's worktree** (a pull-request reviewer's or tester's, which isn't the task's), for a button the task's workspace. |

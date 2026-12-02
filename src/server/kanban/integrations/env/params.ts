@@ -31,10 +31,10 @@ export interface EnvTaskFields {
   prs?: { repoId: string; number: number }[];
 }
 
-/** `UYT-1415` -> `uyt_1415`; without a ticket the task's number. Only [a-z0-9_], so it fits a database name or a prefix. */
+/** `UYT-1415` of task 535 -> `uyt_1415_535` (the ticket clipped to 20 characters, then the task's number, so two tasks never share a key); without a ticket the task's number. Only [a-z0-9_], so it fits a database name or a prefix. */
 export function envKey(task: Pick<EnvTaskFields, 'id' | 'ticket'>): string {
-  const slug = (task.ticket ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  return slug.slice(0, 60) || String(task.id);
+  const slug = (task.ticket ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 20).replace(/_+$/, '');
+  return slug ? `${slug}_${task.id}` : String(task.id);
 }
 
 /** `my-repo` -> `MY_REPO`. */

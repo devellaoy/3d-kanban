@@ -11,9 +11,11 @@ const filesDir = () => mkdtempSync(path.join(os.tmpdir(), 'env-params-'));
 const def = (): FloorDef => ({ id: 'app', name: 'app', dir: '/code/app', palette: 0, addedBy: 'x', addedAt: 1 }) as FloorDef;
 
 test('the key is the ticket as a slug, or the task number', () => {
-  assert.equal(envKey({ id: 535, ticket: 'UYT-1415' }), 'uyt_1415');
-  assert.equal(envKey({ id: 535, ticket: 'gh:acme/web#7' }), 'gh_acme_web_7');
+  assert.equal(envKey({ id: 535, ticket: 'UYT-1415' }), 'uyt_1415_535');
+  assert.equal(envKey({ id: 535, ticket: 'gh:acme/web#7' }), 'gh_acme_web_7_535');
   assert.equal(envKey({ id: 535 }), '535');
+  assert.notEqual(envKey({ id: 1, ticket: 'UYT-1' }), envKey({ id: 2, ticket: 'UYT-1' }));
+  assert.equal(envKey({ id: 7, ticket: 'a'.repeat(40) }), `${'a'.repeat(20)}_7`);
   assert.equal(envKey({ id: 535, ticket: '--' }), '535');
   assert.equal(repoVar('my-api.v2'), 'MY_API_V2');
 });
