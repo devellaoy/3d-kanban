@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { ENV_LIMITS, parseEnvManifest, type EnvInfoItem, type EnvManifest, type EnvRunState, type EnvProposal } from '../../../../shared/kanban/env.js';
+import { ENV_LIMITS, ENV_SCRIPT_ID_RE, parseEnvManifest, type EnvInfoItem, type EnvManifest, type EnvRunState, type EnvProposal } from '../../../../shared/kanban/env.js';
 import { writeAtomic } from '../../settings.js';
 
 /** The smallest and largest slot (OFFICE_ENV_SLOT). */
@@ -27,6 +27,11 @@ export interface StoredRun extends EnvRunState {
   pid?: number;
   /** contentHash of the script set it ran from. */
   hash?: string;
+  /** When the process was spawned (ms), with `file` the script's path: what recover() checks a leftover process against. */
+  spawnedAt?: number;
+  file?: string;
+  /** A cleanup ended ok after this setup: the setup's state reads idle, the run stays as the publish gate's evidence. */
+  cleaned?: boolean;
   /** A start script that got ready (its status turns `stopped` once it is stopped): what the publish gate asks of it. */
   reachedReady?: boolean;
 }
@@ -42,6 +47,8 @@ export interface TaskEnvState {
   lastWorkspace?: { dir: string; repos: { id: string; dir: string; mainDir: string }[] };
   /** The variables of the last run (the cleanup of a task that is gone needs them). */
   params?: Record<string, string>;
+  /** Cleanups that failed (the folder is released after the third). */
+  cleanupFailures?: number;
   /** By script id. */
   runs: Record<string, StoredRun>;
 }
@@ -76,7 +83,11 @@ export const projectDir = (filesDir: string, project: string) => {
   return path.join(envRoot(filesDir), project);
 };
 export const taskEnvDir = (filesDir: string, taskId: number) => path.join(envRoot(filesDir), 'tasks', `task-${Math.trunc(taskId)}`);
-export const taskLogFile = (filesDir: string, taskId: number, script: string) => path.join(taskEnvDir(filesDir, taskId), 'logs', `${script}.log`);
+/** A script's log file; only a valid script id makes a name (defence in depth: an id comes from a manifest or a request). */
+export const taskLogFile = (filesDir: string, taskId: number, script: string) => {
+  if (!ENV_SCRIPT_ID_RE.test(script)) throw new Error(`Not a script id: ${script}`);
+  return path.join(taskEnvDir(filesDir, taskId), 'logs', `${script}.log`);
+};
 export const taskInfoFile = (filesDir: string, taskId: number) => path.join(taskEnvDir(filesDir, taskId), 'info.json');
 
 function readJson<T>(file: string): T | undefined {
@@ -253,6 +264,14 @@ export function snapshotFor(filesDir: string, taskId: number, project: string, r
   return { manifest: src.manifest, dir: path.join(dir, 'scripts') };
 }
 
+/** Replaces the task's snapshot with the project's published scripts when their content differs. Whether it did. */
+export function refreshSnapshot(filesDir: string, taskId: number, project: string): boolean {
+  const have = taskScripts(filesDir, taskId);
+  const src = projectScripts(filesDir, project);
+  if (!have || !src || contentHash(have) === contentHash(src)) return false;
+  return typeof snapshotFor(filesDir, taskId, project, true) !== 'string';
+}
+
 /** Removes a task's environment folder whole (state, snapshot, logs, info). */
 export const removeTaskEnv = (filesDir: string, taskId: number) => rmSync(taskEnvDir(filesDir, taskId), { recursive: true, force: true });
 
@@ -260,6 +279,7 @@ export const removeTaskEnv = (filesDir: string, taskId: number) => rmSync(taskEn
 
 /** Up to `max` bytes of a script's log from byte `from`; `next` is where to go on, `size` the log's size. */
 export function readLog(filesDir: string, taskId: number, script: string, from: number, max = 65_536): { text: string; next: number; size: number } {
+  if (!ENV_SCRIPT_ID_RE.test(script)) return { text: '', next: 0, size: 0 };
   const file = taskLogFile(filesDir, taskId, script);
   let fd: number | undefined;
   try {

@@ -32,7 +32,7 @@ export function createEnvPlugin(ctx: KanbanContext, runnerOpts: Partial<EnvRunne
     start: () => {
       core.runner.recover();
       // A task that ended while the office was off still has its environment to clean up.
-      for (const id of listTaskEnvIds(ctx.filesDir)) void lifecycle.reconcile(id);
+      for (const id of listTaskEnvIds(ctx.filesDir)) void lifecycle.reconcile(id, false, true);
     },
     stop: () => core.runner.stopEverything(),
     taskSeen: (taskId, removed) => lifecycle.reconcile(taskId, removed),

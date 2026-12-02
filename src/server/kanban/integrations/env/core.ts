@@ -14,7 +14,7 @@ import { kanbanWorkerEnv } from '../../workers.js';
 import type { KanbanContext, KanbanHookCaller } from '../../registry.js';
 import { envKey, envParams, taskFields, taskWorkspace, type EnvWorkspace } from './params.js';
 import { EnvRunner } from './runner.js';
-import { allocateSlot, getInfo, projectScripts, readProjectRecord, readTaskState, snapshotFor, taskScripts, updateTaskState, type ScriptSet } from './store.js';
+import { allocateSlot, getInfo, projectScripts, readProjectRecord, readTaskState, refreshSnapshot, snapshotFor, taskScripts, updateTaskState, type ScriptSet } from './store.js';
 
 /** How long a start script waits for the setup it needs (the runner's own limit is 30 minutes). */
 const SETUP_WAIT_MS = 31 * 60_000;
@@ -113,12 +113,18 @@ export class EnvCore {
 
   // --- Runs ---------------------------------------------------------------------------------------
 
-  /** The task's slot, its script set (its snapshot of the project's, or `draft`) and variables for a run in `ws`. */
-  prepare(task: KanbanTask, ws: EnvWorkspace, draft?: ScriptSet): PreparedEnv | string {
+  /**
+   * The task's slot, its script set (its snapshot of the project's, or `draft`) and variables for a run in `ws`.
+   * When a setup is about to run (`scriptId` is the setup, or a start script that needs it first) and none of the
+   * task's apps is running, the snapshot is first brought up to the project's published scripts: a retry after the
+   * scripts were made again uses the new ones. While apps run the snapshot stays, they were started from it.
+   */
+  prepare(task: KanbanTask, ws: EnvWorkspace, draft?: ScriptSet, scriptId?: string): PreparedEnv | string {
     const slot = allocateSlot(this.ctx.filesDir, task.id);
     if (!slot) return 'All the task environment slots are taken: finish or delete a task that has an environment first';
     let set = draft;
     if (!set) {
+      if (scriptId && this.setupAhead(task, ws, scriptId) && !Object.values(this.runner.states(task.id)).some((s) => s.status === 'running' || s.status === 'ready')) refreshSnapshot(this.ctx.filesDir, task.id, task.project);
       const snap = snapshotFor(this.ctx.filesDir, task.id, task.project);
       if (typeof snap === 'string') return snap;
       set = snap;
@@ -127,12 +133,19 @@ export class EnvCore {
     return { slot, set, params: envParams({ filesDir: this.ctx.filesDir, task: taskFields(task), slot, workspace: ws }) };
   }
 
+  /** Whether running `scriptId` in `ws` means a setup runs: it is the setup, or a start script in a workspace that isn't set up. */
+  private setupAhead(task: KanbanTask, ws: EnvWorkspace, scriptId: string): boolean {
+    const set = taskScripts(this.ctx.filesDir, task.id);
+    const kind = set?.manifest.scripts.find((s) => s.id === scriptId)?.kind;
+    return kind === 'setup' || (kind === 'start' && !readTaskState(this.ctx.filesDir, task.id)?.prepared.includes(ws.dir));
+  }
+
   /**
    * Starts a script of the task in `ws` and returns its state at once (or why it can't start). A start script
    * first has the setup done for `ws`; a cleanup first stops the apps. `draft`: the generator's draft instead of the task's snapshot.
    */
   run(task: KanbanTask, scriptId: string, ws: EnvWorkspace, draft?: ScriptSet): EnvRunState | string {
-    const p = this.prepare(task, ws, draft);
+    const p = this.prepare(task, ws, draft, scriptId);
     if (typeof p === 'string') return p;
     const script = p.set.manifest.scripts.find((s) => s.id === scriptId);
     if (!script) return `There's no script ${scriptId}`;
