@@ -827,7 +827,7 @@ test('a plugin hears of every card and removal through taskSeen, and one that th
   const { client, kanban } = office(t, { plugins: [broken, follower] });
   const eve = client('Eve', true);
   const created = okOf(await eve.ask({ t: 'kanban.task.create', task: { project: 'web', title: 'Fix login' } }));
-  const id = created.id!;
+  const id = created.taskId!;
   // The card goes out through the engine's own path too: ctx.broadcast, with no handler of the office involved.
   kanban.ctx.broadcast({ t: 'kanban.task.removed', id, project: 'web' }, 'web');
   await new Promise((r) => setImmediate(r));
