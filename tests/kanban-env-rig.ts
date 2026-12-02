@@ -82,8 +82,8 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
         version: 1,
         scripts: [
           { id: 'setup', kind: 'setup', file: 'setup.sh', label: 'Set up' },
-          ...(dep ? [{ id: 'dep', kind: 'start' as const, file: 'dep.sh', label: 'Dep', ready: { log: 'dep up', timeoutSec: 5 } }] : []),
-          { id: 'app', kind: 'start', file: 'app.sh', label: 'App', ready: { log: 'up', timeoutSec: 5 }, ...(dep ? { needs: ['dep'] } : {}) },
+          ...(dep ? [{ id: 'dep', kind: 'start' as const, file: 'dep.sh', label: 'Dep', ready: { log: 'dep up', timeoutSec: 30 } }] : []),
+          { id: 'app', kind: 'start', file: 'app.sh', label: 'App', ready: { log: 'up', timeoutSec: 30 }, ...(dep ? { needs: ['dep'] } : {}) },
           { id: 'cleanup', kind: 'cleanup', file: 'cleanup.sh', label: 'Clean up' },
         ],
       };

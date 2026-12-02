@@ -144,6 +144,8 @@ export interface TaskEnvView {
   cleanupFailures: number;
   /** The project's published scripts differ from this task's snapshot: they take effect on the next explicit Run of the setup (the snapshot is frozen while the environment may exist). */
   scriptsNewer: boolean;
+  /** The task has somewhere to run its scripts now (its workspace, a folder project's folder, or where its environment last ran). */
+  runnable?: boolean;
 }
 
 export type ProjectEnvState = 'none' | 'generating' | 'ready' | 'stale' | 'failed';

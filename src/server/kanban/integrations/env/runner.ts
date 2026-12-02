@@ -23,6 +23,8 @@ export interface EnvRunnerDeps {
   killGraceMs?: number;
   /** A start script without `ready` counts as ready after being alive this long. Default 1 second. */
   aliveMs?: number;
+  /** What a start script gives a script it needs over that script's own limits. Default 5 seconds. */
+  needSlackMs?: number;
   /** The most a log keeps (the oldest part goes). Default 2 MB. */
   logCapBytes?: number;
 }
@@ -106,12 +108,14 @@ export class EnvRunner {
   private queued = new Map<string, EnvRunRequest[]>();
   private waiters: { key: string; fn: () => void }[] = [];
   private readonly book = new RunBook();
+  /** Tasks whose environment is being given up (EnvCore.release): nothing at all starts for them, a cleanup neither. */
+  private releasing = new Set<number>();
   /** The office is shutting down (stopEverything): nothing new starts. */
   private shutdown = false;
-  private readonly d: Required<Pick<EnvRunnerDeps, 'runTimeoutMs' | 'killGraceMs' | 'aliveMs' | 'logCapBytes'>> & EnvRunnerDeps;
+  private readonly d: Required<Pick<EnvRunnerDeps, 'runTimeoutMs' | 'killGraceMs' | 'aliveMs' | 'needSlackMs' | 'logCapBytes'>> & EnvRunnerDeps;
 
   constructor(deps: EnvRunnerDeps) {
-    this.d = { runTimeoutMs: 30 * 60_000, killGraceMs: 5000, aliveMs: 1000, logCapBytes: 2_000_000, ...deps };
+    this.d = { runTimeoutMs: 30 * 60_000, killGraceMs: 5000, aliveMs: 1000, needSlackMs: 5000, logCapBytes: 2_000_000, ...deps };
   }
 
   private key = (taskId: number, script: string, kind: string) => `${taskId}:${script}:${kind}`;
@@ -149,6 +153,16 @@ export class EnvRunner {
 
   isClosing(taskId: number): boolean {
     return this.closing.has(taskId);
+  }
+
+  /** The task's environment is being given up: nothing starts for it until that is done. */
+  setReleasing(taskId: number, on: boolean): void {
+    if (on) this.releasing.add(taskId);
+    else this.releasing.delete(taskId);
+  }
+
+  isReleasing(taskId: number): boolean {
+    return this.releasing.has(taskId);
   }
 
   /** The state of a script of a task: the live run's, else what the last one left on disk. */
@@ -190,6 +204,7 @@ export class EnvRunner {
     const script = req.set.manifest.scripts.find((s) => s.id === req.script);
     if (!script) return `There's no script ${req.script}`;
     if (this.shutdown) return 'The office is shutting down';
+    if (this.releasing.has(req.taskId)) return `Task #${req.taskId}'s environment is being released: ${script.id} can't start`;
     if (!existsSync(taskEnvDir(this.d.filesDir, req.taskId))) return `Task #${req.taskId} has no environment`;
     if (script.kind !== 'cleanup' && this.closing.has(req.taskId)) return `Task #${req.taskId}'s environment is being removed: ${script.id} can't start`;
     const key = this.key(req.taskId, script.id, script.kind);
@@ -505,9 +520,15 @@ export class EnvRunner {
     }
   }
 
-  private needTimeoutMs(set: ScriptSet, need: string): number {
+  /**
+   * The longest a needed script may take to be ready: its own limit, which runs from ITS process's start, after the limits of what it
+   * needs in turn (a database before an API before a front end: the API's time must not be spent while the database starts).
+   */
+  private needTimeoutMs(set: ScriptSet, need: string, seen = new Set<string>()): number {
     const n = set.manifest.scripts.find((s) => s.id === need);
-    return ((n?.ready?.timeoutSec ?? 60) + 5) * 1000;
+    if (!n || seen.has(need)) return 0;
+    seen.add(need);
+    return (n.ready?.timeoutSec ?? 60) * 1000 + this.d.needSlackMs + (n.needs ?? []).reduce((sum, id) => sum + this.needTimeoutMs(set, id, seen), 0);
   }
 
   private ready(live: Live) {

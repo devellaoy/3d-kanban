@@ -10,7 +10,7 @@ import { parseRepoFloorId } from '../../../../shared/kanban/repofloor.js';
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
 import { workerHostEnv } from '../../../hosting/index.js';
 import { worktreeDir } from '../../../worktrees.js';
-import { taskRepos } from '../../engine/compose.js';
+import { isFolderProject, taskRepos } from '../../engine/compose.js';
 import { childEnv } from '../../../workers/env.js';
 import { kanbanWorkerEnv } from '../../workers.js';
 import type { KanbanContext, KanbanHookCaller } from '../../registry.js';
@@ -20,6 +20,9 @@ import { allocateSlot, contentHash, getInfo, hasTaskEnv, isPrepared, projectScri
 
 /** How long a start script waits for the setup it needs (the runner's own limit is 30 minutes). */
 const SETUP_WAIT_MS = 31 * 60_000;
+
+/** The statuses of a task that is being worked on: its environment is set up and its scripts can be run. */
+export const ENV_ACTIVE: ReadonlySet<string> = new Set(['in_progress', 'waiting', 'review']);
 
 /** What a run needs once its slot, scripts and variables are settled. */
 export interface PreparedEnv {
@@ -110,6 +113,8 @@ export class EnvCore {
       cleanup,
       cleanupFailures: st?.cleanupFailures ?? 0,
       scriptsNewer: !!snap && !!latest && contentHash(snap) !== contentHash(latest),
+      // As browserWorkspace decides, the cheap parts first: this is made on every change of a run, and asking what kind of project it is reads the checkouts.
+      ...(task && (task.workspace || st?.lastWorkspace || this.ownWorkspace(task)) ? { runnable: true } : {}),
     };
   }
 
@@ -145,12 +150,21 @@ export class EnvCore {
     return { dir: spec.cwd, repos };
   }
 
+  /**
+   * The task's own workspace, when it has one to run in now: its worktrees, or for an active task of a folder project (which never
+   * gets a workspace: its agents work in the project's folder itself) that folder.
+   */
+  ownWorkspace(task: KanbanTask): EnvWorkspace | undefined {
+    if (!task.workspace && !ENV_ACTIVE.has(task.status)) return undefined;
+    const def = this.ctx.project(task.project);
+    if (!def || !(task.workspace || isFolderProject(def))) return undefined;
+    return taskWorkspace(def, task);
+  }
+
   /** Where a button runs: the task's workspace, else the last one the task's environment used; or why there is none. */
   browserWorkspace(task: KanbanTask): EnvWorkspace | string {
-    if (task.workspace) {
-      const def = this.ctx.project(task.project);
-      if (def) return taskWorkspace(def, task);
-    }
+    const own = this.ownWorkspace(task);
+    if (own) return own;
     const last = readTaskState(this.ctx.filesDir, task.id)?.lastWorkspace;
     return last ?? `Task #${task.id} has no workspace yet`;
   }
@@ -201,6 +215,8 @@ export class EnvCore {
    * reset, then the new setup runs.
    */
   run(task: KanbanTask, scriptId: string, ws: EnvWorkspace, draft?: ScriptSet, explicit = false): EnvStarted | string {
+    // Preparing a run makes the task's folder: one that is being given up must not come back.
+    if (this.runner.isReleasing(task.id)) return `Task #${task.id}'s environment is being released: nothing can start`;
     const was = this.wasEnv(task.id);
     const p = this.prepare(task, ws, draft);
     if (typeof p === 'string') return p;
@@ -243,7 +259,7 @@ export class EnvCore {
       };
       req.before = setupFirst;
     }
-    if (p.pending) this.switching(task, req, p.pending.from, p.pending.replace, was, `Fix the cleanup in your draft and run it: office-tasks env run --draft ${draft!.dir} cleanup`);
+    if (p.pending) this.switching(task, req, p.pending.from, p.pending.replace, was, `Fix the cleanup in your draft and run it: office-tasks env run --draft ${draft!.dir} ${draft!.manifest.scripts.find((s) => s.kind === 'cleanup')?.id ?? 'cleanup'}`);
     return this.runner.run(req);
   }
 
@@ -312,11 +328,20 @@ export class EnvCore {
   /**
    * Gives the task's environment up WITHOUT a cleanup: stops everything it runs, removes its folder (scripts, params, logs, info)
    * and so frees its slot. What the scripts made outside it stays and is for the user to remove. The project it belonged to, if known.
+   * Nothing starts for the task from the first stop until the folder is gone (a run asked for meanwhile would outlive its slot), and
+   * `settled` is awaited inside that: what the task's lifecycle was doing has ended before anything may start again.
    */
-  async release(taskId: number): Promise<string | undefined> {
+  async release(taskId: number, settled?: () => Promise<void>): Promise<string | undefined> {
     const project = this.ctx.repo.getTask(taskId)?.project ?? stateProject(readTaskState(this.ctx.filesDir, taskId));
-    await this.runner.stopAll(taskId);
-    removeTaskEnv(this.ctx.filesDir, taskId);
+    this.runner.setReleasing(taskId, true);
+    try {
+      await this.runner.stopAll(taskId);
+      removeTaskEnv(this.ctx.filesDir, taskId);
+      await settled?.();
+      removeTaskEnv(this.ctx.filesDir, taskId);
+    } finally {
+      this.runner.setReleasing(taskId, false);
+    }
     this.push(taskId);
     if (project) this.projectChanged?.(project);
     return project;

@@ -246,7 +246,7 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
     } else if (!v.scripts.length && !v.info.length) {
       kids.push(h('div.kb-env-empty', {}, icon('box', { size: 28 }), h('strong', {}, 'No environment scripts'), h('span', {}, 'This task’s project has no environment scripts. They are made from the project’s Environment and run instructions (Settings, Projects).')));
     } else {
-      const ready = hasWorkspace() || v.slot > 0;
+      const ready = hasWorkspace() || v.slot > 0 || !!v.runnable;
       if (v.cleanup.status === 'failed') {
         const cleanup = v.scripts.find((s) => s.kind === 'cleanup');
         const failed = banner({

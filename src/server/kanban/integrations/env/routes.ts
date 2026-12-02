@@ -75,7 +75,7 @@ export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle)
     },
     'kanban.env.release': async (c, m) => {
       if (!c.admin) return fail(c, m.rid, ADMIN);
-      await core.release(m.task);
+      await lifecycle.release(m.task);
       ok(c, m.rid);
     },
     'kanban.env.stop': (c, m) => {

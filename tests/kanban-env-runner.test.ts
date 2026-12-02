@@ -117,6 +117,22 @@ test('what a start needs is started first and awaited; a setup that outlives its
   assert.match(r.log('setup'), /took longer/);
 });
 
+test('a chain of three: each script\'s ready limit runs from its own start, not from when the first one was asked for', async (t) => {
+  const r = rig(t, {
+    db: [{ kind: 'start', ready: { log: 'db up', timeoutSec: 10 } }, 'sleep 0.3; echo db up; sleep 30'],
+    api: [{ kind: 'start', needs: ['db'], ready: { log: 'api up', timeoutSec: 20 } }, 'echo api up; sleep 30'],
+    web: [{ kind: 'start', needs: ['api'], ready: { log: 'web up', timeoutSec: 20 } }, 'echo web up; sleep 30'],
+  }, { needSlackMs: 100, killGraceMs: 200 });
+  // What the front end gives the API: the API's own limit after the database's, each with the slack (no clock in the test).
+  const limit = (id: string) => (r.runner as unknown as { needTimeoutMs(set: ScriptSet, need: string): number }).needTimeoutMs(r.set, id);
+  assert.equal(limit('db'), 10_100);
+  assert.equal(limit('api'), 20_100 + 10_100);
+  r.run('web');
+  assert.equal((await r.wait('web', ['ready', 'failed'], 30_000)).status, 'ready');
+  assert.equal(r.runner.state(1, 'api').status, 'ready');
+  assert.equal(r.runner.state(1, 'db').status, 'ready');
+});
+
 test('a run left running on disk is marked stopped when the office starts again', async (t) => {
   const r = rig(t, { quiet: [{ kind: 'start' }, 'sleep 30'] });
   r.run('quiet');

@@ -902,7 +902,7 @@ Saving a changed, non-empty text starts a **generation task** (an ordinary task,
 the project's repositories, without a plan or a review; open it from the board like any other). The agent reads the
 repositories (its description only points at its instructions, a file in the task's own folder of files, `env-generation.md`, so what the field says isn't in the task's text that visitors of a shared office could read), writes the scripts in a draft folder (`<data>/kanban/grants/task-<id>/env-draft/`, outside the repositories) and
 **tests them with the office's own runner** in this order: setup, each app until it is ready, cleanup, setup again, cleanup.
-The office publishes the scripts only when every script has a passing test run on exactly the content it publishes (an app must have shown its *ready* log line) and the last cleanup ran after the last setup, so
+The office publishes the scripts only when every script has a passing test run on exactly the content it publishes (an app must have shown its *ready* log line and then be still up or stopped: one that ended by itself with an error after it was ready has failed) and the last cleanup ran after the last setup, so
 the draft environment is left clean and the agent can't skip the test. If something can't be tested (a database or Docker isn't running, a secret is missing) it asks you in the task
 and doesn't publish. Under the field a line says where the scripts stand: *No scripts*, *Generating (task #N)*, *Ready*, *Out of date*
 (the text changed since; saving while a generation is open doesn't make a second task) or *Failed* (the generation task ended without publishing).
@@ -946,7 +946,7 @@ The generation task's draft environment is cleaned like any task's when that tas
 (Run on *Clean up* asks first; it stops the apps and keeps the folder, so you see the result), the folder it runs from, the app's address with **Open** once it is ready, and **Log**,
 which shows what the script printed and follows it while it is open; the **test info** the environment
 made (logins and addresses, each with **Copy**; secrets are masked until you press **Show**; not shown to visitors); and **Parameters**, the variables of the last run. A failed setup says so in its row
-with its exit code, a failed cleanup in a notice on top that says how often it has failed, with **Run again** and, for admins, **Release without cleanup**. While a cleanup runs, the other scripts' Run buttons wait. When the project's scripts were made again since the task was set up, the setup's row says so: Run on the setup switches to them. Before the task has a workspace the buttons wait: the environment is set up when the task starts. The tab's link is `&tab=env`.
+with its exit code, a failed cleanup in a notice on top that says how often it has failed, with **Run again** and, for admins, **Release without cleanup** (nothing can be started for the task while its environment is being released). A task of a folder project has no workspace of its own: while it is being worked on, its environment is set up and its scripts run in the project's folder. While a cleanup runs, the other scripts' Run buttons wait. When the project's scripts were made again since the task was set up, the setup's row says so: Run on the setup switches to them. Before the task has a workspace the buttons wait: the environment is set up when the task starts. The tab's link is `&tab=env`.
 
 **Agents** get a short part in their instructions when the project has scripts, and use `office-tasks env`:
 

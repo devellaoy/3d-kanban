@@ -4,11 +4,10 @@
 // idempotent, and runs one at a time per task.
 
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
-import type { EnvCore } from './core.js';
-import { taskWorkspace } from './params.js';
+import { ENV_ACTIVE, type EnvCore } from './core.js';
+import type { EnvWorkspace } from './params.js';
 import { hasTaskEnv, isPrepared, projectScripts, readTaskState, removeTaskEnv, stateProject, taskScripts, updateTaskState } from './store.js';
 
-const ACTIVE = new Set(['in_progress', 'waiting', 'review']);
 /** Longest a task's cleanup is waited for (the runner ends it after 30 minutes anyway). */
 const CLEANUP_WAIT_MS = 31 * 60_000;
 
@@ -42,8 +41,19 @@ export class EnvLifecycle {
     return task.status === 'done' || task.status === 'archived' || (task.status === 'todo' && !task.workspace);
   }
 
+  /**
+   * Gives the task's environment up without a cleanup (EnvCore.release), in step with what follows its card: nothing starts for the
+   * task meanwhile, and what the lifecycle was doing for it has ended before it may.
+   */
+  release(taskId: number): Promise<string | undefined> {
+    return this.core.release(taskId, async () => {
+      while (this.chains.has(taskId)) await this.chains.get(taskId);
+    });
+  }
+
   private async step(taskId: number, retry: boolean): Promise<void> {
     const { ctx } = this.core;
+    if (this.core.runner.isReleasing(taskId)) return;
     const task = ctx.repo.getTask(taskId);
     const hasEnv = hasTaskEnv(ctx.filesDir, taskId);
     const project = task?.project ?? stateProject(readTaskState(ctx.filesDir, taskId));
@@ -62,14 +72,13 @@ export class EnvLifecycle {
       if (hasEnv && Object.values(this.core.runner.states(taskId)).some((s) => s.status === 'running' || s.status === 'ready')) await this.core.stopApps(taskId);
       return;
     }
-    if (scripts && ACTIVE.has(task.status) && task.workspace && task.id !== this.core.genTaskId(task.project)) this.autoSetup(task);
+    // A folder project's task has no workspace of its own: it is set up in the project's folder.
+    const ws = scripts && ENV_ACTIVE.has(task.status) && task.id !== this.core.genTaskId(task.project) ? this.core.ownWorkspace(task) : undefined;
+    if (ws) this.autoSetup(task, ws);
   }
 
   /** Starts the setup for the task's workspace unless it ran there, is running, failed or was stopped there already (a button retries). */
-  private autoSetup(task: KanbanTask) {
-    const def = this.core.ctx.project(task.project);
-    if (!def) return;
-    const ws = taskWorkspace(def, task);
+  private autoSetup(task: KanbanTask, ws: EnvWorkspace) {
     const st = readTaskState(this.core.ctx.filesDir, task.id);
     if (isPrepared(this.core.ctx.filesDir, task.id, ws.dir)) return;
     const set = taskScripts(this.core.ctx.filesDir, task.id) ?? projectScripts(this.core.ctx.filesDir, task.project);

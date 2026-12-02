@@ -2,12 +2,17 @@
 // scripts (fixed English text; only present when the task's project has published scripts).
 
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
-import { projectScripts, readProjectRecord } from './store.js';
+import { projectScripts, readProjectRecord, taskScripts } from './store.js';
 
-/** '' when the project has no scripts, or the task is the one that makes them. */
+/**
+ * '' when the project has no scripts, or the task is the one that makes them. The scripts named are the ones `office-tasks env` runs
+ * for the task: its own snapshot when it has one (frozen while its environment may exist), else the project's.
+ */
 export function envPromptPart(filesDir: string, task: Pick<KanbanTask, 'id' | 'project'>): string {
-  const set = projectScripts(filesDir, task.project);
-  if (!set || readProjectRecord(filesDir, task.project)?.genTaskId === task.id) return '';
+  const published = projectScripts(filesDir, task.project);
+  if (!published || readProjectRecord(filesDir, task.project)?.genTaskId === task.id) return '';
+  const set = taskScripts(filesDir, task.id) ?? published;
+  const setup = set.manifest.scripts.find((s) => s.kind === 'setup')?.id ?? 'setup';
   const list = set.manifest.scripts.map((s) => `- ${s.id} (${s.kind}): ${s.label}`).join('\n');
   return `## The environment
 
@@ -17,6 +22,6 @@ ${list}
 Commands (from your terminal):
 - \`office-tasks env list\`: the scripts with their state and the variables; \`office-tasks env status\`, \`office-tasks env logs <id>\`, \`office-tasks env show <id>\` (the script's source).
 - \`office-tasks env run <id>\`: runs a script and follows it (waits up to 100 s; exit 0 = ok or ready, 1 = failed, 3 = still running: then \`office-tasks env wait <id>\`). Apps (start scripts) keep running after it returns, and a call joins an app that is already running (the reply says when it runs from another worktree than yours: stop it first to run it from yours): stop them with \`office-tasks env stop <id>\` when you are done.
-- The setup runs by itself when your task starts, in the background. \`office-tasks env run setup\` joins one that is running and, in a worktree that is set up already, does nothing and says so (\`--force\` runs it again, only when something it depends on changed): wait for it before testing, and do not set the environment up by hand or follow manual setup, start or cleanup steps in other instructions where a script covers them.
+- The setup runs by itself when your task starts, in the background. \`office-tasks env run ${setup}\` joins one that is running and, in a worktree that is set up already, does nothing and says so (\`--force\` runs it again, only when something it depends on changed): wait for it before testing, and do not set the environment up by hand or follow manual setup, start or cleanup steps in other instructions where a script covers them.
 - Write down the logins and addresses you make for testing with \`office-tasks env info-set "<label>" "<value>" [--secret]\`; people see them on the task's Environment tab.`;
 }

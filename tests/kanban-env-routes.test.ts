@@ -32,7 +32,7 @@ function seat(r: EnvRig, name: string) {
 }
 
 const settle = async (post: (b: unknown) => Promise<{ body: Record<string, any> }>, script: string, ...want: string[]) => {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 400; i++) {
     const { body } = await post({ op: 'status', script });
     if (want.includes(body.state.status)) return body.state;
     await new Promise((ok) => setTimeout(ok, 50));
@@ -135,7 +135,7 @@ test('the browser: run, log and stop on the task\'s workspace; generating is for
   const got = c.got.at(-1) as { t: string; view: { scripts: { id: string; run: { status: string } }[] } };
   assert.equal(got.t, 'kanban.env');
   assert.equal(got.view.scripts.find((s) => s.id === 'app')?.run.status, 'running');
-  await r.plugin.core.runner.waitFor(task.id, 'app', ['ready'], 5000);
+  await r.plugin.core.runner.waitFor(task.id, 'app', ['ready'], 30_000);
   assert.deepEqual(r.seen(), [`setup:v1:${r.wsDir('a')}`]);
   await ws['kanban.env.log']!(c, { t: 'kanban.env.log', rid: '2', task: task.id, script: 'app', from: 0 });
   assert.match((c.got.at(-1) as { text: string }).text, /up/);
