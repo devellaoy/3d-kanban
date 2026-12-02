@@ -12,6 +12,9 @@ import { hasTaskEnv, readTaskState, updateTaskState, writeProjectRecord } from '
 import { client, WHO } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 /** The hook route behind a real (loopback) HTTP server; `post` is what office-tasks sends. */
 async function hookRig(t: { after(fn: () => void): void }, r: EnvRig, who: () => KanbanHookCaller) {
   const handler = r.plugin.hook!['/office/tasks/env'];
@@ -40,7 +43,7 @@ const settle = async (post: (b: unknown) => Promise<{ body: Record<string, any> 
   throw new Error(`${script} never got to ${want}`);
 };
 
-test('the target is the calling worker\'s worktree, and a start script runs the setup there first', async (t) => {
+test('the target is the calling worker\'s worktree, and a start script runs the setup there first', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   seat(r, 'rev');
@@ -65,7 +68,7 @@ test('the target is the calling worker\'s worktree, and a start script runs the 
   assert.equal((await post({ op: 'run', script: 'nope' })).status, 404);
 });
 
-test('a setup that fails fails the start script with a clear message', async (t) => {
+test('a setup that fails fails the start script with a clear message', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ setupExit: 4 });
   seat(r, 'rev');
@@ -78,7 +81,7 @@ test('a setup that fails fails the start script with a clear message', async (t)
   assert.match(logs.body.text, /setup failed \(exit 4\)/);
 });
 
-test('info is set through the office and read back; a call without a task is refused', async (t) => {
+test('info is set through the office and read back; a call without a task is refused', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -94,7 +97,7 @@ test('info is set through the office and read back; a call without a task is ref
   assert.equal((await post({ op: 'wat' })).status, 400);
 });
 
-test('a draft belongs to the generation task and lives in its folder of files or the caller\'s worktree', async (t) => {
+test('a draft belongs to the generation task and lives in its folder of files or the caller\'s worktree', { skip }, async (t) => {
   const r = envRig(t);
   seat(r, 'gen');
   const gen = r.task({ wt: 'gen' });
@@ -125,7 +128,7 @@ test('a draft belongs to the generation task and lives in its folder of files or
   assert.equal((await asOther({ op: 'publish', dir: inGrant })).status, 403);
 });
 
-test('the browser: run, log and stop on the task\'s workspace; generating is for admins', async (t) => {
+test('the browser: run, log and stop on the task\'s workspace; generating is for admins', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task({ wt: 'a' });
@@ -151,7 +154,7 @@ test('the browser: run, log and stop on the task\'s workspace; generating is for
   assert.equal(c.got.at(-1)?.t, 'kanban.error');
 });
 
-test('a setup that ran is not run again by an agent without force, a joined app from another worktree is noted, script ids are checked', async (t) => {
+test('a setup that ran is not run again by an agent without force, a joined app from another worktree is noted, script ids are checked', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   seat(r, 'rev');
@@ -181,7 +184,7 @@ test('a setup that ran is not run again by an agent without force, a joined app 
   assert.match(joined.body.note, /already running from .*a; stop it first to run it from your worktree/);
 });
 
-test('the agent and the button name a project\'s other repository the same, by its configured id', async (t) => {
+test('the agent and the button name a project\'s other repository the same, by its configured id', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const apiMain = path.join(r.root, 'api-main');
@@ -195,7 +198,7 @@ test('the agent and the button name a project\'s other repository the same, by i
   assert.deepEqual(ws?.repos.map((x) => x.id), ['app', 'back-end'], 'the configured id, not the directory name');
 });
 
-test('an agent\'s setup for an already prepared worktree gets its own final answer, whatever another worktree\'s setup did', async (t) => {
+test('an agent\'s setup for an already prepared worktree gets its own final answer, whatever another worktree\'s setup did', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   seat(r, 'rev');
@@ -211,7 +214,7 @@ test('an agent\'s setup for an already prepared worktree gets its own final answ
   assert.match(again.body.note, /already set up/);
 });
 
-test('release is for admins, removes the environment of a task whose row is gone and frees its slot; its cleanup can be run again from the browser', async (t) => {
+test('release is for admins, removes the environment of a task whose row is gone and frees its slot; its cleanup can be run again from the browser', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task({ wt: 'a' });
@@ -258,7 +261,7 @@ test('release is for admins, removes the environment of a task whose row is gone
   assert.deepEqual(pushed.status.leftovers, []);
 });
 
-test('a cleanup that fails from its button counts and is listed like one at the task\'s end; an ended task\'s retry that succeeds removes the environment', async (t) => {
+test('a cleanup that fails from its button counts and is listed like one at the task\'s end; an ended task\'s retry that succeeds removes the environment', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task({ wt: 'a' });
@@ -290,7 +293,7 @@ test('a cleanup that fails from its button counts and is listed like one at the 
   assert.deepEqual(r.plugin.generator.status('app').leftovers, []);
 });
 
-test('kanban.env.cleanup runs the task\'s own snapshot\'s cleanup for a live and an ended task, whatever the project has now; the run message no longer guesses', async (t) => {
+test('kanban.env.cleanup runs the task\'s own snapshot\'s cleanup for a live and an ended task, whatever the project has now; the run message no longer guesses', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ tag: 'v1', cleanupExit: 2 });
   const task = r.task({ wt: 'a' });
@@ -316,7 +319,7 @@ test('kanban.env.cleanup runs the task\'s own snapshot\'s cleanup for a live and
   assert.match(String((c.got.at(-1) as { message?: string }).message ?? ''), /no environment/);
 });
 
-test('a run has an id: status and logs by it are that run\'s, a queued run reads as running and a later run takes the log over', async (t) => {
+test('a run has an id: status and logs by it are that run\'s, a queued run reads as running and a later run takes the log over', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ setup: 'sleep 0.4' });
   seat(r, 'rev');
@@ -353,7 +356,7 @@ test('a run has an id: status and logs by it are that run\'s, a queued run reads
   assert.equal((await post({ op: 'logs', script: 'app', runId: queued.body.runId })).status, 400, 'a run id of another script');
 });
 
-test('status of a script gives the id and the state of one run: a worktree\'s failed setup does not read ok after another worktree\'s', async (t) => {
+test('status of a script gives the id and the state of one run: a worktree\'s failed setup does not read ok after another worktree\'s', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ setup: 'case "$OFFICE_WORKSPACE_DIR" in *bad) exit 1;; esac' });
   seat(r, 'bad');
@@ -367,7 +370,7 @@ test('status of a script gives the id and the state of one run: a worktree\'s fa
   assert.deepEqual([st.body.runId, st.body.state.status], [bad.runId, 'failed']);
 });
 
-test('the cleanup message and the tab\'s run of the cleanup use the environment\'s own workspace, not the task\'s', async (t) => {
+test('the cleanup message and the tab\'s run of the cleanup use the environment\'s own workspace, not the task\'s', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task({ wt: 'a' });

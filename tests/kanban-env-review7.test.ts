@@ -8,6 +8,9 @@ import { hasTaskEnv, publishScripts, readDraftSet, readProjectRecord } from '../
 import { client, WHO } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const wsOf = (r: EnvRig, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
 const until = async (what: string, fn: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
@@ -17,7 +20,7 @@ const until = async (what: string, fn: () => boolean, ms = 5000) => {
   }
 };
 
-test('an app that crashed after it was ready does not pass the publish gate', async (t) => {
+test('an app that crashed after it was ready does not pass the publish gate', { skip }, async (t) => {
   const r = envRig(t);
   r.ctx.settings.setProject('app', { environmentInstructions: 'Use the scripts' });
   await r.plugin.generator.onSettingsSaved('app', WHO);
@@ -39,7 +42,7 @@ test('an app that crashed after it was ready does not pass the publish gate', as
   assert.ok(typeof refused === 'string' && /no passing test run/.test(refused) && /app \(/.test(refused), JSON.stringify(refused));
 });
 
-test('nothing starts for a task while its environment is being released, so no app outlives its slot', async (t) => {
+test('nothing starts for a task while its environment is being released, so no app outlives its slot', { skip }, async (t) => {
   const r = envRig(t, { killGraceMs: 1500 });
   // The app ignores SIGTERM (it goes at the kill), what it needs ends at once: a window in which the task has a script that has ended.
   r.publish({ dep: 'echo dep up; exec sleep 60', app: "trap '' TERM; echo up; while true; do sleep 0.1; done" });
@@ -62,7 +65,7 @@ test('nothing starts for a task while its environment is being released, so no a
   await core.runner.waitRun(task.id, again.runId, 5000);
 });
 
-test('a folder project: a task without a workspace is set up in the project\'s folder, and a button runs there with no agent call before', async (t) => {
+test('a folder project: a task without a workspace is set up in the project\'s folder, and a button runs there with no agent call before', { skip }, async (t) => {
   const r = envRig(t); // the rig's project folder is not a git checkout
   r.publish();
   const checkout = path.join(r.root, 'app');
@@ -83,7 +86,7 @@ test('a folder project: a task without a workspace is set up in the project\'s f
   assert.equal(r.plugin.core.view(idle.id)?.runnable, undefined);
 });
 
-test('an agent is told the scripts its task runs: its own snapshot while its environment may exist, by their own ids', async (t) => {
+test('an agent is told the scripts its task runs: its own snapshot while its environment may exist, by their own ids', { skip }, async (t) => {
   const r = envRig(t);
   const dir = path.join(r.root, 'named');
   const m = r.draft(dir);

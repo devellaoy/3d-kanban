@@ -7,6 +7,9 @@ import { projectScripts, readDraftSet, readProjectRecord } from '../src/server/k
 import { WHO } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const gen = (r: EnvRig) => r.plugin.generator;
 const save = async (r: EnvRig, text: string, more: Record<string, string> = {}) => {
   r.ctx.settings.setProject('app', { environmentInstructions: text, ...more });
@@ -34,7 +37,7 @@ async function testProtocol(r: EnvRig, taskId: number, dir: string) {
   await step('cleanup', 'ok');
 }
 
-test('a changed text makes one generation task; saving again does not make another and a newer text marks it stale', async (t) => {
+test('a changed text makes one generation task; saving again does not make another and a newer text marks it stale', { skip }, async (t) => {
   const r = envRig(t);
   await save(r, 'Run it with npm start on port 3000');
   const rec = readProjectRecord(r.ctx.filesDir, 'app')!;
@@ -74,7 +77,7 @@ test('a changed text makes one generation task; saving again does not make anoth
   assert.equal(gen(r).status('app').status, 'failed');
 });
 
-test('publishing needs passing draft runs on the same content', async (t) => {
+test('publishing needs passing draft runs on the same content', { skip }, async (t) => {
   const r = envRig(t);
   await save(r, 'Use the scripts', { testingInstructions: 'Run npm i and npm start, then test', generalInstructions: 'Be careful' });
   const id = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
@@ -125,7 +128,7 @@ test('publishing needs passing draft runs on the same content', async (t) => {
   assert.equal(gen(r).status('app').status, 'stale');
 });
 
-test('an emptied text takes the scripts away', async (t) => {
+test('an emptied text takes the scripts away', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   await save(r, 'x');
@@ -137,7 +140,7 @@ test('an emptied text takes the scripts away', async (t) => {
   assert.equal(r.ctx.started.length, 1, 'emptying makes no task');
 });
 
-test('the current instruction texts reach the generator whole, as files the prompt points at', async (t) => {
+test('the current instruction texts reach the generator whole, as files the prompt points at', { skip }, async (t) => {
   const r = envRig(t);
   const long = `${'General rule. '.repeat(1200)}END`;
   await save(r, 'Run it with npm start', { generalInstructions: long });
@@ -150,7 +153,7 @@ test('the current instruction texts reach the generator whole, as files the prom
   assert.equal(readProjectRecord(r.ctx.filesDir, 'app')!.status, undefined, 'no stored status that can go stale');
 });
 
-test('the generation task ending without a publish tells the browsers', async (t) => {
+test('the generation task ending without a publish tells the browsers', { skip }, async (t) => {
   const r = envRig(t);
   await save(r, 'Run it with npm start');
   const id = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
@@ -162,7 +165,7 @@ test('the generation task ending without a publish tells the browsers', async (t
   assert.equal((pushed[0].msg as { status: { status: string } }).status.status, 'failed');
 });
 
-test('emptying the text revokes the open generation task; the next text gets a task of its own and old scripts never read as ready for it', async (t) => {
+test('emptying the text revokes the open generation task; the next text gets a task of its own and old scripts never read as ready for it', { skip }, async (t) => {
   const r = envRig(t);
   await save(r, 'Text A');
   const a = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
@@ -181,7 +184,7 @@ test('emptying the text revokes the open generation task; the next text gets a t
   assert.match(String(gen(r).publish(a, 'app', dirA)), /Only the generation task/);
 });
 
-test('a task publishes the source hash it was created for: scripts made for text A read stale under text B, never ready', async (t) => {
+test('a task publishes the source hash it was created for: scripts made for text A read stale under text B, never ready', { skip }, async (t) => {
   const r = envRig(t);
   await save(r, 'Text A');
   const a = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
@@ -195,7 +198,7 @@ test('a task publishes the source hash it was created for: scripts made for text
   assert.equal(gen(r).status('app').status, 'stale');
 });
 
-test('fixing a cleanup that failed lets the whole test protocol complete: the fixed draft\'s cleanup is tried on the old environment, then its setup, start, cleanup and a publish', async (t) => {
+test('fixing a cleanup that failed lets the whole test protocol complete: the fixed draft\'s cleanup is tried on the old environment, then its setup, start, cleanup and a publish', { skip }, async (t) => {
   const r = envRig(t);
   await save(r, 'Use the scripts');
   const id = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;

@@ -12,9 +12,12 @@ import type { Floor } from '../src/server/floor.js';
 import type { ProjectRepo } from '../src/shared/kanban/types.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const wsOf = (r: EnvRig, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
 
-test('a repository whose id is `main` (or ends in -main) is one of the run\'s folders: its setup counts and the app starts', async (t) => {
+test('a repository whose id is `main` (or ends in -main) is one of the run\'s folders: its setup counts and the app starts', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -31,7 +34,7 @@ test('a repository whose id is `main` (or ends in -main) is one of the run\'s fo
   assert.deepEqual(core.runner.lastRun(task.id, 'app')?.dirs, [ws.dir, ws.repos[1].dir, ws.repos[2].dir].sort());
 });
 
-test('stopping the app of one worktree after another worktree was set up leaves the cleanup the folder of the last started script', async (t) => {
+test('stopping the app of one worktree after another worktree was set up leaves the cleanup the folder of the last started script', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -48,7 +51,7 @@ test('stopping the app of one worktree after another worktree was set up leaves 
   assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup:')), [`cleanup:v1:${task.id}:1:${r.wsDir('b')}`]);
 });
 
-test('several repositories: an app that runs from the target branch is not taken for the pull request\'s after that worktree was set up', async (t) => {
+test('several repositories: an app that runs from the target branch is not taken for the pull request\'s after that worktree was set up', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, '-c', 'user.email=t@example.test', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });

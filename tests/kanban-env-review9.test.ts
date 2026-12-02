@@ -6,10 +6,13 @@ import { contentHash, isPrepared, projectScripts, publishScripts, readDraftSet }
 import { main as officeTasks } from '../bin/office-tasks.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const wsOf = (r: EnvRig, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
 const draftSet = (dir: string) => readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>;
 
-test('the key the environment was made with stays when the task\'s ticket changes: the app and the final cleanup get it', async (t) => {
+test('the key the environment was made with stays when the task\'s ticket changes: the app and the final cleanup get it', { skip }, async (t) => {
   const r = envRig(t);
   r.publish({ setup: `echo "key-setup:$OFFICE_TASK_KEY" >> ${r.marks}`, app: `echo "key-app:$OFFICE_TASK_KEY" >> ${r.marks}; echo up; exec sleep 60`, cleanup: `echo "key-cleanup:$OFFICE_TASK_KEY" >> ${r.marks}` });
   const task = r.task();
@@ -28,7 +31,7 @@ test('the key the environment was made with stays when the task\'s ticket change
   assert.deepEqual(r.seen().filter((x) => x.startsWith('key-')), [`key-setup:${key}`, `key-app:${key}`, `key-cleanup:${key}`]);
 });
 
-test('a worktree made again at the same path is not prepared any more, a repository\'s worktree of several neither', async (t) => {
+test('a worktree made again at the same path is not prepared any more, a repository\'s worktree of several neither', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -63,7 +66,7 @@ test('a worktree made again at the same path is not prepared any more, a reposit
   assert.equal(r.seen().filter((x) => x.startsWith('setup:')).length, 3);
 });
 
-test('what is published is the copy that was checked, not what the draft folder holds by then', (t) => {
+test('what is published is the copy that was checked, not what the draft folder holds by then', { skip }, (t) => {
   const r = envRig(t);
   const dir = path.join(r.root, 'draft');
   const manifest = r.draft(dir, { tag: 'tested' });

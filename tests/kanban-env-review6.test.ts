@@ -11,6 +11,9 @@ import { allocateSlot, isPrepared, listTaskEnvIds, projectScripts, publishScript
 import { def, makeCtx } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const wsOf = (r: EnvRig, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
 const until = async (what: string, fn: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
@@ -21,7 +24,7 @@ const until = async (what: string, fn: () => boolean, ms = 5000) => {
 };
 const draftSet = (dir: string) => readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>;
 
-test('a project whose id is `tasks` starts its tasks without environment instructions, and its scripts never meet the tasks\' folders', (t) => {
+test('a project whose id is `tasks` starts its tasks without environment instructions, and its scripts never meet the tasks\' folders', { skip }, (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'env-tasks-'));
   const ctx = makeCtx([def('tasks', root)]);
   t.after(() => {
@@ -42,7 +45,7 @@ test('a project whose id is `tasks` starts its tasks without environment instruc
   assert.equal(readTaskState(ctx.filesDir, task.id)?.slot, 1);
 });
 
-test('a draft edited in its own folder while its cleanup runs from there is another version: the request is refused, not joined', async (t) => {
+test('a draft edited in its own folder while its cleanup runs from there is another version: the request is refused, not joined', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -74,7 +77,7 @@ test('a draft edited in its own folder while its cleanup runs from there is anot
   assert.equal(r.seen().includes('cleanup:C'), false);
 });
 
-test('a setup that fails when run again takes the worktree\'s prepared mark away: the next app start runs the setup', async (t) => {
+test('a setup that fails when run again takes the worktree\'s prepared mark away: the next app start runs the setup', { skip }, async (t) => {
   const r = envRig(t);
   const broken = path.join(r.root, 'broken');
   r.publish({ setup: `if [ -f ${broken} ]; then exit 3; fi` });
@@ -104,7 +107,7 @@ test('a setup that fails when run again takes the worktree\'s prepared mark away
   assert.equal(isPrepared(r.ctx.filesDir, task.id, ws.dir), true);
 });
 
-test('an agent\'s run and a button\'s run get the same variables for a task\'s plain folders', (t) => {
+test('an agent\'s run and a button\'s run get the same variables for a task\'s plain folders', { skip }, (t) => {
   const r = envRig(t);
   r.publish();
   const checkout = path.join(r.root, 'app');
@@ -129,7 +132,7 @@ test('an agent\'s run and a button\'s run get the same variables for a task\'s p
   assert.equal(vars(agent).OFFICE_CHECKOUT_DOCS_DIR, docs);
 });
 
-test('the cleanup of a deleted task still runs with its owner\'s sign-ins', async (t) => {
+test('the cleanup of a deleted task still runs with its owner\'s sign-ins', { skip }, async (t) => {
   const r = envRig(t);
   (r.ctx as { runAs?: unknown }).runAs = { claudeReady: () => true, why: () => '', apply: (owner: string, env: Record<string, string>) => void (env.TEST_OWNER = owner) };
   r.publish({ setup: `echo "owner-setup:$TEST_OWNER" >> ${r.marks}`, cleanup: `echo "owner-cleanup:$TEST_OWNER" >> ${r.marks}` });

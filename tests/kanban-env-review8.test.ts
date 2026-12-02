@@ -9,6 +9,9 @@ import { hasTaskEnv, readDraftSet, readProjectRecord, readTaskState } from '../s
 import { client, WHO } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
+// These tests run sh scripts (or assert POSIX modes): they are not run on Windows (see kanban-env-node.test.ts for the Node scripts).
+const skip = process.platform === 'win32';
+
 const wsOf = (r: EnvRig, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
 const draftSet = (dir: string) => readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>;
 const alive = (pid: number) => {
@@ -20,7 +23,7 @@ const alive = (pid: number) => {
   }
 };
 
-test('a review of pull requests in two repositories: the scripts get them, by the project\'s repository ids', (t) => {
+test('a review of pull requests in two repositories: the scripts get them, by the project\'s repository ids', { skip }, (t) => {
   const r = envRig(t);
   r.publish();
   r.ctx.project('app')!.repos = [
@@ -38,7 +41,7 @@ test('a review of pull requests in two repositories: the scripts get them, by th
   assert.equal(plain.params.OFFICE_TASK_PRS, '');
 });
 
-test('a task that has ended runs nothing new, from a button either: its cleaned environment does not come back', async (t) => {
+test('a task that has ended runs nothing new, from a button either: its cleaned environment does not come back', { skip }, async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
@@ -64,7 +67,7 @@ test('a task that has ended runs nothing new, from a button either: its cleaned 
   assert.equal(view.runnable, undefined);
 });
 
-test('the cleanup of an ended task that failed can still be run again', async (t) => {
+test('the cleanup of an ended task that failed can still be run again', { skip }, async (t) => {
   const r = envRig(t);
   const broken = path.join(r.root, 'broken');
   writeFileSync(broken, '');
@@ -86,7 +89,7 @@ test('the cleanup of an ended task that failed can still be run again', async (t
   assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
 });
 
-test('an app that ends by itself with exit 0 after it was ready does not pass the publish gate', async (t) => {
+test('an app that ends by itself with exit 0 after it was ready does not pass the publish gate', { skip }, async (t) => {
   const r = envRig(t);
   r.ctx.settings.setProject('app', { environmentInstructions: 'Use the scripts' });
   await r.plugin.generator.onSettingsSaved('app', WHO);
