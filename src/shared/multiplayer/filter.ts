@@ -158,6 +158,11 @@ export const SERVER_MSG_OUT = {
   'kanban.issueDetail': 'drop',
   'kanban.issueDraft': 'drop',
   'kanban.instructionsDraft': 'drop',
+  // Test credentials and folders of a task's environment, and the owner's instructions.
+  'kanban.env': 'drop',
+  'kanban.envLog': 'drop',
+  'kanban.envProject': 'drop',
+  'kanban.envProposal': 'drop',
   'kanban.issueComments': 'drop',
   'kanban.issueChildren': 'drop',
   'kanban.issuePeople': 'drop',
@@ -224,7 +229,7 @@ function kanbanSettingsFor(s: KanbanSettings, scope: VisitorScope): KanbanSettin
   const projects: KanbanSettings['projects'] = {};
   for (const id of scope.projects) {
     const ps = s.projects[id];
-    if (ps) projects[id] = { ...ps, issueSources: [], prompts: {} };
+    if (ps) projects[id] = { ...ps, issueSources: [], prompts: {}, environmentInstructions: '' };
   }
   return { ...s, projects };
 }

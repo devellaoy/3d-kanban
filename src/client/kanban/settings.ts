@@ -38,6 +38,7 @@ import { checkbox, field, numberInput, numberValue, run, projectSelect, select, 
 import { sourcesPane } from './settings-sources';
 import { jiraConnectionsFieldset } from './jira-connections';
 import { attachInstructionsDraft } from './instructionsdraft';
+import { envSettingsField } from './envsettings';
 
 /** The tabs of Projects. */
 export type ProjectTab = 'project' | 'sources' | 'skills' | 'prompts';
@@ -250,7 +251,7 @@ export function generalPane(api: KanbanApi, s: KanbanSettings, refetch: boolean)
 // --- Projects --------------------------------------------------------------------------------------
 
 /** ⚙️ Project: its name, its repositories, its instructions and overrides. */
-export function projectPane(api: Pick<KanbanApi, 'request'>, projectId: string, s: KanbanSettings, cleanups: Cleanups): HTMLElement {
+export function projectPane(api: Pick<KanbanApi, 'request' | 'on'>, projectId: string, s: KanbanSettings, cleanups: Cleanups): HTMLElement {
   const info = kstore.projectOf(projectId)!;
   const ps: ProjectSettings = s.projects[projectId] ?? projectDefaults();
 
@@ -287,7 +288,7 @@ export function projectPane(api: Pick<KanbanApi, 'request'>, projectId: string, 
   });
 
   // Repositories
-  type Row = { repo: ProjectRepoInput; el: HTMLElement; nameBox: HTMLInputElement; read(): ProjectRepoInput };
+  type Row = { repo: ProjectRepoInput; el: HTMLElement; nameBox: HTMLInputElement; ins: HTMLTextAreaElement; read(): ProjectRepoInput };
   const rows: Row[] = [];
   const list = h('div.kb-repos');
   const makeRow = (r: ProjectRepo | ProjectRepoInput): Row => {
@@ -312,6 +313,7 @@ export function projectPane(api: Pick<KanbanApi, 'request'>, projectId: string, 
       repo: r as ProjectRepoInput,
       el,
       nameBox: name,
+      ins,
       read: () => ({
         id: r.id,
         name: name.value.trim() || r.name,
@@ -358,6 +360,8 @@ export function projectPane(api: Pick<KanbanApi, 'request'>, projectId: string, 
   const prReview = textArea(ps.prReviewInstructions ?? '', { rows: 4, maxlength: KANBAN_LIMITS.promptText, placeholder: 'e.g. how to start the environments, and how to make a copy of the database that the test may add data to' });
   // "Write with AI" beside the Expand button of the two (instructionsdraft.ts).
   attachInstructionsDraft(api, projectId, { testing, prReview }, cleanups, { branch, general });
+  // The text the environment scripts are made from, with how they stand (envsettings.ts).
+  const env = envSettingsField(api, projectId, ps.environmentInstructions ?? '', { general, testing, prReview, repo: (id) => rows.find((r) => r.repo.id === id)?.ins }, cleanups);
   const fields = thisProjectFields(ps, s);
   const save = saveButton();
   save.addEventListener('click', () => {
@@ -368,6 +372,7 @@ export function projectPane(api: Pick<KanbanApi, 'request'>, projectId: string, 
       generalInstructions: general.value,
       testingInstructions: testing.value,
       prReviewInstructions: prReview.value,
+      environmentInstructions: env.box.value,
       ...own,
     };
     void run(() => api.request({ t: 'kanban.project.settings.set', project: projectId, settings: settings as Partial<ProjectSettings> }), save, 'Saved');
@@ -388,6 +393,7 @@ export function projectPane(api: Pick<KanbanApi, 'request'>, projectId: string, 
       'fieldset',
       {},
       h('legend', {}, 'Instructions'),
+      env.el,
       field('Branch naming', branch, 'Empty: the default (see Prompts → Branch naming)'),
       field('General instructions', general),
       field('Debugging and testing', testing, 'Read by a task’s agents before they test or verify anything: how to install, run and test the project'),

@@ -405,6 +405,7 @@ export interface ProjectSettings {
   generalInstructions: string;
   testingInstructions: string;
   prReviewInstructions: string; // what the UI tester of a pull-request review is told: how to start the environments and prepare test data (see instructions.ts)
+  environmentInstructions: string; // how to set up and run the project's apps; the scripts are generated from it (see env.ts)
   maxConcurrent: number; // tasks of this project running at once
   /** What its issues, pull requests and commits are written in: FOLLOW_PROJECT (@project) goes by its own instructions; unset, the office's. */
   publicLanguage?: string;

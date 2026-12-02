@@ -22,6 +22,7 @@ import { conversationFilePath, planFilePath } from '../src/server/kanban/taskfil
 import { keepUiTestReport, resetUiTestReport } from '../src/server/kanban/engine/uitesting.js';
 import { uiTestReport } from '../src/server/kanban/engine/prreview-ui.js';
 import { syncBuiltinESMExports } from 'node:module';
+import { publishScripts } from '../src/server/kanban/integrations/env/store.js';
 import { HISTORY_TEXT_MAX } from '../src/server/kanban/engine/taskfiles-block.js';
 
 function setup(t: { after(fn: () => void): void }, office: Record<string, { text: string }> = {}, langs: LanguageSettings = {}) {
@@ -702,6 +703,22 @@ test('instructions: every kind names the files, never the text; the files hold t
   assert.equal(readFileSync(at('general.md'), 'utf8').trim(), 'Keep it small.');
   assert.equal(readFileSync(at('testing.md'), 'utf8').trim(), 'npm test');
   assert.equal(readFileSync(at('repo-proj.md'), 'utf8').trim(), 'Run npm test.');
+});
+
+test('instructions: the environment part is there only when the project has published scripts', (t) => {
+  const { def, dir, repo, compose, ctx } = setup(t);
+  const task = insTask(repo);
+  const build = () => compose.build('implement', def, task, 'claude', dir, insX('implement'));
+  assert.doesNotMatch(build(), /office-tasks env/);
+  const draft = path.join(ctx.filesDir, 'draft');
+  mkdirSync(draft, { recursive: true });
+  for (const f of ['setup.sh', 'cleanup.sh']) writeFileSync(path.join(draft, f), '#!/bin/sh\n');
+  const manifest = { version: 1 as const, scripts: [{ id: 'setup', kind: 'setup' as const, file: 'setup.sh', label: 'Set up the app' }, { id: 'cleanup', kind: 'cleanup' as const, file: 'cleanup.sh', label: 'Clean up' }] };
+  assert.ok(typeof publishScripts(ctx.filesDir, 'proj', manifest, draft) === 'object');
+  const text = build();
+  assert.match(text, /office-tasks env run <id>/);
+  assert.match(text, /- setup \(setup\): Set up the app/);
+  assert.equal(count(text, "The project's instructions"), 1);
 });
 
 test('instructions: a pr.review names the repositories involved in the pull requests', (t) => {

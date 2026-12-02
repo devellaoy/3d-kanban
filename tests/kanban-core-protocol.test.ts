@@ -187,7 +187,12 @@ test('good messages come through rebuilt, without anything the validator did not
     refused({ t: 'kanban.task.create', task, once }, /once must be a request key/);
     refused({ t: 'kanban.issues.createTask', project: 'web', issueKey: 'gh:o/w#1', once }, /once must be a request key/);
   }
-  assert.equal(KANBAN_CLIENT_TYPES.size, 66);
+  assert.deepEqual(good({ t: 'kanban.env.run', task: 4, script: 'api', x: 1 }), { t: 'kanban.env.run', task: 4, script: 'api' });
+  assert.deepEqual(good({ t: 'kanban.env.log', task: 4, script: 'api' }), { t: 'kanban.env.log', task: 4, script: 'api', from: 0 });
+  refused({ t: 'kanban.env.run', task: 4, script: '../x' }, /script/);
+  assert.deepEqual(good({ t: 'kanban.env.release', task: 4, x: 1 }), { t: 'kanban.env.release', task: 4 });
+  assert.deepEqual(good({ t: 'kanban.env.cleanup', task: 4, script: 'x' }), { t: 'kanban.env.cleanup', task: 4 });
+  assert.equal(KANBAN_CLIENT_TYPES.size, 76);
 });
 
 test("the primary repository's id is its floor's, up to 40 characters, and repoIds take it", () => {

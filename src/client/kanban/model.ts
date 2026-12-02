@@ -346,8 +346,8 @@ export function showIn3dLink(project: string, workerId?: string, deskId?: string
 // --- The task view --------------------------------------------------------------------------------
 
 /** The tabs of a task's view (taskview.ts), in order. */
-export type TaskTab = 'overview' | 'conversation' | 'plan' | 'runs' | 'terminal' | 'changes' | 'images' | 'prs' | 'issue';
-export const TASK_TABS: readonly TaskTab[] = ['overview', 'conversation', 'plan', 'runs', 'terminal', 'changes', 'images', 'prs', 'issue'];
+export type TaskTab = 'overview' | 'conversation' | 'plan' | 'runs' | 'terminal' | 'changes' | 'images' | 'env' | 'prs' | 'issue';
+export const TASK_TABS: readonly TaskTab[] = ['overview', 'conversation', 'plan', 'runs', 'terminal', 'changes', 'images', 'env', 'prs', 'issue'];
 
 export function isTaskTab(v: unknown): v is TaskTab {
   return typeof v === 'string' && (TASK_TABS as readonly string[]).includes(v);
@@ -357,15 +357,16 @@ export function isTaskTab(v: unknown): v is TaskTab {
  * The tabs a task view shows: every one on the kanban page; embedded (a task window, the 3D worker
  * window's task tab), no Terminal, since that window has the worker's terminal already; and without
  * `changes` (the worker window, whose header's 🌿 Changes opens the same view), no Changes. Images
- * shows everywhere.
+ * shows everywhere. Environment only with `env`: the task's project has environment scripts, or the task an
+ * environment (taskenv.ts), so a project without them has the tabs it always had.
  */
-export function visibleTabs(embedded: boolean, changes = true): TaskTab[] {
-  return TASK_TABS.filter((tab) => !(embedded && tab === 'terminal') && (changes || tab !== 'changes'));
+export function visibleTabs(embedded: boolean, changes = true, env = false): TaskTab[] {
+  return TASK_TABS.filter((tab) => !(embedded && tab === 'terminal') && (changes || tab !== 'changes') && (env || tab !== 'env'));
 }
 
-/** The tab to open: the asked one when the view shows it, else Overview. */
+/** The tab to open: the asked one when the view shows it, else Overview. Environment may be asked for before the office has said the task has one. */
 export function tabFor(asked: unknown, embedded: boolean, changes = true): TaskTab {
-  return isTaskTab(asked) && visibleTabs(embedded, changes).includes(asked) ? asked : 'overview';
+  return isTaskTab(asked) && visibleTabs(embedded, changes, true).includes(asked) ? asked : 'overview';
 }
 
 /** One file's part of a unified diff (from its `diff --git` line to the next one). */

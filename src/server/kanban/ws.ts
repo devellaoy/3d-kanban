@@ -402,6 +402,7 @@ export function createCorePlugin(ctx: KanbanContext, subs: KanbanSubscriptions):
       settingsChanged();
       // The floor's issues board follows the sources: theirs now, or its own repository's without any.
       if (m.settings && 'issueSources' in m.settings) wallSourcesChanged(m.project);
+      ctx.projectSettingsSaved(m.project, c);
       ok(c, m.rid);
     },
     'kanban.project.repos.set': (c, m) => {
