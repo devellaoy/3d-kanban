@@ -150,3 +150,33 @@ test('the browser: run, log and stop on the task\'s workspace; generating is for
   await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '7', task: 999, script: 'app' });
   assert.equal(c.got.at(-1)?.t, 'kanban.error');
 });
+
+test('a setup that ran is not run again by an agent without force, a joined app from another worktree is noted, script ids are checked', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  seat(r, 'rev');
+  const task = r.task({ wt: 'a' });
+  const post = await hookRig(t, r, () => ({ workerId: 'w9', floorId: 'app', taskId: task.id }));
+  for (const op of ['run', 'status', 'stop', 'logs', 'show']) assert.equal((await post({ op, script: '../../../elsewhere/secret' })).status, 400, `${op} checks the script id`);
+  await post({ op: 'run', script: 'setup' });
+  await settle(post, 'setup', 'ok');
+  const again = await post({ op: 'run', script: 'setup' });
+  assert.equal(again.status, 200);
+  assert.match(again.body.note, /already set up; use --force/);
+  assert.equal(again.body.state.status, 'ok');
+  await new Promise((ok) => setTimeout(ok, 200));
+  assert.equal(r.seen().length, 1, 'not run again');
+  await post({ op: 'run', script: 'setup', force: true });
+  await settle(post, 'setup', 'ok');
+  assert.equal(r.seen().length, 2, 'force runs it again');
+  // The browser's button runs it again too.
+  const c = client(false);
+  await r.plugin.ws!['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '1', task: task.id, script: 'setup' });
+  await r.plugin.core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  assert.equal(r.seen().length, 3);
+  // An app that runs from the task's own worktree is joined from the agent's, with a note.
+  r.plugin.core.run(task, 'app', { dir: r.wsDir('a'), repos: [] });
+  await r.plugin.core.runner.waitFor(task.id, 'app', ['ready'], 5000);
+  const joined = await post({ op: 'run', script: 'app' });
+  assert.match(joined.body.note, /already running from .*a; stop it first to run it from your worktree/);
+});

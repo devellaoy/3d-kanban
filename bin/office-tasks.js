@@ -58,11 +58,12 @@ const USAGE = `Usage:
                                               stdin that sends nothing for 3 s counts as empty
   office-tasks env list                       the scripts that set up, run and clean up this task's
                                               environment: their states, the variables they get
-  office-tasks env run [--draft <dir>] <id> [--wait <s>]
+  office-tasks env run [--draft <dir>] [--force] <id> [--wait <s>]
                                               run a script and follow it (--wait: up to <s> seconds,
                                               default 100). Exit 0 = ok or ready, 1 = failed, 3 = still
                                               running (then: env wait <id>). --draft: a draft of the
-                                              scripts, for the task that makes them
+                                              scripts, for the task that makes them. A setup that ran
+                                              in your worktree already isn't run again without --force
   office-tasks env wait <id> [--wait <s>]     follow a running script (same exit codes)
   office-tasks env stop <id>                  stop a running app
   office-tasks env status [<id>]              the state of one script or all
@@ -198,8 +199,8 @@ export const ENV_WAIT_DEFAULT = 100;
 function parseEnv(rest) {
   const [op, ...args] = rest;
   if (!ENV_OPS.includes(op)) throw new UsageError(`env takes one of ${ENV_OPS.join(', ')}`);
-  const { opts, words } = options(args, ['--draft', '--wait', '--from'], ['--secret']);
-  const allowed = { run: ['--draft', '--wait'], wait: ['--wait'], logs: ['--from'], show: ['--draft'], 'info-set': ['--secret'] }[op] ?? [];
+  const { opts, words } = options(args, ['--draft', '--wait', '--from'], ['--secret', '--force']);
+  const allowed = { run: ['--draft', '--wait', '--force'], wait: ['--wait'], logs: ['--from'], show: ['--draft'], 'info-set': ['--secret'] }[op] ?? [];
   for (const f of Object.keys(opts)) if (!allowed.includes(f)) throw new UsageError(`env ${op} takes no ${f}`);
   const count = (n, what) => {
     if (words.length !== n) throw new UsageError(`env ${op} takes ${what}`);
@@ -225,6 +226,7 @@ function parseEnv(rest) {
     count(1, 'a script id');
     out.body.script = words[0];
     if (opts['--draft'] !== undefined) out.body.draft = path.resolve(String(opts['--draft']));
+    if (op === 'run' && opts['--force']) out.body.force = true;
     if (op === 'logs') out.body.from = number('--from', 0) ?? 0;
     if (op === 'run' || op === 'wait') out.wait = number('--wait', 0) ?? ENV_WAIT_DEFAULT;
   }
@@ -516,10 +518,12 @@ async function runEnv(cmd, ctx, io, out) {
   if (op === 'run') {
     const a = await call('env', { body }, ctx);
     out(`${body.script}: ${envState(a.state)}`);
+    if (a.note) out(a.note);
     return followEnv(body.script, cmd.wait, ctx, io, out);
   }
   if (op === 'wait') return followEnv(body.script, cmd.wait, ctx, io, out);
   const a = await call('env', { body }, ctx);
+  if (a.note && op !== 'list') out(a.note);
   if (op === 'list') out(formatEnvList(a));
   else if (op === 'status') {
     if (body.script) out(`${body.script}: ${envState(a.state)}`);

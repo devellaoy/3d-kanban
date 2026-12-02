@@ -10,6 +10,7 @@ test('env: the arguments become a request body', () => {
   assert.deepEqual(parseArgs(['env', 'run', 'api']), { cmd: 'env', op: 'run', body: { op: 'run', script: 'api' }, wait: 100 });
   const draft = parseArgs(['env', 'run', '--draft', 'drafts/a', 'setup', '--wait', '30']);
   assert.deepEqual(draft, { cmd: 'env', op: 'run', body: { op: 'run', script: 'setup', draft: path.resolve('drafts/a') }, wait: 30 });
+  assert.deepEqual(parseArgs(['env', 'run', 'setup', '--force']).body, { op: 'run', script: 'setup', force: true });
   assert.deepEqual(parseArgs(['env', 'wait', 'api', '--wait=5']).wait, 5);
   assert.deepEqual(parseArgs(['env', 'logs', 'api', '--from', '120']).body, { op: 'logs', script: 'api', from: 120 });
   assert.deepEqual(parseArgs(['env', 'status']).body, { op: 'status' });
@@ -17,7 +18,7 @@ test('env: the arguments become a request body', () => {
   assert.deepEqual(parseArgs(['env', 'info-set', 'Admin', 'a@b / pw', '--secret']).body, { op: 'info-set', label: 'Admin', value: 'a@b / pw', secret: true });
   assert.deepEqual(parseArgs(['env', 'info-set', 'Pw', '--', '-dash']).body, { op: 'info-set', label: 'Pw', value: '-dash' });
   assert.deepEqual(parseArgs(['env', 'publish', 'out/draft']).body, { op: 'publish', dir: path.resolve('out/draft') });
-  for (const bad of [['env'], ['env', 'nope'], ['env', 'run'], ['env', 'run', 'a', 'b'], ['env', 'list', 'x'], ['env', 'run', 'a', '--wait', 'x'], ['env', 'stop', 'a', '--draft', 'd'], ['env', 'info-set', 'only-label']]) {
+  for (const bad of [['env'], ['env', 'nope'], ['env', 'run'], ['env', 'run', 'a', 'b'], ['env', 'list', 'x'], ['env', 'run', 'a', '--wait', 'x'], ['env', 'stop', 'a', '--draft', 'd'], ['env', 'stop', 'a', '--force'], ['env', 'info-set', 'only-label']]) {
     assert.throws(() => parseArgs(bad), UsageError, bad.join(' '));
   }
 });
@@ -95,4 +96,15 @@ test('env: the plain commands print what the office says', async () => {
   const err: string[] = [];
   assert.equal(await officeTasks(['env', 'publish', '/tmp/d'], { env: ENV, fetch: bad, out: () => {}, err: (s: string) => err.push(s) }), 1);
   assert.match(err[0], /Not published/);
+});
+
+test('env run prints the note the office adds', async () => {
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    const { op } = JSON.parse(String(init.body)) as { op: string };
+    const answer = op === 'run' ? { ok: true, state: { status: 'ok' }, note: 'already set up; use --force to run it again' } : op === 'status' ? { ok: true, state: { status: 'ok' } } : { ok: true, text: '', next: 0, size: 0 };
+    return new Response(JSON.stringify(answer), { status: 200 });
+  }) as unknown as typeof fetch;
+  const r = await run(['env', 'run', 'setup'], { calls: [], fetchImpl });
+  assert.equal(r.code, 0);
+  assert.ok(r.out.includes('already set up; use --force to run it again'));
 });

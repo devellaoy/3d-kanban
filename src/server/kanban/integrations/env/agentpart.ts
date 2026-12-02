@@ -16,7 +16,7 @@ ${list}
 
 Commands (from your terminal):
 - \`office-tasks env list\`: the scripts with their state and the variables; \`office-tasks env status\`, \`office-tasks env logs <id>\`, \`office-tasks env show <id>\` (the script's source).
-- \`office-tasks env run <id>\`: runs a script and follows it (waits up to 100 s; exit 0 = ok or ready, 1 = failed, 3 = still running: then \`office-tasks env wait <id>\`). Apps (start scripts) keep running after it returns: stop them with \`office-tasks env stop <id>\` when you are done.
-- The setup runs by itself when your task starts, in the background. \`office-tasks env run setup\` joins one that is running: wait for it before testing, and do not set the environment up by hand or follow manual setup, start or cleanup steps in other instructions where a script covers them.
+- \`office-tasks env run <id>\`: runs a script and follows it (waits up to 100 s; exit 0 = ok or ready, 1 = failed, 3 = still running: then \`office-tasks env wait <id>\`). Apps (start scripts) keep running after it returns, and a call joins an app that is already running (the reply says when it runs from another worktree than yours: stop it first to run it from yours): stop them with \`office-tasks env stop <id>\` when you are done.
+- The setup runs by itself when your task starts, in the background. \`office-tasks env run setup\` joins one that is running and, in a worktree that is set up already, does nothing and says so (\`--force\` runs it again, only when something it depends on changed): wait for it before testing, and do not set the environment up by hand or follow manual setup, start or cleanup steps in other instructions where a script covers them.
 - Write down the logins and addresses you make for testing with \`office-tasks env info-set "<label>" "<value>" [--secret]\`; people see them on the task's Environment tab.`;
 }

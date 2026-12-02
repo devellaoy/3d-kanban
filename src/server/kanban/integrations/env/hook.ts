@@ -2,21 +2,22 @@
 // of a run is the CALLING worker's worktree (a pull-request reviewer's is not its task's workspace), the
 // task is the worker's own. Every operation answers at once; runs are followed with status and logs.
 //   {op: 'list'}                          scripts with their states, the variables, the info
-//   {op: 'run', script, draft?}           starts a script (draft: the generation task's draft folder)
+//   {op: 'run', script, draft?, force?}   starts a script (draft: the generation task's draft folder; force: run a setup again
+//                                         in a worktree that is set up already)
 //   {op: 'status', script?}  {op: 'stop', script}  {op: 'logs', script, from?}  {op: 'show', script, draft?}
 //   {op: 'info'}  {op: 'info-set', label, value, secret?}
 //   {op: 'publish', dir}                  the generation task only
 
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { EnvScript } from '../../../../shared/kanban/env.js';
+import { ENV_SCRIPT_ID_RE, type EnvScript } from '../../../../shared/kanban/env.js';
 import type { KanbanHookCaller, KanbanHookHandler } from '../../registry.js';
 import { grantDir } from '../../uploads.js';
 import { readJson, sendJson } from '../util.js';
 import type { EnvCore } from './core.js';
 import type { EnvGenerator } from './generate.js';
 import { taskWorkspace, type EnvWorkspace } from './params.js';
-import { allocateSlot, getInfo, hasTaskEnv, projectScripts, readDraftSet, readLog, setInfo, taskScripts, type ScriptSet } from './store.js';
+import { allocateSlot, getInfo, hasTaskEnv, projectScripts, readDraftSet, readLog, readTaskState, setInfo, taskScripts, type ScriptSet } from './store.js';
 
 class Refused extends Error {
   constructor(message: string, readonly status = 400) {
@@ -64,8 +65,15 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
     return { dir, set };
   };
 
-  const scriptOf = (set: ScriptSet | undefined, id: unknown): EnvScript => {
+  /** A script id of a request: a script id and nothing else (it names a log file). */
+  const scriptId = (id: unknown): string => {
     if (typeof id !== 'string' || !id) throw new Refused('Say which script: script');
+    if (!ENV_SCRIPT_ID_RE.test(id)) throw new Refused('script must be a script id');
+    return id;
+  };
+
+  const scriptOf = (set: ScriptSet | undefined, raw: unknown): EnvScript => {
+    const id = scriptId(raw);
     const s = set?.manifest.scripts.find((x) => x.id === id);
     if (!s) throw new Refused(`There's no script ${id}${set ? ` (they are: ${set.manifest.scripts.map((x) => x.id).join(', ')})` : ''}`, 404);
     return s;
@@ -105,27 +113,34 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
           if (!isGen) throw new Refused('--draft is only for the task that makes the environment scripts', 403);
           use = draft(who, task.id, b.draft).set;
         } else needSet();
-        scriptOf(use ?? set, b.script);
-        const r = core.run(task, b.script as string, target(who, task), use);
+        const script = scriptOf(use ?? set, b.script);
+        const ws = target(who, task);
+        const have = core.runner.state(task.id, script.id);
+        // A setup that ran for this worktree is not run again by every call: the agent says so with force.
+        if (!use && script.kind === 'setup' && b.force !== true && have.status !== 'running' && readTaskState(ctx.filesDir, task.id)?.prepared.includes(ws.dir) && taskScripts(ctx.filesDir, task.id)) {
+          return { ok: true, script: script.id, state: have, note: 'already set up; use --force to run it again' };
+        }
+        const r = core.run(task, script.id, ws, use);
         if (typeof r === 'string') throw new Refused(r, 409);
-        return { ok: true, script: b.script, state: r };
+        const joined = (have.status === 'running' || have.status === 'ready') && have.workspace && have.workspace !== ws.dir;
+        return { ok: true, script: script.id, state: r, ...(joined ? { note: `already running from ${have.workspace}; stop it first to run it from your worktree` } : {}) };
       }
       case 'status': {
         if (b.script !== undefined) {
-          if (typeof b.script !== 'string') throw new Refused('script must be a script id');
-          return { ok: true, script: b.script, state: core.runner.state(task.id, b.script) };
+          const sid = scriptId(b.script);
+          return { ok: true, script: sid, state: core.runner.state(task.id, sid) };
         }
         return { ok: true, states: core.runner.states(task.id) };
       }
       case 'stop': {
-        if (typeof b.script !== 'string' || !b.script) throw new Refused('Say which script: script');
-        return { ok: true, script: b.script, state: core.runner.stop(task.id, b.script) };
+        const sid = scriptId(b.script);
+        return { ok: true, script: sid, state: core.runner.stop(task.id, sid) };
       }
       case 'logs': {
-        if (typeof b.script !== 'string' || !b.script) throw new Refused('Say which script: script');
+        const sid = scriptId(b.script);
         const from = b.from === undefined ? 0 : b.from;
         if (!Number.isSafeInteger(from) || (from as number) < 0) throw new Refused('from is a byte offset');
-        return { ok: true, ...readLog(ctx.filesDir, task.id, b.script, from as number) };
+        return { ok: true, ...readLog(ctx.filesDir, task.id, sid, from as number) };
       }
       case 'show': {
         const use = b.draft !== undefined ? (isGen ? draft(who, task.id, b.draft).set : undefined) : needSet();
