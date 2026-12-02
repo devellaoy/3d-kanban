@@ -64,6 +64,7 @@ const USAGE = `Usage:
                                               running (then: env wait <id>). --draft: a draft of the
                                               scripts, for the task that makes them. A setup that ran
                                               in your worktree already isn't run again without --force
+                                              (--force also moves the task to the project's newer scripts)
   office-tasks env wait <id> [--wait <s>]     follow a running script (same exit codes)
   office-tasks env stop <id>                  stop a running app
   office-tasks env status [<id>]              the state of one script or all
@@ -519,6 +520,8 @@ async function runEnv(cmd, ctx, io, out) {
     const a = await call('env', { body }, ctx);
     out(`${body.script}: ${envState(a.state)}`);
     if (a.note) out(a.note);
+    // The office's own final answer (a setup that is already done for this worktree): nothing to follow, and the script's latest state may be another worktree's.
+    if (a.final) return a.state.status === 'ok' || a.state.status === 'ready' ? 0 : 1;
     return followEnv(body.script, cmd.wait, ctx, io, out);
   }
   if (op === 'wait') return followEnv(body.script, cmd.wait, ctx, io, out);

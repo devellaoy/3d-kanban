@@ -108,3 +108,16 @@ test('env run prints the note the office adds', async () => {
   assert.equal(r.code, 0);
   assert.ok(r.out.includes('already set up; use --force to run it again'));
 });
+
+test('env run ends at once on the office\'s own final answer, without following another worktree\'s state', async () => {
+  const calls: string[] = [];
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    const { op } = JSON.parse(String(init.body)) as { op: string };
+    calls.push(op);
+    const answer = op === 'run' ? { ok: true, state: { status: 'ok' }, final: true, note: 'already set up; use --force to run it again' } : { ok: true, state: { status: 'failed', exitCode: 1 }, text: '', next: 0, size: 0 };
+    return new Response(JSON.stringify(answer), { status: 200 });
+  }) as unknown as typeof fetch;
+  const r = await run(['env', 'run', 'setup'], { calls: [], fetchImpl });
+  assert.equal(r.code, 0);
+  assert.deepEqual(calls, ['run']);
+});

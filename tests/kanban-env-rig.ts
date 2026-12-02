@@ -16,6 +16,10 @@ export interface DraftOpts {
   cleanupExit?: number;
   setupExit?: number;
   app?: string;
+  /** A line the setup runs before it ends (a slow one, say). */
+  setup?: string;
+  /** The body of a start script `dep` that `app` needs. */
+  dep?: string;
 }
 
 export interface EnvRig {
@@ -60,10 +64,11 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
     project: 'app',
     wsDir,
     seen: () => readFileSync(marks, 'utf8').split('\n').filter(Boolean),
-    draft: (dir, { tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60' } = {}) => {
+    draft: (dir, { tag = 'v1', cleanupExit = 0, setupExit = 0, app = 'echo up; exec sleep 60', setup = '', dep } = {}) => {
       mkdirSync(dir, { recursive: true });
       const files: Record<string, string> = {
-        'setup.sh': `echo "setup:${tag}:$OFFICE_WORKSPACE_DIR" >> ${marks}\nexit ${setupExit}`,
+        'setup.sh': `echo "setup:${tag}:$OFFICE_WORKSPACE_DIR" >> ${marks}\n${setup}\nexit ${setupExit}`,
+        ...(dep ? { 'dep.sh': dep } : {}),
         'app.sh': app,
         'cleanup.sh': `echo "cleanup:${tag}:$OFFICE_TASK_ID:$OFFICE_ENV_SLOT" >> ${marks}\nexit ${cleanupExit}`,
       };
@@ -75,7 +80,8 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
         version: 1,
         scripts: [
           { id: 'setup', kind: 'setup', file: 'setup.sh', label: 'Set up' },
-          { id: 'app', kind: 'start', file: 'app.sh', label: 'App', ready: { log: 'up', timeoutSec: 5 } },
+          ...(dep ? [{ id: 'dep', kind: 'start' as const, file: 'dep.sh', label: 'Dep', ready: { log: 'dep up', timeoutSec: 5 } }] : []),
+          { id: 'app', kind: 'start', file: 'app.sh', label: 'App', ready: { log: 'up', timeoutSec: 5 }, ...(dep ? { needs: ['dep'] } : {}) },
           { id: 'cleanup', kind: 'cleanup', file: 'cleanup.sh', label: 'Clean up' },
         ],
       };

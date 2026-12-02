@@ -17,7 +17,7 @@ import { readJson, sendJson } from '../util.js';
 import type { EnvCore } from './core.js';
 import type { EnvGenerator } from './generate.js';
 import { taskWorkspace, type EnvWorkspace } from './params.js';
-import { allocateSlot, getInfo, hasTaskEnv, projectScripts, readDraftSet, readLog, readTaskState, setInfo, taskScripts, type ScriptSet } from './store.js';
+import { allocateSlot, getInfo, hasTaskEnv, isPrepared, projectScripts, readDraftSet, readLog, setInfo, taskScripts, type ScriptSet } from './store.js';
 
 class Refused extends Error {
   constructor(message: string, readonly status = 400) {
@@ -116,14 +116,19 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
         const script = scriptOf(use ?? set, b.script);
         const ws = target(who, task);
         const have = core.runner.state(task.id, script.id);
-        // A setup that ran for this worktree is not run again by every call: the agent says so with force.
-        if (!use && script.kind === 'setup' && b.force !== true && have.status !== 'running' && readTaskState(ctx.filesDir, task.id)?.prepared.includes(ws.dir) && taskScripts(ctx.filesDir, task.id)) {
-          return { ok: true, script: script.id, state: have, note: 'already set up; use --force to run it again' };
+        const own = have.workspace === ws.dir;
+        // A setup that ran for this worktree (with the task's current snapshot) is not run again by every call: the agent says so with force.
+        // The answer is this worktree's own and final: `have` may be another worktree's setup, which the caller must not follow.
+        if (!use && script.kind === 'setup' && b.force !== true && !(have.status === 'running' && own) && isPrepared(ctx.filesDir, task.id, ws.dir)) {
+          return { ok: true, script: script.id, state: { status: 'ok', workspace: ws.dir }, final: true, note: 'already set up; use --force to run it again' };
         }
-        const r = core.run(task, script.id, ws, use);
+        // Newer project scripts replace the task's frozen snapshot only on a setup the agent asks for again (--force) or retries after a failure.
+        const explicit = script.kind === 'setup' && (b.force === true || (have.status === 'failed' && own));
+        const r = core.run(task, script.id, ws, use, explicit);
         if (typeof r === 'string') throw new Refused(r, 409);
-        const joined = (have.status === 'running' || have.status === 'ready') && have.workspace && have.workspace !== ws.dir;
-        return { ok: true, script: script.id, state: r, ...(joined ? { note: `already running from ${have.workspace}; stop it first to run it from your worktree` } : {}) };
+        const busy = (have.status === 'running' || have.status === 'ready') && have.workspace && !own;
+        const note = !busy ? undefined : script.kind === 'setup' ? `the setup of ${have.workspace} is running: yours starts when it has ended` : `already running from ${have.workspace}; stop it first to run it from your worktree`;
+        return { ok: true, script: script.id, state: r, ...(note ? { note } : {}) };
       }
       case 'status': {
         if (b.script !== undefined) {

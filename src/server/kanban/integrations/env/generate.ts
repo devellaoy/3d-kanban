@@ -13,13 +13,16 @@ import { putOfficeFile } from '../../officefile.js';
 import { grantDir } from '../../uploads.js';
 import type { EnvCore } from './core.js';
 import { generationPrompt } from './prompt.js';
-import { contentHash, projectScripts, publishScripts, readDraftSet, readProjectRecord, removeProjectScripts, textHash, writeProjectRecord, type ProjectEnvRecord } from './store.js';
+import { cleanupLeftovers, contentHash, projectScripts, publishScripts, readDraftSet, readProjectRecord, removeProjectScripts, textHash, writeProjectRecord, type ProjectEnvRecord } from './store.js';
 
 /** The draft folder of a generation task. */
 export const draftDirOf = (filesDir: string, taskId: number) => path.join(grantDir(filesDir, taskId), 'env-draft');
 
 /** The file in the generation task's grant folder that holds its whole prompt (the description only points at it). */
 export const generationFileOf = (filesDir: string, taskId: number) => path.join(grantDir(filesDir, taskId), 'env-generation.md');
+
+/** The folder of the generation task's grant folder that holds the complete current instruction texts, one file each. */
+export const currentDirOf = (filesDir: string, taskId: number) => path.join(grantDir(filesDir, taskId), 'env-current');
 
 export class EnvGenerator {
   /** One change of a project's generation at a time. */
@@ -62,6 +65,7 @@ export class EnvGenerator {
       scripts: (set?.manifest.scripts ?? []).map((s) => ({ id: s.id, label: s.label, kind: s.kind })),
       ...(rec?.updatedAt ? { updatedAt: rec.updatedAt } : {}),
       hasProposal: !!rec?.proposal,
+      leftovers: cleanupLeftovers(this.ctx.filesDir, project, (id) => !!this.ctx.repo.getTask(id)),
     };
   }
 
@@ -71,9 +75,8 @@ export class EnvGenerator {
   }
 
   private save(project: string, patch: Partial<ProjectEnvRecord>) {
-    const rec = readProjectRecord(this.ctx.filesDir, project) ?? { sourceHash: '', status: 'none' as const, updatedAt: 0 };
-    const next = { ...rec, ...patch, updatedAt: Date.now() };
-    writeProjectRecord(this.ctx.filesDir, project, { ...next, status: this.status(project).status });
+    const { status: _stale, ...rec } = readProjectRecord(this.ctx.filesDir, project) ?? { sourceHash: '', updatedAt: 0 };
+    writeProjectRecord(this.ctx.filesDir, project, { ...rec, ...patch, updatedAt: Date.now() });
   }
 
   private serial<T>(project: string, fn: () => Promise<T>): Promise<T> {
@@ -140,20 +143,20 @@ export class EnvGenerator {
     const draftDir = draftDirOf(ctx.filesDir, task.id);
     // The prompt carries the project's instructions, which a visitor of the office must not read through the task's description:
     // it goes to a file in the task's own folder and the description only points at it. The file exists before the task starts.
-    const prompt = generationPrompt({
-      projectName: def.name,
-      instructions: ps.environmentInstructions,
-      draftDir,
-      current: {
-        general: ps.generalInstructions,
-        testing: ps.testingInstructions,
-        prReview: ps.prReviewInstructions,
-        repos: repos.map((r) => ({ id: r.id, name: r.name, instructions: (r.instructions ?? '').slice(0, 6000) })),
-      },
-    });
+    // The current instruction texts go in whole, as files next to it (a text may be 20000 characters and the agent returns the full replacement).
+    const currentDir = currentDirOf(ctx.filesDir, task.id);
+    const current = {
+      dir: currentDir,
+      general: { file: path.join(currentDir, 'general.md'), text: ps.generalInstructions },
+      testing: { file: path.join(currentDir, 'testing.md'), text: ps.testingInstructions },
+      prReview: { file: path.join(currentDir, 'pr-review.md'), text: ps.prReviewInstructions },
+      repos: repos.map((r) => ({ id: r.id, name: r.name, file: path.join(currentDir, `repo-${r.id}.md`), text: r.instructions ?? '' })),
+    };
+    const prompt = generationPrompt({ projectName: def.name, instructions: ps.environmentInstructions, draftDir, current });
     const file = generationFileOf(ctx.filesDir, task.id);
     try {
-      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      mkdirSync(currentDir, { recursive: true, mode: 0o700 });
+      for (const c of [current.general, current.testing, current.prReview, ...current.repos]) putOfficeFile(c.file, c.text);
       if (!putOfficeFile(file, prompt)) throw new Error('the file could not be written');
     } catch (e) {
       ctx.repo.deleteTask(task.id);

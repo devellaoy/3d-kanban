@@ -273,6 +273,7 @@ export const CLIENT_MSG_CLASS = {
   'kanban.instructions.draft.cancel': 'deny',
   'kanban.env.get': 'deny',
   'kanban.env.run': 'deny',
+  'kanban.env.release': 'deny',
   'kanban.env.stop': 'deny',
   'kanban.env.log': 'deny',
   'kanban.env.generate': 'deny',

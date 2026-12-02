@@ -41,13 +41,25 @@ export interface TaskEnvState {
   slot: number;
   /** The workspaces setup has succeeded in. */
   prepared: string[];
+  /**
+   * The content hash of the snapshot each prepared workspace was set up with: "prepared" means prepared with the
+   * CURRENT snapshot. A workspace without an entry (a state file of an older office) counts as prepared.
+   */
+  preparedHash?: Record<string, string>;
+  /**
+   * The hash of the snapshot a setup has started with while no cleanup has succeeded since: what that setup made may exist
+   * (a half-made database too), so the snapshot is FROZEN, the cleanup that undoes it has to be of this very version.
+   */
+  dirty?: string;
+  /** The project the task belongs to (the task's row may be gone when its cleanup is retried). */
+  project?: string;
   /** The workspace the apps run (ran) from. */
   workspace?: string;
   /** The workspace (folders and checkouts) of the last run: what a button without a task workspace runs in. */
   lastWorkspace?: { dir: string; repos: { id: string; dir: string; mainDir: string }[] };
   /** The variables of the last run (the cleanup of a task that is gone needs them). */
   params?: Record<string, string>;
-  /** Cleanups that failed (the folder is released after the third). */
+  /** Cleanups that failed since the last one that succeeded (the environment is kept until a cleanup succeeds or a user releases it). */
   cleanupFailures?: number;
   /** By script id. */
   runs: Record<string, StoredRun>;
@@ -62,7 +74,8 @@ export interface ProjectEnvRecord {
   genHash?: string;
   /** The generation task whose publish made the scripts. */
   publishedGen?: number;
-  status: 'none' | 'generating' | 'ready' | 'stale' | 'failed';
+  /** No longer written (it was computed before the record was saved and could go stale); old files may still have it. */
+  status?: 'none' | 'generating' | 'ready' | 'stale' | 'failed';
   updatedAt: number;
   proposal?: EnvProposal;
 }
@@ -248,28 +261,52 @@ export function taskScripts(filesDir: string, taskId: number): ScriptSet | undef
   return typeof set === 'string' ? undefined : set;
 }
 
-/**
- * Gives the task a snapshot of the project's published scripts, unless it has one (or `replace`). Its
- * environment folder must exist (allocateSlot). The snapshot's set, or why there is none.
- */
-export function snapshotFor(filesDir: string, taskId: number, project: string, replace = false): ScriptSet | string {
+/** Makes `src` the task's snapshot (replacing any), its environment folder must exist. The snapshot's set. */
+export function writeSnapshot(filesDir: string, taskId: number, src: ScriptSet): ScriptSet {
   const dir = taskEnvDir(filesDir, taskId);
-  if (!existsSync(dir)) return `Task #${taskId} has no environment yet`;
-  const have = replace ? undefined : taskScripts(filesDir, taskId);
-  if (have) return have;
-  const src = projectScripts(filesDir, project);
-  if (!src) return `Project ${project} has no published scripts`;
   rmSync(path.join(dir, 'scripts'), { recursive: true, force: true });
   copySet(src, path.join(dir, 'env.json'), path.join(dir, 'scripts'));
   return { manifest: src.manifest, dir: path.join(dir, 'scripts') };
 }
 
-/** Replaces the task's snapshot with the project's published scripts when their content differs. Whether it did. */
-export function refreshSnapshot(filesDir: string, taskId: number, project: string): boolean {
-  const have = taskScripts(filesDir, taskId);
+/**
+ * Gives the task a snapshot of the project's published scripts, unless it has one (or `replace`). Its
+ * environment folder must exist (allocateSlot). The snapshot's set, or why there is none.
+ */
+export function snapshotFor(filesDir: string, taskId: number, project: string, replace = false): ScriptSet | string {
+  if (!existsSync(taskEnvDir(filesDir, taskId))) return `Task #${taskId} has no environment yet`;
+  const have = replace ? undefined : taskScripts(filesDir, taskId);
+  if (have) return have;
   const src = projectScripts(filesDir, project);
-  if (!have || !src || contentHash(have) === contentHash(src)) return false;
-  return typeof snapshotFor(filesDir, taskId, project, true) !== 'string';
+  if (!src) return `Project ${project} has no published scripts`;
+  return writeSnapshot(filesDir, taskId, src);
+}
+
+/** The content hash of the task's snapshot, if it has one. */
+export function snapshotHash(filesDir: string, taskId: number): string | undefined {
+  const set = taskScripts(filesDir, taskId);
+  return set ? contentHash(set) : undefined;
+}
+
+/** Whether setup has succeeded in `dir` with the task's CURRENT snapshot. */
+export function isPrepared(filesDir: string, taskId: number, dir: string): boolean {
+  const st = readTaskState(filesDir, taskId);
+  if (!st?.prepared.includes(dir)) return false;
+  const h = st.preparedHash?.[dir];
+  return !h || h === snapshotHash(filesDir, taskId);
+}
+
+/** The project a task's environment belongs to (the task's row may be gone). */
+export const stateProject = (st: TaskEnvState | undefined): string | undefined => st?.project ?? st?.params?.OFFICE_PROJECT_ID;
+
+/** The project's task environments whose cleanup failed and which are still kept, for the settings to list (retry / release). */
+export function cleanupLeftovers(filesDir: string, project: string, taskExists: (id: number) => boolean): { taskId: number; failures: number; removed: boolean }[] {
+  const out: { taskId: number; failures: number; removed: boolean }[] = [];
+  for (const id of listTaskEnvIds(filesDir)) {
+    const st = readTaskState(filesDir, id);
+    if (st?.cleanupFailures && stateProject(st) === project) out.push({ taskId: id, failures: st.cleanupFailures, removed: !taskExists(id) });
+  }
+  return out.sort((a, b) => a.taskId - b.taskId);
 }
 
 /** Removes a task's environment folder whole (state, snapshot, logs, info). */

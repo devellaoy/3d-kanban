@@ -22,12 +22,13 @@ export function createEnvPlugin(ctx: KanbanContext, runnerOpts: Partial<EnvRunne
   const core = new EnvCore(ctx, runnerOpts);
   const lifecycle = new EnvLifecycle(core);
   const generator = new EnvGenerator(core);
+  core.projectChanged = (project) => generator.push(project);
   return {
     name: 'env',
     core,
     lifecycle,
     generator,
-    ws: envWs(core, generator),
+    ws: envWs(core, generator, lifecycle),
     hook: { '/office/tasks/env': envHook(core, generator) },
     start: () => {
       core.runner.recover();
@@ -35,7 +36,13 @@ export function createEnvPlugin(ctx: KanbanContext, runnerOpts: Partial<EnvRunne
       for (const id of listTaskEnvIds(ctx.filesDir)) void lifecycle.reconcile(id, false, true);
     },
     stop: () => core.runner.stopEverything(),
-    taskSeen: (taskId, removed) => lifecycle.reconcile(taskId, removed),
+    taskSeen: async (taskId, removed) => {
+      await lifecycle.reconcile(taskId, removed);
+      // The generation task ended without publishing: Settings must not go on showing Generating (the status is derived from the task).
+      const task = ctx.repo.getTask(taskId);
+      if (task && core.genTaskId(task.project) === taskId) generator.push(task.project);
+      else if (!task) for (const p of ctx.projects()) if (core.genTaskId(p.id) === taskId) generator.push(p.id);
+    },
     projectSettingsSaved: (project, who) => generator.onSettingsSaved(project, who),
   };
 }

@@ -138,7 +138,12 @@ export interface TaskEnvView {
   info: EnvInfoItem[];
   /** The non-secret OFFICE_* variables. */
   params: Record<string, string>;
+  /** The state of the cleanup script: `running` is "a cleanup is running". */
   cleanup: EnvRunState;
+  /** Cleanups of this environment that failed since one last succeeded (0: none); the environment is kept until one succeeds or a user releases it. */
+  cleanupFailures: number;
+  /** The project's published scripts differ from this task's snapshot: they take effect on the next explicit Run of the setup (the snapshot is frozen while the environment may exist). */
+  scriptsNewer: boolean;
 }
 
 export type ProjectEnvState = 'none' | 'generating' | 'ready' | 'stale' | 'failed';
@@ -150,6 +155,11 @@ export interface ProjectEnvStatus {
   updatedAt?: number;
   /** The generator suggested cleaner instructions, waiting for the admin. */
   hasProposal: boolean;
+  /**
+   * This project's task environments whose cleanup failed and that are kept for it: Retry is `kanban.env.run {task, script: <the cleanup's id>}`,
+   * Release is `kanban.env.release {task}`. `removed`: the task's row is gone.
+   */
+  leftovers: { taskId: number; failures: number; removed: boolean }[];
 }
 
 /** Suggested instruction texts with the steps the scripts now cover taken out. */
@@ -165,8 +175,16 @@ export interface EnvProposal {
 export type EnvClientMsg =
   /** A task's environment; answered with kanban.env. */
   | Req<{ t: 'kanban.env.get'; task: number }>
-  /** Starts a script (async; answered with kanban.env at once). */
+  /**
+   * Starts a script (async; answered with kanban.env at once). Running the setup is the explicit way to switch to newer project scripts.
+   * For a task whose row is gone but whose environment is kept, only its cleanup can be run (answered with kanban.ok; the result is pushed as kanban.envProject).
+   */
   | Req<{ t: 'kanban.env.run'; task: number; script: string }>
+  /**
+   * Admins: stops the task's apps, removes its environment folder and frees its slot WITHOUT running the cleanup (what is left
+   * must be removed by hand). Works whether or not the task still exists; answered with kanban.ok, and kanban.env (when the task exists) and kanban.envProject are pushed.
+   */
+  | Req<{ t: 'kanban.env.release'; task: number }>
   /** Stops a running start script; answered with kanban.env. */
   | Req<{ t: 'kanban.env.stop'; task: number; script: string }>
   /** The script's log from byte `from`; answered with kanban.envLog. */
@@ -192,6 +210,7 @@ export type EnvServerMsg =
 export const ENV_CLIENT_TYPE_LIST: Readonly<Record<EnvClientMsg['t'], true>> = {
   'kanban.env.get': true,
   'kanban.env.run': true,
+  'kanban.env.release': true,
   'kanban.env.stop': true,
   'kanban.env.log': true,
   'kanban.env.generate': true,
@@ -210,6 +229,7 @@ function scriptId(v: unknown): string {
 export function parseEnvMsg(t: EnvClientMsg['t'], r: Obj): Bare<EnvClientMsg> {
   switch (t) {
     case 'kanban.env.get':
+    case 'kanban.env.release':
       return { t, task: id(r.task, 'task') };
     case 'kanban.env.run':
     case 'kanban.env.stop':

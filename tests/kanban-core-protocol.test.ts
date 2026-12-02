@@ -190,7 +190,8 @@ test('good messages come through rebuilt, without anything the validator did not
   assert.deepEqual(good({ t: 'kanban.env.run', task: 4, script: 'api', x: 1 }), { t: 'kanban.env.run', task: 4, script: 'api' });
   assert.deepEqual(good({ t: 'kanban.env.log', task: 4, script: 'api' }), { t: 'kanban.env.log', task: 4, script: 'api', from: 0 });
   refused({ t: 'kanban.env.run', task: 4, script: '../x' }, /script/);
-  assert.equal(KANBAN_CLIENT_TYPES.size, 74);
+  assert.deepEqual(good({ t: 'kanban.env.release', task: 4, x: 1 }), { t: 'kanban.env.release', task: 4 });
+  assert.equal(KANBAN_CLIENT_TYPES.size, 75);
 });
 
 test("the primary repository's id is its floor's, up to 40 characters, and repoIds take it", () => {

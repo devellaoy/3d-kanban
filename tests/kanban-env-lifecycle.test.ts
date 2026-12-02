@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { allocateSlot, hasTaskEnv, readDraftSet, readTaskState, updateTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { allocateSlot, hasTaskEnv, readDraftSet, readLog, readTaskState, updateTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { envRig } from './kanban-env-rig.js';
 
 const wsOf = (r: ReturnType<typeof envRig>, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
@@ -123,7 +124,7 @@ test('on hold stops the apps and keeps the environment', async (t) => {
   assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')), []);
 });
 
-test('a retry of a setup after the scripts were made again uses the new ones, unless apps run from the old', async (t) => {
+test('the snapshot is frozen once a setup has started: only an explicit setup switches, after the old version\'s cleanup', async (t) => {
   const r = envRig(t);
   r.publish({ tag: 'v1', setupExit: 1 });
   const task = r.task();
@@ -131,19 +132,47 @@ test('a retry of a setup after the scripts were made again uses the new ones, un
   await r.plugin.lifecycle.reconcile(task.id);
   assert.equal((await core.runner.waitFor(task.id, 'setup', ['failed', 'ok'], 5000)).status, 'failed');
   r.publish({ tag: 'v2' });
-  core.run(task, 'setup', wsOf(r, 'a'));
-  assert.equal((await core.runner.waitFor(task.id, 'setup', ['failed', 'ok'], 5000)).status, 'ok', 'the retry runs the regenerated scripts');
-  // With an app running from the snapshot the snapshot stays.
+  // A lazy setup for a new worktree keeps the frozen version, whatever the project has now.
+  core.run(task, 'setup', wsOf(r, 'b'));
+  await core.runner.waitFor(task.id, 'setup', ['failed'], 5000);
+  assert.deepEqual(r.seen().map((s) => s.split(':')[1]), ['v1', 'v1']);
+  // The explicit retry first cleans up what v1 may have made, then sets up with v2.
+  core.run(task, 'setup', wsOf(r, 'a'), undefined, true);
+  assert.equal((await core.runner.waitFor(task.id, 'setup', ['failed', 'ok'], 5000)).status, 'ok');
+  assert.deepEqual(r.seen().map((s) => s.split(':').slice(0, 2).join(':')), ['setup:v1', 'setup:v1', 'cleanup:v1', 'setup:v2']);
+  assert.deepEqual(readTaskState(r.ctx.filesDir, task.id)?.prepared, [wsOf(r, 'a').dir], 'prepared was reset by the switch');
+  // With an app running from the snapshot the snapshot stays, even for an explicit setup.
   core.run(task, 'app', wsOf(r, 'a'));
   await core.runner.waitFor(task.id, 'app', ['ready'], 5000);
   r.publish({ tag: 'v3' });
-  core.run(task, 'setup', wsOf(r, 'a'), undefined);
+  core.run(task, 'setup', wsOf(r, 'a'), undefined, true);
   await core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
-  assert.deepEqual(r.seen().map((s) => s.split(':')[1]), ['v1', 'v2', 'v2']);
+  assert.equal(r.seen().at(-1)?.split(':')[1], 'v2');
+  assert.equal(core.view(task.id)?.scriptsNewer, true);
   await core.stopApps(task.id);
-  core.run(task, 'setup', wsOf(r, 'a'));
+  core.run(task, 'setup', wsOf(r, 'a'), undefined, true);
   await core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
-  assert.equal(r.seen().at(-1)?.split(':')[1], 'v3');
+  assert.deepEqual(r.seen().slice(-2).map((s) => s.split(':').slice(0, 2).join(':')), ['cleanup:v2', 'setup:v3']);
+  assert.equal(core.view(task.id)?.scriptsNewer, false);
+});
+
+test('a switch whose old cleanup fails fails the setup with a log line and keeps the old snapshot; a changed snapshot invalidates prepared', async (t) => {
+  const r = envRig(t);
+  r.publish({ tag: 'v1', cleanupExit: 2 });
+  const task = r.task();
+  const { core } = r.plugin;
+  await r.plugin.lifecycle.reconcile(task.id);
+  await core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  assert.deepEqual(core.view(task.id)?.prepared, [wsOf(r, 'a').dir]);
+  r.publish({ tag: 'v2' });
+  core.run(task, 'setup', wsOf(r, 'a'), undefined, true);
+  assert.equal((await core.runner.waitFor(task.id, 'setup', ['failed', 'ok'], 5000)).status, 'failed');
+  assert.match(readLog(r.ctx.filesDir, task.id, 'setup', 0).text, /cleanup of the previous scripts failed.*kept/);
+  assert.deepEqual(r.seen().map((s) => s.split(':')[0] + s.split(':')[1]), ['setupv1', 'cleanupv1']);
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.dirty !== undefined, true, 'still frozen');
+  // A prepared entry of another version of the snapshot is not "prepared".
+  updateTaskState(r.ctx.filesDir, task.id, (s) => void (s.preparedHash = { [wsOf(r, 'a').dir]: 'old-hash' }));
+  assert.deepEqual(core.view(task.id)?.prepared, []);
 });
 
 test('a setup the user stopped is not started again by a card update', async (t) => {
@@ -157,7 +186,7 @@ test('a setup the user stopped is not started again by a card update', async (t)
   assert.deepEqual(r.seen(), []);
 });
 
-test('a cleanup that failed is tried again when the office starts and the folder is released after the third failure', async (t) => {
+test('a failed cleanup keeps the environment (slot, snapshot, params, logs) however often it fails until a release', async (t) => {
   const r = envRig(t);
   r.publish({ cleanupExit: 2 });
   const task = r.task();
@@ -166,33 +195,110 @@ test('a cleanup that failed is tried again when the office starts and the folder
   r.ctx.repo.updateTask(task.id, { status: 'done' });
   await r.plugin.lifecycle.reconcile(task.id);
   assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 1);
-  r.plugin.start?.();
-  await r.plugin.lifecycle.idle();
-  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 2);
-  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), true);
-  r.plugin.start?.();
-  await r.plugin.lifecycle.idle();
-  assert.equal(r.seen().filter((s) => s.startsWith('cleanup')).length, 3);
-  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false, 'released after the third failure');
-  assert.match(r.ctx.toasts.at(-1)!.text, new RegExp(`#${task.id}.*by hand`));
+  for (let n = 2; n <= 4; n++) {
+    r.plugin.start?.();
+    await r.plugin.lifecycle.idle();
+    assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, n);
+  }
+  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), true, 'kept after more than three failures');
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.slot, 1);
+  assert.equal(r.plugin.core.view(task.id)?.cleanupFailures, 4);
+  assert.deepEqual(r.plugin.generator.status('app').leftovers, [{ taskId: task.id, failures: 4, removed: false }]);
+  // The slot is not given to the next task meanwhile.
+  const other = r.task();
+  allocateSlot(r.ctx.filesDir, other.id);
+  assert.equal(readTaskState(r.ctx.filesDir, other.id)?.slot, 2);
+  // A release removes everything without a cleanup, also for a task whose row is gone.
+  r.ctx.repo.deleteTask(task.id);
+  assert.equal(r.plugin.generator.status('app').leftovers[0].removed, true);
+  const before = r.seen().filter((s) => s.startsWith('cleanup')).length;
+  assert.equal(await r.plugin.core.release(task.id), 'app');
+  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
+  assert.equal(r.seen().filter((s) => s.startsWith('cleanup')).length, before);
+  assert.deepEqual(r.plugin.generator.status('app').leftovers, []);
 });
 
-test('the generation task\'s draft environment is removed with its apps when the task ends, with no cleanup of a snapshot', async (t) => {
+test('a cleanup that succeeds again after a failure removes the environment', async (t) => {
+  const r = envRig(t);
+  r.publish({ cleanupExit: 2 });
+  const task = r.task();
+  await r.plugin.lifecycle.reconcile(task.id);
+  await r.plugin.core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  r.ctx.repo.updateTask(task.id, { status: 'done' });
+  await r.plugin.lifecycle.reconcile(task.id);
+  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), true);
+  // What was wrong is mended: the snapshot's cleanup now ends ok.
+  const file = path.join(r.ctx.filesDir, 'env', 'tasks', `task-${task.id}`, 'scripts', 'cleanup.sh');
+  chmodSync(file, 0o755);
+  writeFileSync(file, '#!/bin/sh\nexit 0\n');
+  r.plugin.start?.();
+  await r.plugin.lifecycle.idle();
+  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
+  assert.deepEqual(r.plugin.generator.status('app').leftovers, []);
+});
+
+test('the generation task\'s draft environment is cleaned up with the newest draft\'s cleanup when the task ends', async (t) => {
   const r = envRig(t);
   r.publish();
   const task = r.task();
-  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: 'x', genTaskId: task.id, status: 'generating', updatedAt: 1 });
+  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: 'x', genTaskId: task.id, updatedAt: 1 });
   const dir = `${r.root}/gen-draft`;
-  r.draft(dir);
-  const set = readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>;
-  r.plugin.core.run(task, 'app', wsOf(r, 'gen'), set);
-  await r.plugin.core.runner.waitFor(task.id, 'app', ['ready'], 5000);
-  const pid = r.plugin.core.runner.lastRun(task.id, 'app')!.pid!;
+  const { core } = r.plugin;
+  const draft = (tag: string) => (r.draft(dir, { tag }), readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>);
+  core.run(task, 'setup', wsOf(r, 'gen'), draft('d1'));
+  await core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  core.run(task, 'app', wsOf(r, 'gen'), draft('d2'));
+  await core.runner.waitFor(task.id, 'app', ['ready'], 5000);
+  const pid = core.runner.lastRun(task.id, 'app')!.pid!;
   r.ctx.repo.updateTask(task.id, { status: 'done' });
   await r.plugin.lifecycle.reconcile(task.id);
   assert.equal(alive(pid), false);
   assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
-  assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')), []);
+  assert.deepEqual(r.seen().filter((s) => s.startsWith('cleanup')).map((s) => s.split(':')[1]), ['d2'], 'the newest draft\'s cleanup ran');
+});
+
+test('a failed cleanup of a draft environment keeps it like any other', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  const task = r.task();
+  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: 'x', genTaskId: task.id, updatedAt: 1 });
+  const dir = `${r.root}/gen-draft`;
+  r.draft(dir, { cleanupExit: 3 });
+  r.plugin.core.run(task, 'setup', wsOf(r, 'gen'), readDraftSet(dir) as never);
+  await r.plugin.core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  r.ctx.repo.updateTask(task.id, { status: 'done' });
+  await r.plugin.lifecycle.reconcile(task.id);
+  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), true);
+  assert.equal(r.plugin.generator.status('app').leftovers[0]?.taskId, task.id);
+});
+
+test('a cleanup stops a running setup and waits for it; nothing else starts while it runs', async (t) => {
+  const r = envRig(t);
+  r.publish({ setup: 'sleep 30', cleanupExit: 0 });
+  const task = r.task();
+  const { core } = r.plugin;
+  core.run(task, 'setup', wsOf(r, 'a'));
+  await core.runner.waitFor(task.id, 'setup', ['running'], 2000);
+  await new Promise((ok) => setTimeout(ok, 100));
+  const c = core.run(task, 'cleanup', wsOf(r, 'a'));
+  assert.equal(typeof c, 'object');
+  assert.match(core.run(task, 'app', wsOf(r, 'a')) as string, /cleanup of task #\d+'s environment is running/);
+  assert.equal((await core.runner.waitFor(task.id, 'cleanup', ['ok', 'failed'], 5000)).status, 'ok');
+  assert.equal(core.runner.state(task.id, 'setup').status, 'stopped', 'the setup was ended first');
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.dirty, undefined);
+});
+
+test('setups of two worktrees of a task go one after another, each ending with its own result', async (t) => {
+  const r = envRig(t);
+  r.publish({ setup: 'sleep 0.3' });
+  const task = r.task();
+  const { runner } = r.plugin.core;
+  const { core } = r.plugin;
+  core.run(task, 'setup', wsOf(r, 'a'));
+  core.run(task, 'setup', wsOf(r, 'b'));
+  assert.equal((await runner.waitForRun(task.id, 'setup', wsOf(r, 'b').dir, 8000)).workspace, wsOf(r, 'b').dir);
+  assert.deepEqual(readTaskState(r.ctx.filesDir, task.id)?.prepared, [wsOf(r, 'a').dir, wsOf(r, 'b').dir]);
+  assert.deepEqual(r.seen().map((s) => s.split(':')[2]), [wsOf(r, 'a').dir, wsOf(r, 'b').dir]);
 });
 
 test('after a cleanup the setup reads idle, not Done, while its run stays as the evidence', async (t) => {
@@ -208,4 +314,18 @@ test('after a cleanup the setup reads idle, not Done, while its run stays as the
   assert.equal(core.runner.state(task.id, 'setup').status, 'idle');
   assert.equal(core.runner.lastRun(task.id, 'setup')?.status, 'ok');
   assert.equal(core.view(task.id)?.scripts.find((s) => s.id === 'setup')?.run.status, 'idle');
+});
+
+test('starting an app that needs another runs the setup once, not again for the dependency', async (t) => {
+  const r = envRig(t);
+  r.publish({ dep: 'echo dep up; exec sleep 60' });
+  const task = r.task();
+  const { core } = r.plugin;
+  const ws = wsOf(r, 'a');
+  core.run(task, 'app', ws);
+  await core.runner.waitFor(task.id, 'app', ['ready', 'failed'], 8000);
+  assert.equal(core.runner.state(task.id, 'app').status, 'ready');
+  assert.equal(core.runner.state(task.id, 'dep').status, 'ready');
+  assert.equal(r.seen().filter((s) => s.startsWith('setup')).length, 1);
+  await core.stopApps(task.id);
 });

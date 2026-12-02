@@ -147,3 +147,25 @@ test('a leftover app of the last office is ended on recover only when it is prov
   assert.equal(fresh.state(2, 'app').status, 'stopped', 'marked stopped');
   assert.equal(alive(stranger.pid!), true, 'a process that is not the run\'s own is left alone');
 });
+
+test('a start script that ends before it is ready has failed, whatever its exit code; one that ends after being ready on its own is stopped (exit 0) or failed', async (t) => {
+  const r = rig(t, {
+    quick: [{ kind: 'start', ready: { log: 'never', timeoutSec: 20 } }, 'echo hello; exit 0'],
+    crash: [{ kind: 'start', ready: { log: 'up', timeoutSec: 20 } }, 'echo up; sleep 0.2; exit 3'],
+    quiet: [{ kind: 'start', ready: { log: 'up', timeoutSec: 20 } }, 'echo up; sleep 0.2; exit 0'],
+    dep: [{ kind: 'start', ready: { log: 'never', timeoutSec: 20 } }, 'exit 0'],
+    web: [{ kind: 'start', needs: ['dep'], ready: { log: 'up', timeoutSec: 20 } }, 'echo up; sleep 30'],
+  });
+  r.run('quick');
+  const quick = await r.wait('quick', ['ok', 'failed', 'stopped', 'ready']);
+  assert.equal(quick.status, 'failed');
+  assert.match(r.log('quick'), /ended before it was ready \(exit 0\)/);
+  r.run('crash');
+  assert.equal((await r.wait('crash', ['failed', 'stopped'])).status, 'failed');
+  r.run('quiet');
+  assert.equal((await r.wait('quiet', ['failed', 'stopped'])).status, 'stopped');
+  // A dead dependency does not satisfy needs.
+  r.run('web');
+  assert.equal((await r.wait('web', ['failed', 'ready'])).status, 'failed');
+  assert.match(r.log('web'), /dep didn't become ready \(failed\)/);
+});

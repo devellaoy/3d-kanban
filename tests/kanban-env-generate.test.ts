@@ -136,3 +136,28 @@ test('an emptied text takes the scripts away', async (t) => {
   assert.equal(gen(r).status('app').status, 'none');
   assert.equal(r.ctx.started.length, 1, 'emptying makes no task');
 });
+
+test('the current instruction texts reach the generator whole, as files the prompt points at', async (t) => {
+  const r = envRig(t);
+  const long = `${'General rule. '.repeat(1200)}END`;
+  await save(r, 'Run it with npm start', { generalInstructions: long });
+  const id = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
+  const prompt = readFileSync(generationFileOf(r.ctx.filesDir, id), 'utf8');
+  const file = path.join(path.dirname(generationFileOf(r.ctx.filesDir, id)), 'env-current', 'general.md');
+  assert.ok(prompt.includes(file));
+  assert.ok(readFileSync(file, 'utf8').trim() === long.trim() && long.length > 6000, 'the whole text, more than the old clip');
+  assert.ok(readFileSync(file, 'utf8').trim().endsWith('END'), 'nothing is cut off');
+  assert.equal(readProjectRecord(r.ctx.filesDir, 'app')!.status, undefined, 'no stored status that can go stale');
+});
+
+test('the generation task ending without a publish tells the browsers', async (t) => {
+  const r = envRig(t);
+  await save(r, 'Run it with npm start');
+  const id = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
+  r.ctx.sent.length = 0;
+  r.ctx.repo.updateTask(id, { status: 'archived' });
+  await r.plugin.taskSeen!(id, false);
+  const pushed = r.ctx.sent.filter((s) => s.msg.t === 'kanban.envProject');
+  assert.equal(pushed.length, 1);
+  assert.equal((pushed[0].msg as { status: { status: string } }).status.status, 'failed');
+});

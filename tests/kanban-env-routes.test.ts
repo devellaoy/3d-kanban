@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { Floor } from '../src/server/floor.js';
 import type { KanbanHookCaller } from '../src/server/kanban/registry.js';
 import { grantDir } from '../src/server/kanban/uploads.js';
-import { readTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
+import { hasTaskEnv, readTaskState, updateTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { client } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
@@ -179,4 +179,67 @@ test('a setup that ran is not run again by an agent without force, a joined app 
   await r.plugin.core.runner.waitFor(task.id, 'app', ['ready'], 5000);
   const joined = await post({ op: 'run', script: 'app' });
   assert.match(joined.body.note, /already running from .*a; stop it first to run it from your worktree/);
+});
+
+test('the agent and the button name a project\'s other repository the same, by its configured id', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  const apiMain = path.join(r.root, 'api-main');
+  mkdirSync(apiMain, { recursive: true });
+  (r.ctx as unknown as { repos: unknown }).repos = (id: string) => (id !== 'app' ? [] : [{ id: 'app', name: 'app', dir: path.join(r.root, 'app'), primary: true }, { id: 'back-end', name: 'back-end', dir: apiMain }]);
+  const apiWt = path.join(r.root, 'api-wt');
+  mkdirSync(apiWt, { recursive: true });
+  r.ctx.floors.set('app', { dir: path.join(r.root, 'app'), workers: { shellSpec: (id: string) => (id === 'w9' ? { info: { worktree: { path: 'wt/a', branch: 'b', base: 'x' }, repos: [{ floor: 'app~back-end', dir: apiMain, path: apiWt, name: 'api-main' }] }, cwd: r.wsDir('a') } : undefined) } } as unknown as Floor);
+  mkdirSync(r.wsDir('a'), { recursive: true });
+  const ws = r.plugin.core.workerWorkspace({ workerId: 'w9', floorId: 'app' });
+  assert.deepEqual(ws?.repos.map((x) => x.id), ['app', 'back-end'], 'the configured id, not the directory name');
+});
+
+test('an agent\'s setup for an already prepared worktree gets its own final answer, whatever another worktree\'s setup did', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  seat(r, 'rev');
+  const task = r.task({ wt: 'a' });
+  const post = await hookRig(t, r, () => ({ workerId: 'w9', floorId: 'app', taskId: task.id }));
+  await post({ op: 'run', script: 'setup' });
+  await settle(post, 'setup', 'ok');
+  // The latest setup state is another worktree's failure now.
+  updateTaskState(r.ctx.filesDir, task.id, (s) => void (s.runs.setup = { status: 'failed', exitCode: 1, workspace: r.wsDir('a') }));
+  const again = await post({ op: 'run', script: 'setup' });
+  assert.equal(again.body.final, true);
+  assert.deepEqual(again.body.state, { status: 'ok', workspace: r.wsDir('rev') });
+  assert.match(again.body.note, /already set up/);
+});
+
+test('release is for admins, removes the environment of a task whose row is gone and frees its slot; its cleanup can be run again from the browser', async (t) => {
+  const r = envRig(t);
+  r.publish({ cleanupExit: 2 });
+  const task = r.task({ wt: 'a' });
+  const ws = r.plugin.ws!;
+  const c = client(true);
+  await r.plugin.lifecycle.reconcile(task.id);
+  await r.plugin.core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  r.ctx.repo.updateTask(task.id, { status: 'done' });
+  await r.plugin.lifecycle.reconcile(task.id);
+  r.ctx.repo.deleteTask(task.id);
+  assert.equal(r.plugin.generator.status('app').leftovers[0]?.removed, true);
+  // Only the cleanup runs for a missing task.
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '1', task: task.id, script: 'app' });
+  assert.equal(c.got.at(-1)?.t, 'kanban.error');
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '2', task: task.id, script: 'cleanup' });
+  assert.equal(c.got.at(-1)?.t, 'kanban.ok');
+  await r.plugin.lifecycle.idle();
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 2, 'the retry ran the stored snapshot\'s cleanup and failed again');
+  const visitor = client(false);
+  await ws['kanban.env.release']!(visitor, { t: 'kanban.env.release', rid: '3', task: task.id });
+  assert.equal(visitor.got.at(-1)?.t, 'kanban.error');
+  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), true);
+  const cleanups = r.seen().filter((s) => s.startsWith('cleanup')).length;
+  await ws['kanban.env.release']!(c, { t: 'kanban.env.release', rid: '4', task: task.id });
+  assert.equal(c.got.at(-1)?.t, 'kanban.ok');
+  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
+  assert.equal(r.seen().filter((s) => s.startsWith('cleanup')).length, cleanups, 'no cleanup runs on a release');
+  const pushed = r.ctx.sent.at(-1)!.msg as { t: string; status: { leftovers: unknown[] } };
+  assert.equal(pushed.t, 'kanban.envProject');
+  assert.deepEqual(pushed.status.leftovers, []);
 });
