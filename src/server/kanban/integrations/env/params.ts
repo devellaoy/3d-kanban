@@ -45,6 +45,8 @@ export interface EnvParamsInput {
   task: EnvTaskFields;
   slot: number;
   workspace: EnvWorkspace;
+  /** OFFICE_TASK_KEY as the environment was made with (TaskEnvState.key); the task's present one when left out. */
+  key?: string;
 }
 
 /** The OFFICE_* variables of a run. Nothing secret in them: the browser shows them as they are. */
@@ -53,7 +55,7 @@ export function envParams(i: EnvParamsInput): Record<string, string> {
   const out: Record<string, string> = {
     OFFICE_TASK_ID: String(task.id),
     OFFICE_TASK_TICKET: task.ticket ?? '',
-    OFFICE_TASK_KEY: envKey(task),
+    OFFICE_TASK_KEY: i.key ?? envKey(task),
     OFFICE_ENV_SLOT: String(i.slot),
     OFFICE_PROJECT_ID: task.project,
     OFFICE_TASK_BRANCH: task.branch ?? '',

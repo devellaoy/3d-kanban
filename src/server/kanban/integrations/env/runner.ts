@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import path from 'node:path';
 import type { EnvRunState, EnvRunStatus, EnvScript } from '../../../../shared/kanban/env.js';
 import { RunBook, type RunInfo } from './runs.js';
-import { contentHash, listTaskEnvIds, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
+import { contentHash, dirsId, listTaskEnvIds, runDirs, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
 
 export interface EnvRunnerDeps {
   filesDir: string;
@@ -303,7 +303,7 @@ export class EnvRunner {
       this.notify(this.tk(taskId));
     }
     for (const l of mine) this.terminate(l);
-    await Promise.all(mine.map((l) => this.waitFor(taskId, l.script.id, DONE, this.d.killGraceMs + 2000)));
+    await Promise.all(mine.map((l) => this.waitRun(taskId, l.runId, this.d.killGraceMs + 2000)));
   }
 
   /** Stops everything this runner started (the plugin stops, the office shuts down) and kills the groups now. */
@@ -358,12 +358,15 @@ export class EnvRunner {
       if (live.script.kind === 'setup' && live.state.status === 'ok') {
         if (!s.prepared.includes(live.req.workspace)) s.prepared.push(live.req.workspace);
         (s.preparedHash ??= {})[live.req.workspace] = live.state.hash ?? '';
+        const dirs = runDirs(live.req.workspace, live.req.params);
+        (s.preparedDirs ??= {})[live.req.workspace] = { dirs, id: dirsId(dirs) };
       }
       // What setup made is gone: the next start script needs the setup again, the snapshot is free to change, and the setup
       // reads idle (its run stays as evidence).
       if (live.script.kind === 'cleanup' && live.state.status === 'ok') {
         s.prepared = [];
         s.preparedHash = {};
+        s.preparedDirs = {};
         delete s.dirty;
         delete s.cleanupFailures;
         for (const sc of live.req.set.manifest.scripts) if (sc.kind === 'setup' && s.runs[sc.id]?.status === 'ok') s.runs[sc.id].cleaned = true;
@@ -433,6 +436,7 @@ export class EnvRunner {
         s.dirty = live.state.hash;
         s.prepared = s.prepared.filter((d) => d !== req.workspace);
         delete s.preparedHash?.[req.workspace];
+        delete s.preparedDirs?.[req.workspace];
       });
     }
     const file = path.join(req.set.dir, script.file);

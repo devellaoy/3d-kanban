@@ -902,7 +902,7 @@ Saving a changed, non-empty text starts a **generation task** (an ordinary task,
 the project's repositories, without a plan or a review; open it from the board like any other). The agent reads the
 repositories (its description only points at its instructions, a file in the task's own folder of files, `env-generation.md`, so what the field says isn't in the task's text that visitors of a shared office could read), writes the scripts in a draft folder (`<data>/kanban/grants/task-<id>/env-draft/`, outside the repositories) and
 **tests them with the office's own runner** in this order: setup, each app until it is ready, cleanup, setup again, cleanup.
-The office publishes the scripts only when every script has a passing test run on exactly the content it publishes (an app must have shown its *ready* log line and then be still up or stopped: one that ended by itself with an error after it was ready has failed) and the last cleanup ran after the last setup, so
+The office publishes the scripts only when every script has a passing test run on exactly the content it publishes (the office checks the copy it puts in place, not the draft folder) (an app must have shown its *ready* log line and then be still up or stopped: one that ended by itself with an error after it was ready has failed) and the last cleanup ran after the last setup, so
 the draft environment is left clean and the agent can't skip the test. If something can't be tested (a database or Docker isn't running, a secret is missing) it asks you in the task
 and doesn't publish. Under the field a line says where the scripts stand: *No scripts*, *Generating (task #N)*, *Ready*, *Out of date*
 (the text changed since; saving while a generation is open doesn't make a second task) or *Failed* (the generation task ended without publishing).
@@ -919,7 +919,7 @@ variables whether an agent or a button runs it. macOS and Linux only.
 
 | Variable | Meaning |
 |---|---|
-| `OFFICE_TASK_ID`, `OFFICE_TASK_TICKET`, `OFFICE_TASK_KEY` | The task's number, its ticket (empty when none) and the key to use in database and prefix names, unique to the task: the ticket lower-cased with only `a-z0-9_` and clipped to 20 characters, then `_` and the task number (`UYT-1415` of task 535 is `uyt_1415_535`), or the task number alone when there is no ticket. |
+| `OFFICE_TASK_ID`, `OFFICE_TASK_TICKET`, `OFFICE_TASK_KEY` | The task's number, its ticket (empty when none) and the key to use in database and prefix names, unique to the task: the ticket lower-cased with only `a-z0-9_` and clipped to 20 characters, then `_` and the task number (`UYT-1415` of task 535 is `uyt_1415_535`), or the task number alone when there is no ticket. The key is fixed when the task's environment is made and stays until the environment is removed, whatever the ticket is changed to meanwhile. |
 | `OFFICE_ENV_SLOT` | The task's "worktree number" N from 1 to 99: the smallest one no existing task environment has, kept until its cleanup. Ports are the default plus 100 x N. |
 | `OFFICE_PROJECT_ID`, `OFFICE_TASK_BRANCH`, `OFFICE_TASK_PHASE` | The project, the task's branch and its phase. |
 | `OFFICE_WORKSPACE_DIR` | The folder the script runs in: the worktree, or the folder that holds the worktrees of a task in several repositories. For an agent's call it is **the calling agent's worktree** (a pull-request reviewer's or tester's, which isn't the task's), for a button the task's workspace. |

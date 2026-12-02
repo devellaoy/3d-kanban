@@ -38,6 +38,8 @@ export interface StoredRun extends EnvRunState {
 /** A task's environment state (state.json). */
 export interface TaskEnvState {
   slot: number;
+  /** OFFICE_TASK_KEY as it was when the environment was made: what was named by it (a database) is found by it until the environment is removed, whatever the task's ticket is by then. */
+  key?: string;
   /** The workspaces setup has succeeded in. */
   prepared: string[];
   /**
@@ -45,6 +47,11 @@ export interface TaskEnvState {
    * CURRENT snapshot. A workspace without an entry (a state file of an older office) counts as prepared.
    */
   preparedHash?: Record<string, string>;
+  /**
+   * The folders each prepared workspace was set up in (its own and its repositories') and what they were then (dirsId): a worktree
+   * made again at the same path is another folder, and what the setup put there is gone. No entry (an older office's file) counts as the same.
+   */
+  preparedDirs?: Record<string, { dirs: string[]; id: string }>;
   /**
    * The hash of the snapshot a setup has started with while no cleanup has succeeded since: what that setup made may exist
    * (a half-made database too), so the snapshot is FROZEN, the cleanup that undoes it has to be of this very version.
@@ -173,9 +180,10 @@ function copySet(set: ScriptSet, toManifest: string, toScripts: string) {
 
 /**
  * Publishes the draft in `srcDir` as the project's scripts (replacing the old ones whole). The published
- * set's hash, or why it was refused.
+ * set's hash, or why it was refused. The draft is copied first, and `accept` is asked about the COPY (its content hash; a string is
+ * why not): what is put in place is exactly what was asked about, whatever happens to the draft's files meanwhile.
  */
-export function publishScripts(filesDir: string, project: string, manifest: EnvManifest, srcDir: string): string | { hash: string } {
+export function publishScripts(filesDir: string, project: string, manifest: EnvManifest, srcDir: string, accept?: (hash: string) => string | undefined): string | { hash: string } {
   const set: ScriptSet = { manifest, dir: srcDir };
   for (const s of manifest.scripts) {
     try {
@@ -195,12 +203,18 @@ export function publishScripts(filesDir: string, project: string, manifest: EnvM
     rmSync(tmp, { recursive: true, force: true });
     return (e as Error).message;
   }
+  const hash = contentHash({ manifest, dir: path.join(tmp, 'scripts') });
+  const why = accept?.(hash);
+  if (why) {
+    rmSync(tmp, { recursive: true, force: true });
+    return why;
+  }
   const old = `${dir}.old-${process.pid}`;
   rmSync(old, { recursive: true, force: true });
   if (existsSync(dir)) renameSync(dir, old);
   renameSync(tmp, dir);
   rmSync(old, { recursive: true, force: true });
-  return { hash: contentHash({ manifest, dir: path.join(dir, 'scripts') }) };
+  return { hash };
 }
 
 /** Takes the project's scripts away (env.json and scripts/); its state.json stays. */
@@ -294,10 +308,29 @@ export function snapshotHash(filesDir: string, taskId: number): string | undefin
   return set ? contentHash(set) : undefined;
 }
 
-/** Whether setup has succeeded in `dir` with the task's CURRENT snapshot. */
+/** What the folders `dirs` are now: their inode and creation time each, so a folder removed and made again at the same path reads as another. */
+export function dirsId(dirs: string[]): string {
+  return sha(
+    ...dirs.map((d) => {
+      try {
+        const st = statSync(d);
+        return `${d}:${st.ino}:${st.birthtimeMs}`;
+      } catch {
+        return `${d}:gone`;
+      }
+    }),
+  );
+}
+
+/** The folders a run with the variables `params` in `workspace` works in: the workspace and each repository's worktree. */
+export const runDirs = (workspace: string, params: Record<string, string>): string[] => [...new Set([workspace, ...Object.entries(params).filter(([k]) => /^OFFICE_REPO_.+_DIR$/.test(k) && !k.endsWith('_MAIN_DIR')).map(([, v]) => v)])];
+
+/** Whether setup has succeeded in `dir` with the task's CURRENT snapshot, and the folders it was set up in are still the same ones. */
 export function isPrepared(filesDir: string, taskId: number, dir: string): boolean {
   const st = readTaskState(filesDir, taskId);
   if (!st?.prepared.includes(dir)) return false;
+  const was = st.preparedDirs?.[dir];
+  if (was && dirsId(was.dirs) !== was.id) return false;
   const h = st.preparedHash?.[dir];
   return !h || h === snapshotHash(filesDir, taskId);
 }

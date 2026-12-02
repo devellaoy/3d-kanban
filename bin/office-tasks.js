@@ -508,10 +508,17 @@ async function followEnv(script, runId, waitSec, ctx, io, out, pin = false) {
   const ask = (op, more = {}) => call('env', { body: { op, script, ...(runId ? { runId } : {}), ...more } }, ctx);
   for (;;) {
     const { state } = await ask('status');
-    const log = await ask('logs', { from });
-    if (log.superseded) out(`(the log of this run was replaced by a later run of ${script})`);
-    else if (log.text) pending += log.text;
-    from = log.next ?? from;
+    // The log is read to its present end: one answer holds at most 64 KiB, and a run that has ended is not asked about again, so what
+    // it printed last (why it failed) must not stay unread.
+    for (let chunk = 0; chunk < 200; chunk++) {
+      const log = await ask('logs', { from });
+      if (log.superseded) out(`(the log of this run was replaced by a later run of ${script})`);
+      else if (log.text) pending += log.text;
+      const next = log.next ?? from;
+      const more = !log.superseded && next > from && next < (log.size ?? 0);
+      from = next;
+      if (!more) break;
+    }
     const final = state.status !== 'running';
     flush(final);
     if (state.status === 'ok' || state.status === 'ready') return out(`${script}: ${state.status}`), 0;
@@ -543,7 +550,7 @@ async function runEnv(cmd, ctx, io, out) {
   if (a.note && op !== 'list') out(a.note);
   if (op === 'list') out(formatEnvList(a));
   else if (op === 'status') {
-    if (body.script) out(`${body.script}: ${envState(a.state)}`);
+    if (a.state) out(`${a.script ?? body.script}: ${envState(a.state)}`);
     else for (const [id, st] of Object.entries(a.states ?? {})) out(`${id}: ${envState(st)}`);
   } else if (op === 'stop') out(`${body.script}: ${envState(a.state)}`);
   else if (op === 'logs') {

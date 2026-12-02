@@ -108,7 +108,7 @@ export class EnvCore {
     return {
       taskId,
       slot: st?.slot ?? 0,
-      key: st?.params?.OFFICE_TASK_KEY ?? (task ? envKey(task) : String(taskId)),
+      key: st?.key ?? st?.params?.OFFICE_TASK_KEY ?? (task ? envKey(task) : String(taskId)),
       ...(st?.workspace ? { workspace: st.workspace } : {}),
       prepared: (st?.prepared ?? []).filter((d) => isPrepared(fd, taskId, d)),
       scripts,
@@ -204,12 +204,15 @@ export class EnvCore {
     if (!slot) return 'All the task environment slots are taken: finish or delete a task that has an environment first';
     /** Records where and for whom this run is, and gives its variables. */
     const settle = (): Record<string, string> => {
-      updateTaskState(fd, task.id, (s) => {
+      const f = this.fields(task);
+      // The key is the environment's from its first run to its removal: a ticket changed since must not point the scripts at other names.
+      const st = updateTaskState(fd, task.id, (s) => {
         s.lastWorkspace = ws;
         s.project = task.project;
+        s.key ??= s.params?.OFFICE_TASK_KEY ?? envKey(f);
         if (task.createdByAccount) s.owner = task.createdByAccount;
       });
-      return envParams({ filesDir: fd, task: this.fields(task), slot, workspace: ws });
+      return envParams({ filesDir: fd, task: f, slot, workspace: ws, ...(st?.key ? { key: st.key } : {}) });
     };
     let set: ScriptSet;
     if (draft) {
@@ -340,6 +343,7 @@ export class EnvCore {
       updateTaskState(fd, task.id, (s) => {
         s.prepared = [];
         s.preparedHash = {};
+        s.preparedDirs = {};
         delete s.dirty;
       });
       req.set = snap;

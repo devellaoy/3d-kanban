@@ -6,7 +6,7 @@
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
 import { ENV_ACTIVE, taskEnded, type EnvCore } from './core.js';
 import type { EnvWorkspace } from './params.js';
-import { hasTaskEnv, isPrepared, projectScripts, readTaskState, removeTaskEnv, stateProject, taskScripts, updateTaskState } from './store.js';
+import { hasTaskEnv, isPrepared, projectScripts, readTaskState, removeTaskEnv, stateProject, taskScripts } from './store.js';
 
 /** Longest a task's cleanup is waited for (the runner ends it after 30 minutes anyway). */
 const CLEANUP_WAIT_MS = 31 * 60_000;
