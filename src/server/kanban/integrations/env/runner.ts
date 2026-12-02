@@ -459,7 +459,11 @@ export class EnvRunner {
   }
 
   private terminate(live: Live) {
-    if (live.stopRequested) return;
+    if (live.stopRequested) {
+      // Windows: the stop (taskkill) may have failed and left the process running, so a new request signals it again; elsewhere the first one stands.
+      if ((this.d.platform ?? process.platform) === 'win32' && live.proc?.running()) live.proc.signal('SIGTERM');
+      return;
+    }
     live.stopRequested = true;
     if (live.failReason) this.append(live, `[office] ${live.failReason}; stopping it\n`);
     if (!live.proc) return this.finish(live, 'stopped'); // still waiting for what it needs: launch() sees it ended

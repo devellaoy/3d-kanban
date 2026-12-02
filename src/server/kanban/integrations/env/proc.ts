@@ -23,8 +23,12 @@ export interface ScriptProcessOpts {
   onEnd(end: { code?: number; signal?: string; error?: string }): void;
   /** The platform to act for (default: this one). A test forces 'win32' to reach the Windows branch; the spawn itself is always native. */
   platform?: NodeJS.Platform;
-  /** Runs `taskkill` with these arguments (`sync`: wait for it). Default: really spawns it. A test injects its own. */
-  kill?(args: string[], sync: boolean): void;
+  /**
+   * Runs `taskkill` with these arguments (`sync`: wait for it). Default: really spawns it. A test injects its own. It calls
+   * `failed(why)` when the tree was NOT ended (it could not be started, exited non-zero, timed out): the failure is then handled
+   * the same way whoever ran taskkill (see signal()).
+   */
+  kill?(args: string[], sync: boolean, failed: (why: string) => void): void;
 }
 
 export interface ScriptProcess {
@@ -43,12 +47,18 @@ export interface ScriptProcess {
 /** How much of the output's end is kept to find a ready line that comes in pieces. */
 const TAIL = 20_000;
 
-/** The real taskkill; `onFail` is what is left when it can't be started (the root process only). */
-const taskkill = (args: string[], sync: boolean, onFail: () => void) => {
+/** The real taskkill; `failed` is told why when the tree was not ended (not started, a non-zero exit, no answer within 5 s). */
+const taskkill = (args: string[], sync: boolean, failed: (why: string) => void) => {
   if (sync) {
     const r = spawnSync('taskkill', args, { stdio: 'ignore', windowsHide: true, timeout: 5000 });
-    if (r.error) onFail();
-  } else spawn('taskkill', args, { stdio: 'ignore', windowsHide: true }).on('error', onFail).unref();
+    if (r.error) failed(r.error.message);
+    else if (r.status !== 0) failed(`taskkill exited with ${r.status ?? r.signal}`);
+  } else {
+    const c = spawn('taskkill', args, { stdio: 'ignore', windowsHide: true });
+    c.on('error', (e) => failed(e.message));
+    c.on('exit', (code, sig) => void (code !== 0 && failed(`taskkill exited with ${code ?? sig}`)));
+    c.unref();
+  }
 };
 
 export function startScript(o: ScriptProcessOpts): ScriptProcess {
@@ -95,9 +105,14 @@ export function startScript(o: ScriptProcessOpts): ScriptProcess {
       if (platform === 'win32') {
         if (child.exitCode !== null || child.signalCode !== null) return;
         const args = ['/pid', String(child.pid), '/T', '/F'];
-        const sync = !!opts?.sync;
-        if (o.kill) return o.kill(args, sync);
-        return taskkill(args, sync, () => void child.kill());
+        // A failed taskkill (or one that is not answered) leaves the tree: the root process alone is ended, and the log says so. One
+        // that fails because the process ended meanwhile is no failure.
+        const failed = (why: string) => {
+          if (child.exitCode !== null || child.signalCode !== null) return;
+          o.onOutput(`[office] stopping the process tree failed (${why}): ending the script's own process only; a new stop request tries again\n`);
+          child.kill();
+        };
+        return (o.kill ?? taskkill)(args, !!opts?.sync, failed);
       }
       try {
         process.kill(-child.pid, sig);

@@ -43,10 +43,12 @@ const c = spawn(process.execPath, ['-e', ${JSON.stringify(HOLD)}], { stdio: 'ign
 fs.writeFileSync(process.env.CHILD_PID, String(c.pid));
 console.log('tree up'); ${HOLD}`,
   'hold.mjs': `console.log('hold up'); ${HOLD}`,
+  // Ignores SIGTERM, so the fallback `child.kill()` of a failed stop leaves it running on a POSIX platform too.
+  'stubborn.mjs': `process.on('SIGTERM', () => {}); console.log('stubborn up'); ${HOLD}`,
   'old.sh': `#!/bin/sh\nexit 0\n`,
 };
 
-function rig(t: { after(fn: () => void): void }, opts: { platform?: NodeJS.Platform; kill?: ConstructorParameters<typeof EnvRunner>[0]['kill'] } = {}) {
+function rig(t: { after(fn: () => void): void }, opts: { platform?: NodeJS.Platform; kill?: ConstructorParameters<typeof EnvRunner>[0]['kill']; killGraceMs?: number } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'env-node-'));
   const filesDir = path.join(root, 'files');
   const dir = path.join(root, 'scripts');
@@ -63,6 +65,7 @@ function rig(t: { after(fn: () => void): void }, opts: { platform?: NodeJS.Platf
       { id: 'setup', kind: 'setup', file: 'setup.mjs', label: 'Set up' },
       { id: 'tree', kind: 'start', file: 'tree.mjs', label: 'Tree', ready: { log: 'tree up', timeoutSec: 20 } },
       { id: 'hold', kind: 'start', file: 'hold.mjs', label: 'Hold', ready: { log: 'hold up', timeoutSec: 20 } },
+      { id: 'stubborn', kind: 'start', file: 'stubborn.mjs', label: 'Stubborn', ready: { log: 'stubborn up', timeoutSec: 20 } },
       { id: 'cleanup', kind: 'cleanup', file: 'cleanup.mjs', label: 'Clean up' },
       { id: 'old', kind: 'setup', file: 'old.sh', label: 'Old' },
     ],
@@ -117,7 +120,7 @@ test('on Windows a script that is not a Node script is refused, with nothing sta
 test('on Windows a stop is taskkill of the tree, in the sync form at shutdown, and never of a process that has ended', async (t) => {
   const calls: { args: string[]; sync: boolean }[] = [];
   // The injected runner really ends the process, so nothing is left running.
-  const kill = (args: string[], sync: boolean) => {
+  const kill = (args: string[], sync: boolean, _failed: (why: string) => void) => {
     calls.push({ args, sync });
     reap(Number(args[1]));
   };
@@ -147,4 +150,27 @@ test('on Windows a stop is taskkill of the tree, in the sync form at shutdown, a
   proc.signal('SIGKILL', { sync: true });
   assert.equal(calls.length, before);
   rmSync(path.join(os.tmpdir(), `env-node-${process.pid}-m`), { force: true });
+});
+
+test('on Windows a taskkill that fails is told in the log and the process stays; a new stop request tries again and ends it', { skip: process.platform === 'win32' }, async (t) => {
+  const calls: string[][] = [];
+  // The first taskkill fails and ends nothing; the second really ends the process.
+  const kill = (args: string[], _sync: boolean, failed: (why: string) => void) => {
+    calls.push(args);
+    if (calls.length === 1) failed('taskkill exited with 1');
+    else reap(Number(args[1]));
+  };
+  const r = rig(t, { platform: 'win32', kill, killGraceMs: 60_000 });
+  r.run('stubborn');
+  assert.equal((await r.wait('stubborn', ['ready', 'failed'])).status, 'ready');
+  const pid = r.runner.lastRun(1, 'stubborn')!.pid!;
+  r.runner.stop(1, 'stubborn');
+  assert.equal(calls.length, 1);
+  assert.match(r.log('stubborn'), /\[office\] stopping the process tree failed \(taskkill exited with 1\)/);
+  assert.ok(alive(pid), 'a failed stop leaves the process');
+  assert.equal(r.runner.state(1, 'stubborn').status, 'ready');
+  r.runner.stop(1, 'stubborn');
+  assert.equal(calls.length, 2, 'the second request called taskkill again');
+  assert.equal((await r.wait('stubborn', ['stopped', 'failed'])).status, 'stopped');
+  assert.ok(await gone(pid));
 });
