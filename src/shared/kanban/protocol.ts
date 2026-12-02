@@ -41,6 +41,7 @@ import { ISSUE_OPS_CLIENT_TYPE_LIST, parseIssueOpsMsg, type IssueOpsClientMsg, t
 import { PR_CLIENT_TYPE_LIST, parsePrMsg, type PrClientMsg, type PrServerMsg } from './prmsgs.js';
 import { FILE_OPS_CLIENT_TYPE_LIST, parseFileOpsMsg, type FileOpsClientMsg } from './fileops.js';
 import { INSTRUCTIONS_DRAFT_CLIENT_TYPE_LIST, parseInstructionsDraftMsg, type InstructionsDraftClientMsg, type InstructionsDraftServerMsg } from './instructionsdraft.js';
+import { ENV_CLIENT_TYPE_LIST, parseEnvMsg, type EnvClientMsg, type EnvServerMsg } from './env.js';
 import { JIRA_CONNECTION_CLIENT_TYPE_LIST, parseJiraConnectionMsg, type JiraConnectionClientMsg, type JiraConnectionServerMsg } from './jira-connections.js';
 
 // --- Limits ---------------------------------------------------------------------------------------
@@ -153,6 +154,7 @@ export type KanbanClientMsg =
   | IssueOpsClientMsg
   | FileOpsClientMsg
   | InstructionsDraftClientMsg
+  | EnvClientMsg
   | JiraConnectionClientMsg;
 
 export type KanbanClientType = KanbanClientMsg['t'];
@@ -189,6 +191,7 @@ export type KanbanServerMsg =
   | { t: 'kanban.ok'; rid?: string; taskId?: number; commentId?: number; workerId?: string; existed?: boolean; startError?: string; started?: true; earlier?: true }
   | IssueOpsServerMsg
   | InstructionsDraftServerMsg
+  | EnvServerMsg
   | JiraConnectionServerMsg
   | LoungeServerMsg
   | { t: 'kanban.error'; rid?: string; message: string };
@@ -272,6 +275,7 @@ export const KANBAN_CLIENT_TYPE_LIST: Readonly<Record<KanbanClientType, true>> =
   ...PR_CLIENT_TYPE_LIST,
   ...FILE_OPS_CLIENT_TYPE_LIST,
   ...INSTRUCTIONS_DRAFT_CLIENT_TYPE_LIST,
+  ...ENV_CLIENT_TYPE_LIST,
   ...JIRA_CONNECTION_CLIENT_TYPE_LIST,
   'kanban.subscribe': true,
   'kanban.unsubscribe': true,
@@ -348,6 +352,7 @@ function parse(raw: unknown): KanbanClientMsg {
   if (t in PR_CLIENT_TYPE_LIST) return m(parsePrMsg(t as keyof typeof PR_CLIENT_TYPE_LIST, r));
   if (t in FILE_OPS_CLIENT_TYPE_LIST) return m(parseFileOpsMsg(t as keyof typeof FILE_OPS_CLIENT_TYPE_LIST, r));
   if (t in INSTRUCTIONS_DRAFT_CLIENT_TYPE_LIST) return m(parseInstructionsDraftMsg(t as keyof typeof INSTRUCTIONS_DRAFT_CLIENT_TYPE_LIST, r));
+  if (t in ENV_CLIENT_TYPE_LIST) return m(parseEnvMsg(t as keyof typeof ENV_CLIENT_TYPE_LIST, r));
   if (t in JIRA_CONNECTION_CLIENT_TYPE_LIST) return m(parseJiraConnectionMsg(t as keyof typeof JIRA_CONNECTION_CLIENT_TYPE_LIST, r));
   const nullableProject = (v: unknown) => (v === null || v === undefined ? null : project(v));
   switch (t as KanbanClientType) {
