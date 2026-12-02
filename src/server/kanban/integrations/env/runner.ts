@@ -197,9 +197,12 @@ export class EnvRunner {
     // another joins the one that runs, so two never work on the same environment.
     const have = (script.kind === 'cleanup' ? this.liveCleanup(req.taskId) : undefined) ?? this.live.get(key);
     if (have) {
-      if (script.kind !== 'cleanup') {
-        const [running, asked] = [this.versionOf(have.req.set), this.versionOf(req.set)];
-        if (running !== asked) return `Another version of ${script.id} is ${have.state.status} (version ${running}, you asked for ${asked}): stop it first (office-tasks env stop ${script.id})`;
+      const [running, asked] = [this.versionOf(have.req.set), this.versionOf(req.set)];
+      if (running !== asked) {
+        // A cleanup of other content is never taken for the one asked for (a draft's test of its cleanup would pass on another's result):
+        // it isn't stopped half-way either, so whoever asked waits for it and asks again. The task's end waits for it by its run id instead.
+        if (script.kind === 'cleanup') return `Another version of the cleanup is running (${have.script.id}, version ${running}, you asked for ${asked}): wait for it to end (office-tasks env wait ${have.script.id}) and run yours again`;
+        return `Another version of ${script.id} is ${have.state.status} (version ${running}, you asked for ${asked}): stop it first (office-tasks env stop ${script.id})`;
       }
       if (script.kind === 'setup' && have.req.workspace !== req.workspace && !have.stopRequested) {
         const same = (this.queued.get(key) ?? []).find((r) => r.workspace === req.workspace);

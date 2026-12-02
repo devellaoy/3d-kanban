@@ -112,3 +112,32 @@ test('a setup of a changed version is refused while another version of the setup
   writeFileSync(gate, '');
   assert.equal((await core.runner.waitRun(task.id, a.runId, 5000)).status, 'ok');
 });
+
+test('a cleanup of other content under the same id is not joined: the request is refused with how to try again, and runs its own once the first has ended', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  const task = r.task();
+  writeProjectRecord(r.ctx.filesDir, 'app', { sourceHash: 'x', genTaskId: task.id, updatedAt: 1 });
+  const { core } = r.plugin;
+  const gate = path.join(r.root, 'gate');
+  const a = (r.draft(path.join(r.root, 'da'), { tag: 'A', cleanup: `while [ ! -f ${gate} ]; do sleep 0.05; done` }), draftSet(path.join(r.root, 'da')));
+  core.run(task, 'setup', wsOf(r, 'gen'), a);
+  await core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  const first = core.run(task, 'cleanup', wsOf(r, 'gen'), a);
+  assert.ok(typeof first !== 'string', String(first));
+  await until('A cleanup', () => r.seen().some((s) => s.startsWith('cleanup:A')));
+  // The same content asked again joins the run.
+  const again = core.run(task, 'cleanup', wsOf(r, 'gen'), a);
+  assert.ok(typeof again !== 'string' && again.runId === first.runId, 'the same version joins');
+  const b = (r.draft(path.join(r.root, 'db'), { tag: 'B' }), draftSet(path.join(r.root, 'db')));
+  const refused = core.run(task, 'cleanup', wsOf(r, 'gen'), b);
+  assert.ok(typeof refused === 'string' && /Another version of the cleanup is running/.test(refused) && /env wait cleanup/.test(refused), String(refused));
+  assert.equal(r.seen().filter((s) => s.startsWith('cleanup:B')).length, 0);
+  writeFileSync(gate, '');
+  await until('A cleanup ended', () => core.runner.state(task.id, 'cleanup').status !== 'running');
+  const own = core.run(task, 'cleanup', wsOf(r, 'gen'), b);
+  assert.ok(typeof own !== 'string' && own.runId !== first.runId, String(own));
+  await until('B cleanup', () => r.seen().some((s) => s.startsWith('cleanup:B')));
+  await until('B cleanup ended', () => core.runner.state(task.id, 'cleanup').status !== 'running');
+  assert.equal(r.seen().filter((s) => s.startsWith('cleanup:B')).length, 1);
+});
