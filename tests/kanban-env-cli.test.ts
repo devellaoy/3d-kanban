@@ -11,6 +11,8 @@ test('env: the arguments become a request body', () => {
   const draft = parseArgs(['env', 'run', '--draft', 'drafts/a', 'setup', '--wait', '30']);
   assert.deepEqual(draft, { cmd: 'env', op: 'run', body: { op: 'run', script: 'setup', draft: path.resolve('drafts/a') }, wait: 30 });
   assert.deepEqual(parseArgs(['env', 'run', 'setup', '--force']).body, { op: 'run', script: 'setup', force: true });
+  assert.deepEqual(parseArgs(['env', 'run', 'api', '--in', 'pr-7']).body, { op: 'run', script: 'api', in: path.resolve('pr-7') });
+  assert.throws(() => parseArgs(['env', 'stop', 'api', '--in', 'pr-7']), UsageError);
   assert.deepEqual(parseArgs(['env', 'wait', 'api', '--wait=5']).wait, 5);
   assert.deepEqual(parseArgs(['env', 'logs', 'api', '--from', '120']).body, { op: 'logs', script: 'api', from: 120 });
   assert.deepEqual(parseArgs(['env', 'status']).body, { op: 'status' });

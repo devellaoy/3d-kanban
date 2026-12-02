@@ -179,6 +179,18 @@ test('a log that outgrows its cap keeps its byte offsets: a reader that follows 
   await r.wait('setup', ['ok', 'failed'], 30_000);
 });
 
+test('a run ends when its output has: its last lines are in its own log before the end is told and before the next queued run starts', async (t) => {
+  const r = rig(t, { setup: [{ kind: 'setup' }, 'if [ "$LATE" = 1 ]; then (sleep 0.4; echo late-line) & fi; echo "first $LATE"; sleep "$SLEEP"'] });
+  let atEnd = '';
+  const a = r.runner.run({ taskId: 1, script: 'setup', set: r.set, workspace: r.work, params: { LATE: '1', SLEEP: '0' }, after: () => void (atEnd = r.log('setup')) });
+  const b = r.run('setup', { LATE: '0', SLEEP: '0.8' }, path.join(r.root, 'other')) as { runId: string };
+  assert.ok(typeof a !== 'string');
+  assert.equal((await r.runner.waitRun(1, a.runId, 30_000)).status, 'ok');
+  assert.match(atEnd, /first 1\nlate-line\n/, 'the first run\'s log was whole when it ended');
+  assert.equal((await r.runner.waitRun(1, b.runId, 30_000)).status, 'ok');
+  assert.equal(r.log('setup'), 'first 0\n', 'nothing of the first run in the second one\'s log');
+});
+
 test('a run left running on disk is marked stopped when the office starts again', async (t) => {
   const r = rig(t, { quiet: [{ kind: 'start' }, 'sleep 30'] });
   r.run('quiet');

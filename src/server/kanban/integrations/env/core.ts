@@ -15,7 +15,7 @@ import { isFolderProject, taskRepos } from '../../engine/compose.js';
 import { childEnv } from '../../../workers/env.js';
 import { kanbanWorkerEnv } from '../../workers.js';
 import type { KanbanContext, KanbanHookCaller } from '../../registry.js';
-import { envKey, envParams, taskFields, taskWorkspace, type EnvTaskFields, type EnvWorkspace } from './params.js';
+import { envKey, envParams, taskFields, taskWorkspace, wsDirs, type EnvTaskFields, type EnvWorkspace } from './params.js';
 import { EnvRunner, type EnvRunRequest, type EnvStarted } from './runner.js';
 import { allocateSlot, contentHash, getInfo, hasTaskEnv, isPrepared, projectScripts, readProjectRecord, readTaskState, removeTaskEnv, snapshotFor, stateProject, taskScripts, updateTaskState, writeSnapshot, type ScriptSet } from './store.js';
 
@@ -273,17 +273,17 @@ export class EnvCore {
         this.switching(task, req, p.set, () => snapshotFor(this.ctx.filesDir, task.id, task.project, true), was);
       }
     }
-    if (script.kind === 'start' && (p.pending || !isPrepared(this.ctx.filesDir, task.id, ws.dir))) {
+    if (script.kind === 'start' && (p.pending || !isPrepared(this.ctx.filesDir, task.id, ws.dir, wsDirs(ws)))) {
       if (!p.set.manifest.scripts.some((s) => s.kind === 'setup')) return 'The scripts have no setup';
       // Looked at when it runs: a switch before it resets what was prepared, and the setup must be the snapshot's.
       const setupFirst = async (): Promise<string | undefined> => {
-        if (isPrepared(this.ctx.filesDir, task.id, ws.dir)) return undefined;
+        if (isPrepared(this.ctx.filesDir, task.id, ws.dir, wsDirs(ws))) return undefined;
         const setup = req.set.manifest.scripts.find((s) => s.kind === 'setup')!;
         const r = this.runner.run({ ...base, set: req.set, script: setup.id });
         if (typeof r === 'string') return r;
         const got = await this.runner.waitRun(task.id, r.runId, SETUP_WAIT_MS);
         if (got.status !== 'ok') return `The setup ${got.status === 'failed' ? `failed${got.exitCode === undefined ? '' : ` (exit ${got.exitCode})`}` : 'did not finish'}: see its log (office-tasks env logs ${setup.id})`;
-        return isPrepared(this.ctx.filesDir, task.id, ws.dir) ? undefined : 'The setup that ran was for another folder: run this again';
+        return isPrepared(this.ctx.filesDir, task.id, ws.dir, wsDirs(ws)) ? undefined : 'The setup that ran was for another folder: run this again';
       };
       req.before = setupFirst;
     }

@@ -2,7 +2,7 @@
 // of a run is the CALLING worker's worktree (a pull-request reviewer's is not its task's workspace), the
 // task is the worker's own. Every operation answers at once; runs are followed with status and logs.
 //   {op: 'list'}                          scripts with their states, the variables, the info
-//   {op: 'run', script, draft?, force?}   starts a script (draft: the generation task's draft folder; force: run a setup again
+//   {op: 'run', script, draft?, force?, in?}   starts a script (in: another worktree of the caller's, inside its workspace, to run in; (draft: the generation task's draft folder; force: run a setup again
 //                                         in a worktree that is set up already); answers the run's id and the script that was
 //                                         started (a version switch may start another id than the one asked for)
 //   {op: 'status', script?, runId?}  {op: 'stop', script}  {op: 'logs', script, runId?, from?}  {op: 'show', script, draft?}
@@ -12,6 +12,7 @@
 //   {op: 'info'}  {op: 'info-set', label, value, secret?}
 //   {op: 'publish', dir}                  the generation task only
 
+import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { ENV_SCRIPT_ID_RE, type EnvScript } from '../../../../shared/kanban/env.js';
@@ -20,8 +21,8 @@ import { grantDir } from '../../uploads.js';
 import { readJson, sendJson } from '../util.js';
 import type { EnvCore } from './core.js';
 import type { EnvGenerator } from './generate.js';
-import { taskWorkspace, type EnvWorkspace } from './params.js';
-import { allocateSlot, getInfo, hasTaskEnv, isPrepared, projectScripts, readDraftSet, readLog, setInfo, taskScripts, type ScriptSet } from './store.js';
+import { taskWorkspace, wsDirs, type EnvWorkspace } from './params.js';
+import { allocateSlot, getInfo, hasTaskEnv, isPrepared, projectScripts, readDraftSet, readLog, readTaskState, runDirs, setInfo, taskScripts, type ScriptSet } from './store.js';
 
 class Refused extends Error {
   constructor(message: string, readonly status = 400) {
@@ -56,6 +57,35 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
     const def = ctx.project(task.project);
     if (!def) throw new Refused(`There's no project ${task.project}`, 404);
     return taskWorkspace(def, task);
+  };
+
+  /** The repository a checkout belongs to, as git knows it (the folder all its worktrees share); undefined when it is no checkout. */
+  const gitSays = (dir: string, ...what: string[]): string | undefined => {
+    try {
+      return real(execFileSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', ...what], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim());
+    } catch {
+      return undefined;
+    }
+  };
+  const commonDir = (dir: string) => gitSays(dir, '--git-common-dir');
+
+  /**
+   * The caller's workspace with one repository's folder replaced by `raw`: another worktree of that repository the caller made inside
+   * its own workspace (a pull request's head beside the target branch it tests against). The scripts then run THAT code: the folder they
+   * start in (a workspace of one repository) and the repository's OFFICE_REPO_<ID>_DIR are it.
+   */
+  const inWorktree = (ws: EnvWorkspace, raw: unknown): EnvWorkspace => {
+    if (typeof raw !== 'string' || !path.isAbsolute(raw)) throw new Refused('Give the worktree to run in as an absolute path');
+    const dir = real(raw);
+    if (!dir || !statSync(dir).isDirectory()) throw new Refused(`There's no folder ${raw}`);
+    const roots = wsDirs(ws).map(real).filter((r): r is string => !!r);
+    if (!roots.some((r) => within(r, dir))) throw new Refused('--in takes a worktree inside your own workspace folder');
+    // The top of a worktree, not a folder inside one (which would be the caller's own code under another name).
+    const common = gitSays(dir, '--show-toplevel') === dir ? commonDir(dir) : undefined;
+    const repo = common ? ws.repos.find((r) => commonDir(r.dir) === common) : undefined;
+    if (!repo) throw new Refused(`${raw} is not (the top folder of) a worktree of one of this task's repositories`);
+    if (real(repo.dir) === dir) return ws;
+    return { dir: ws.dir === repo.dir ? dir : ws.dir, repos: ws.repos.map((r) => (r === repo ? { ...r, dir } : r)) };
   };
 
   /** A draft folder: inside the task's grant folder or the caller's worktree, real paths, no symlinked script files. */
@@ -134,12 +164,14 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
           use = draft(who, task.id, b.draft).set;
         } else needSet();
         const script = scriptOf(use ?? set, b.script);
-        const ws = target(who, task);
+        const ws = b.in === undefined ? target(who, task) : inWorktree(target(who, task), b.in);
         const have = core.runner.state(task.id, script.id);
-        const own = have.workspace === ws.dir;
+        // The same folders: the workspace, and (a workspace of several repositories has one folder for all of them) each repository's.
+        const params = readTaskState(ctx.filesDir, task.id)?.params;
+        const own = have.workspace === ws.dir && (b.in === undefined || !params || runDirs(ws.dir, params).every((d) => wsDirs(ws).includes(d)));
         // A setup that ran for this worktree (with the task's current snapshot) is not run again by every call: the agent says so with force.
         // The answer is this worktree's own and final: `have` may be another worktree's setup, which the caller must not follow.
-        if (!use && script.kind === 'setup' && b.force !== true && !(have.status === 'running' && own) && isPrepared(ctx.filesDir, task.id, ws.dir)) {
+        if (!use && script.kind === 'setup' && b.force !== true && !(have.status === 'running' && own) && isPrepared(ctx.filesDir, task.id, ws.dir, wsDirs(ws))) {
           return { ok: true, script: script.id, state: { status: 'ok', workspace: ws.dir }, final: true, note: 'already set up; use --force to run it again' };
         }
         // Newer project scripts replace the task's frozen snapshot only on a setup the agent asks for again (--force) or retries after a failure.
@@ -147,7 +179,7 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
         const r = core.run(task, script.id, ws, use, explicit);
         if (typeof r === 'string') throw new Refused(r, 409);
         const busy = (have.status === 'running' || have.status === 'ready') && have.workspace && !own;
-        const note = !busy ? undefined : script.kind === 'setup' ? `the setup of ${have.workspace} is running: yours starts when it has ended` : `already running from ${have.workspace}; stop it first to run it from your worktree`;
+        const note = !busy ? undefined : script.kind === 'setup' ? `the setup of ${have.workspace} is running: yours starts when it has ended` : `already running from ${have.workspace}${have.workspace === ws.dir ? ' (another worktree of a repository)' : ''}; stop it first to run it from your worktree`;
         // `script` is the one that was started (a setup that switches to newer scripts may have another id), `runId` this run's own.
         const { runId, script: started, ...state } = r;
         return { ok: true, script: started, runId, state, ...(note ? { note } : {}) };

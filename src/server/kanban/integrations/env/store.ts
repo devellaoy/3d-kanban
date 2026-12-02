@@ -325,12 +325,14 @@ export function dirsId(dirs: string[]): string {
 /** The folders a run with the variables `params` in `workspace` works in: the workspace and each repository's worktree. */
 export const runDirs = (workspace: string, params: Record<string, string>): string[] => [...new Set([workspace, ...Object.entries(params).filter(([k]) => /^OFFICE_REPO_.+_DIR$/.test(k) && !k.endsWith('_MAIN_DIR')).map(([, v]) => v)])];
 
-/** Whether setup has succeeded in `dir` with the task's CURRENT snapshot, and the folders it was set up in are still the same ones. */
-export function isPrepared(filesDir: string, taskId: number, dir: string): boolean {
+/** Whether setup has succeeded in `dir` with the task's CURRENT snapshot, and the folders it was set up in are still the same ones (and, with `dirs`, the ones asked about). */
+export function isPrepared(filesDir: string, taskId: number, dir: string, dirs?: string[]): boolean {
   const st = readTaskState(filesDir, taskId);
   if (!st?.prepared.includes(dir)) return false;
   const was = st.preparedDirs?.[dir];
   if (was && dirsId(was.dirs) !== was.id) return false;
+  // `dirs`: the folders the run would work in now. Another worktree of a repository under the same workspace folder is not what was set up.
+  if (was && dirs && (dirs.length !== was.dirs.length || dirs.some((d) => !was.dirs.includes(d)))) return false;
   const h = st.preparedHash?.[dir];
   return !h || h === snapshotHash(filesDir, taskId);
 }

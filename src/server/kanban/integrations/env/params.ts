@@ -20,6 +20,9 @@ export interface EnvWorkspace {
   repos: EnvRepo[];
 }
 
+/** The folders of a workspace: its own and each repository's (what a setup prepares; see TaskEnvState.preparedDirs). */
+export const wsDirs = (ws: EnvWorkspace): string[] => [...new Set([ws.dir, ...ws.repos.map((r) => r.dir)])];
+
 /** The task fields the variables come from. */
 export interface EnvTaskFields {
   id: number;

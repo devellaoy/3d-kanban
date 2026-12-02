@@ -5,7 +5,7 @@
 
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
 import { ENV_ACTIVE, taskEnded, type EnvCore } from './core.js';
-import type { EnvWorkspace } from './params.js';
+import { wsDirs, type EnvWorkspace } from './params.js';
 import { hasTaskEnv, isPrepared, projectScripts, readTaskState, removeTaskEnv, stateProject, taskScripts } from './store.js';
 
 /** Longest a task's cleanup is waited for (the runner ends it after 30 minutes anyway). */
@@ -80,15 +80,16 @@ export class EnvLifecycle {
   /** Starts the setup for the task's workspace unless it ran there, is running, failed or was stopped there already (a button retries). */
   private autoSetup(task: KanbanTask, ws: EnvWorkspace) {
     const st = readTaskState(this.core.ctx.filesDir, task.id);
-    if (isPrepared(this.core.ctx.filesDir, task.id, ws.dir)) return;
+    if (isPrepared(this.core.ctx.filesDir, task.id, ws.dir, wsDirs(ws))) return;
     const set = taskScripts(this.core.ctx.filesDir, task.id) ?? projectScripts(this.core.ctx.filesDir, task.project);
     const setup = set?.manifest.scripts.find((s) => s.kind === 'setup');
     const cleanup = set?.manifest.scripts.find((s) => s.kind === 'cleanup');
     if (!setup || !cleanup) return;
     const last = st?.runs[setup.id];
-    // Cleaned up by hand since the last setup: it stays so until the setup is asked for again.
+    // A cleanup was run by hand since the last setup (it takes the prepared marks away when it starts, however it ends): the task stays
+    // without a setup until one is asked for.
     const cleaned = st?.runs[cleanup.id];
-    if (cleaned?.status === 'ok' && cleaned.startedAt && last?.startedAt && cleaned.startedAt > last.startedAt) return;
+    if (cleaned?.startedAt && last?.startedAt && cleaned.startedAt > last.startedAt) return;
     if (last && last.workspace === ws.dir && (last.status === 'failed' || last.status === 'stopped' || last.status === 'running')) return;
     const r = this.core.run(task, setup.id, ws);
     if (typeof r === 'string') console.error(`agent-office: the environment setup of task #${task.id} didn't start: ${r}`);
@@ -111,7 +112,11 @@ export class EnvLifecycle {
     // cleanup is no reason to skip it, and a second cleanup must not start next to it.
     const live = runner.liveCleanupRunId(taskId);
     // A cleanup that failed waits for the office's next start or its button.
-    if (!live && script && !retry && st?.runs[script.id]?.status === 'failed') return;
+    if (!live && script && !retry && st?.runs[script.id]?.status === 'failed') {
+      // The task has ended all the same: an app started again since that cleanup failed does not go on running.
+      await runner.stopAll(taskId, (s) => s.kind !== 'cleanup');
+      return;
+    }
     this.cleaning.add(taskId);
     // From here nothing but a cleanup starts for the task (a version switch waiting for the cleanup it shares ends instead of setting up),
     // until its environment is removed or its cleanup has failed.

@@ -24,6 +24,8 @@ export interface EnvRunnerDeps {
   aliveMs?: number;
   /** What a start script gives a script it needs over that script's own limits. Default 5 seconds. */
   needSlackMs?: number;
+  /** How long after a script's exit its output is still waited for (something it left running holds the pipes). Default 1 second. */
+  drainMs?: number;
   /** The most a log keeps (the oldest part goes). Default 2 MB. */
   logCapBytes?: number;
 }
@@ -66,8 +68,6 @@ interface Live {
   script: EnvScript;
   child?: ChildProcess;
   state: StoredRun;
-  /** `before` has ended: only then does the run claim the task's variables and workspace as the environment's (a refused run must not). */
-  beforeDone: boolean;
   stopRequested: boolean;
   /** Why the runner ended it, for the log. */
   failReason?: string;
@@ -96,10 +96,10 @@ export class EnvRunner {
   private releasing = new Set<number>();
   /** The office is shutting down (stopEverything): nothing new starts. */
   private shutdown = false;
-  private readonly d: Required<Pick<EnvRunnerDeps, 'runTimeoutMs' | 'killGraceMs' | 'aliveMs' | 'needSlackMs' | 'logCapBytes'>> & EnvRunnerDeps;
+  private readonly d: Required<Pick<EnvRunnerDeps, 'runTimeoutMs' | 'killGraceMs' | 'aliveMs' | 'needSlackMs' | 'drainMs' | 'logCapBytes'>> & EnvRunnerDeps;
 
   constructor(deps: EnvRunnerDeps) {
-    this.d = { runTimeoutMs: 30 * 60_000, killGraceMs: 5000, aliveMs: 1000, needSlackMs: 5000, logCapBytes: 2_000_000, ...deps };
+    this.d = { runTimeoutMs: 30 * 60_000, killGraceMs: 5000, aliveMs: 1000, needSlackMs: 5000, drainMs: 1000, logCapBytes: 2_000_000, ...deps };
   }
 
   private key = (taskId: number, script: string, kind: string) => `${taskId}:${script}:${kind}`;
@@ -221,7 +221,7 @@ export class EnvRunner {
       return `The cleanup of task #${req.taskId}'s environment is running: ${script.id} can start when it has ended`;
     }
     const runId = req.runId ?? this.book.newId();
-    const live: Live = { runId, key, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), logSize: 0 }, beforeDone: !req.before, stopRequested: false, timers: [], tail: '', logSize: 0 };
+    const live: Live = { runId, key, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), logSize: 0 }, stopRequested: false, timers: [], tail: '', logSize: 0 };
     this.live.set(key, live);
     resetLog(taskLogFile(this.d.filesDir, req.taskId, script.id));
     this.book.own(req.taskId, script.id, runId);
@@ -346,9 +346,9 @@ export class EnvRunner {
     this.book.put(live.req.taskId, live.runId, { script: live.script.id, ...publicState(live.state) });
     updateTaskState(this.d.filesDir, live.req.taskId, (s) => {
       s.runs[live.script.id] = { ...live.state };
-      // A run that still waits for its `before` (or was refused by it) has not made anything yet: what the environment's variables and
-      // workspace were stays what the earlier run left, which the cleanup of that run needs.
-      if (live.beforeDone) {
+      // Only a run whose script was started claims the task's variables and workspace as the environment's: one that still waits (its
+      // `before`, what it needs) or was refused (its folder is gone) has made nothing, and what the earlier run left is what its cleanup needs.
+      if (live.child) {
         s.params = live.req.params;
         s.workspace = live.req.workspace;
       }
@@ -398,7 +398,6 @@ export class EnvRunner {
     if (req.before) {
       const why = await req.before();
       if (live.stopRequested) return;
-      if (!why) live.beforeDone = true;
       if (why) return this.finish(live, 'failed', undefined, why);
       // `before` may have pointed the run at another set (the version switch): the script and the hash are that set's.
       const now = req.set.manifest.scripts.find((s) => s.id === live.script.id);
@@ -425,6 +424,15 @@ export class EnvRunner {
     if (live.stopRequested) return;
     // A setup or an app started elsewhere than in its folder would do its work in the wrong place and may well report success.
     if (script.kind !== 'cleanup' && !existsSync(req.workspace)) return this.finish(live, 'failed', undefined, `the folder ${req.workspace} isn't there: ${script.id} was not started`);
+    // What a cleanup starts to undo is not set up any more, however the cleanup ends (one that fails half-way has removed something):
+    // the next app start runs the setup again. What it needs to be tried again (dirty, the variables, the snapshot) stays.
+    if (script.kind === 'cleanup') {
+      updateTaskState(this.d.filesDir, req.taskId, (s) => {
+        s.prepared = [];
+        s.preparedHash = {};
+        s.preparedDirs = {};
+      });
+    }
     // What the setup is about to make may exist from now on, whatever becomes of the run: the snapshot is frozen until a cleanup succeeds.
     // The folder it runs for is not prepared until this run has succeeded: a failed run again (`--force`) must not leave the mark of an earlier one.
     if (script.kind === 'setup') {
@@ -443,6 +451,7 @@ export class EnvRunner {
     live.state.pid = child.pid;
     this.changed(live);
     const onData = (b: Buffer) => {
+      if (this.live.get(live.key) !== live) return; // the run has ended: what a process it left behind prints is not a later run's
       const t = b.toString('utf8');
       this.append(live, t);
       // The pattern is looked for in the tail so far and ALL of the new piece, and only then is the tail cut: a ready line at the start of a long piece counts.
@@ -453,7 +462,15 @@ export class EnvRunner {
     child.stdout?.on('data', onData);
     child.stderr?.on('data', onData);
     child.on('error', (e) => this.finish(live, 'failed', undefined, `couldn't start ${script.file}: ${e.message}`));
-    child.on('exit', (code, sig) => {
+    // The run ends when its output has ended too (`close`: the process is gone AND its pipes are read to the end), so its last lines are
+    // in its own log before its final state is told and before a queued run starts. A process it left holding the pipes (a daemon) is
+    // waited for only `drainMs` after the exit.
+    let ended = false;
+    child.on('exit', (code, sig) => void live.timers.push(setTimeout(() => end(code, sig), this.d.drainMs)));
+    child.on('close', (code, sig) => end(code, sig));
+    const end = (code: number | null, sig: NodeJS.Signals | null) => {
+      if (ended) return;
+      ended = true;
       if (live.stopRequested) return this.finish(live, live.failReason ? 'failed' : 'stopped', code ?? undefined);
       const how = sig ? `ended by ${sig}` : undefined;
       if (script.kind === 'start') {
@@ -465,7 +482,7 @@ export class EnvRunner {
         return this.finish(live, code === 0 ? 'stopped' : 'failed', code ?? undefined, how);
       }
       this.finish(live, code === 0 ? 'ok' : 'failed', code ?? undefined, how);
-    });
+    };
     if (script.kind === 'start') {
       if (script.ready) {
         const sec = script.ready.timeoutSec;
