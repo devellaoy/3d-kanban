@@ -252,6 +252,10 @@ test('a review that ends inside a code fence has the fence closed before the pic
   assert.equal(openFence('a\n~~~~js\nx\n```\ny'), '~~~~');
   assert.equal(openFence('```\nx\n```\n~~~\ny\n~~~'), '');
   assert.equal(openFence('```foo``` is wrong\n\n```js\nx'), '```', 'a code span opens no fence');
+  // The text's own picture of an attached file becomes a link, so gh shows that file only in the table; other pictures are left alone.
+  const twice = one('See ![failure](./login-after.png), ![](login-after.png) and ![d](./diagram.png).\nPictures: login-after.png');
+  assert.ok(twice.includes('See [failure](./login-after.png), [picture](login-after.png) and ![d](./diagram.png).'), twice);
+  assert.equal(twice.split('![login-after.png](./login-after.png)').length, 2, 'the picture is in the table, once');
   // A picture reference of the text's own is not one of the table's: the table stays.
   assert.ok(one('See ![diagram](./diagram.png).\nPictures: login-after.png').includes('<table>'));
 });
