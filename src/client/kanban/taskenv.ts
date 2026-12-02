@@ -3,7 +3,9 @@
 // from and its log), the test info the environment wrote down (logins and addresses; a secret stays masked
 // until Show) and the variables of the last run. Read with kanban.env.get and kept current by the office's
 // kanban.env; a log is only read while it is open and the tab is on the page (kanban.env.log from where the
-// last answer ended, every two seconds). What each state reads as is envmodel.ts's.
+// last answer ended, every two seconds). A cleanup that failed keeps the environment: a notice on top says how
+// often it failed, with Run again and, for admins, Release without cleanup (envrelease.ts). What each state
+// reads as is envmodel.ts's.
 //
 // The tab keeps its host across the task view's redraws; `shown` says whether the task has the tab at all
 // (its project has scripts, or the task an environment), so a project without them looks as it always did.
@@ -17,7 +19,9 @@ import { banner, btn } from '../ui/kit';
 import { confirmDialog } from '../ui/prompt';
 import { visiting } from '../multiplayer/visit';
 import type { KanbanApi } from './api';
-import { envTabShown, envUrl, kindName, maskOf, runActions, runLabel, shortDir, type EnvTone } from './envmodel';
+import { cleanupFailedTitle, envTabShown, envUrl, kindName, maskOf, runActions, runLabel, SCRIPTS_NEWER_NOTE, shortDir, type EnvTone } from './envmodel';
+import { askRelease } from './envrelease';
+import { kstore } from './store';
 import { run } from './ui';
 
 type EnvMsg = Extract<KanbanServerMsg, { t: 'kanban.env' }>;
@@ -167,7 +171,8 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
 
   const row = (v: TaskEnvView, s: Script, ready: boolean): HTMLElement => {
     const state = runLabel(s.kind, s.run);
-    const can = runActions(s.kind, s.run);
+    const cleaning = v.cleanup.status === 'running';
+    const can = runActions(s.kind, s.run, cleaning);
     const url = s.kind === 'start' ? envUrl(s.url, v.params) : '';
     const meta: (Node | string)[] = [];
     if (s.run.workspace) meta.push(h('span', { title: `Runs from ${s.run.workspace}` }, icon('folder', { size: 13 }), shortDir(s.run.workspace)));
@@ -183,7 +188,7 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
     if (canRun) {
       const go = btn(s.kind === 'start' && s.run.status !== 'idle' && can.run ? 'Run again' : 'Run', { kind: 'secondary', size: 'sm', icon: 'play', attrs: { 'data-focus': `env-run-${s.id}` } });
       go.disabled = !can.run || !ready;
-      go.title = !ready ? 'The task has no workspace yet: start the task first' : !can.run ? `${s.label} is running` : s.kind === 'cleanup' ? 'Stop the apps and run the cleanup script (asks first)' : s.kind === 'start' ? `Start ${s.label}; the setup runs first when this folder isn’t set up` : 'Run the setup script in the task’s workspace';
+      go.title = !ready ? 'The task has no workspace yet: start the task first' : cleaning && s.kind !== 'cleanup' ? 'The cleanup is running: this can be run when it has ended' : !can.run ? `${s.label} is running` : s.kind === 'cleanup' ? 'Stop the apps and run the cleanup script (asks first)' : s.kind === 'start' ? `Start ${s.label}; the setup runs first when this folder isn’t set up` : 'Run the setup script in the task’s workspace';
       go.addEventListener('click', () => start(s, go));
       tools.push(go);
     }
@@ -193,6 +198,7 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
     tools.push(log);
     const failed = s.run.status === 'failed';
     const note = failed && s.kind === 'setup' ? h('p.kb-env-note', { role: 'alert' }, icon('triangle-alert', { size: 14 }), `The setup failed${s.run.exitCode === undefined ? '' : ` with exit code ${s.run.exitCode}`}: the environment isn’t ready. Open its log, fix what it names and run it again.`) : null;
+    const newer = v.scriptsNewer && s.kind === 'setup' ? h('p.kb-env-note.neutral', { role: 'status', 'data-note': 'newer' }, icon('info', { size: 14 }), SCRIPTS_NEWER_NOTE) : null;
     return h(
       'li.kb-env-row',
       { class: failed ? 'bad' : '', 'data-script': s.id },
@@ -204,6 +210,7 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
         h('div.kb-env-tools', {}, ...tools),
       ),
       note,
+      newer,
       open ? open.pre : null,
     );
   };
@@ -240,15 +247,20 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
       const ready = hasWorkspace() || v.slot > 0;
       if (v.cleanup.status === 'failed') {
         const cleanup = v.scripts.find((s) => s.kind === 'cleanup');
-        kids.push(
-          banner({
-            icon: 'triangle-alert',
-            tone: 'danger',
-            title: `The cleanup failed${v.cleanup.exitCode === undefined ? '' : ` (exit ${v.cleanup.exitCode})`}`,
-            text: 'What the environment made may still be there. Its log says where it stopped.',
-            ...(cleanup && canRun ? { link: { label: 'Run again', onClick: () => start(cleanup) } } : {}),
-          }),
-        );
+        const failed = banner({
+          icon: 'triangle-alert',
+          tone: 'danger',
+          title: cleanupFailedTitle(v.cleanup, v.cleanupFailures),
+          text: 'What the environment made may still be there, so the environment and its slot are kept until a cleanup succeeds. Its log says where it stopped.',
+          ...(cleanup && canRun ? { link: { label: 'Run again', onClick: () => start(cleanup) } } : {}),
+        });
+        failed.dataset.banner = 'cleanup-failed';
+        if (canRun && kstore.me.admin) {
+          const release = btn('Release without cleanup', { kind: 'quiet-danger', size: 'sm', attrs: { class: 'kb-admin', 'data-focus': 'env-release', title: 'Give the environment up without running the cleanup: frees its slot, and what the scripts made stays' } });
+          release.addEventListener('click', () => askRelease(api, taskId, () => void refresh()));
+          failed.append(release);
+        }
+        kids.push(failed);
       } else if (!ready) {
         kids.push(banner({ icon: 'info', tone: 'neutral', title: 'The environment is set up when the task starts', text: 'The setup runs by itself once the task has its workspace. The scripts can be run from here after that.' }));
       }

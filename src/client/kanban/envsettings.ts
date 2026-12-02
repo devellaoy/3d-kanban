@@ -1,6 +1,7 @@
 // The project's "Environment and run instructions" (Settings → Projects → Project → Instructions): the text
 // box, and under it how the scripts made from it stand (kanban.env.project.get, then the office's
-// kanban.envProject as it changes) with Regenerate. When the generator left a suggestion for cleaner
+// kanban.envProject as it changes) with Regenerate, and the environments of its tasks whose cleanup failed
+// (kept until one succeeds), each with Retry cleanup and, for admins, Release. When the generator left a suggestion for cleaner
 // instruction texts, a notice opens the review window: per field the current and the suggested text side by
 // side and which of the two to keep; Apply saves the picked ones as ordinary settings and puts them in the
 // page's boxes too, so the settings' own Save doesn't write the old texts back. What the lines say and what
@@ -15,7 +16,8 @@ import { icon } from '../ui/icons';
 import { banner, btn, segmented } from '../ui/kit';
 import { modalShell, openShell } from '../ui/shell';
 import type { KanbanApi } from './api';
-import { envStatusLine, proposalApply, proposalFields, regenerateBlock, type ProposalField, type ProposalKey } from './envmodel';
+import { envStatusLine, leftoverRows, proposalApply, proposalFields, regenerateBlock, type ProposalField, type ProposalKey } from './envmodel';
+import { askRelease } from './envrelease';
 import { closesSettingsToo } from './instructionsdraftmodel';
 import { fmtTime } from './labels';
 import type { Cleanups } from './settingsflow';
@@ -105,11 +107,14 @@ function openReview(api: Pick<KanbanApi, 'request'>, projectId: string, fields: 
 export function envSettingsField(api: Pick<KanbanApi, 'request' | 'on'>, projectId: string, saved: string, boxes: EnvBoxes, cleanups: Cleanups): { box: HTMLTextAreaElement; el: HTMLElement } {
   const box = textArea(saved, { rows: 5, maxlength: KANBAN_LIMITS.promptText, placeholder: 'e.g. Copy .env from the main checkout, run npm install, start the API with npm run dev on port 3000 + 100 x the task’s slot; afterwards drop the task’s database' });
   const statusEl = h('div.kb-env-status', { role: 'status' });
+  const leftEl = h('div.kb-env-left');
   const notice = h('div.kb-env-notice');
-  const el = h('div.kb-env-set', {}, field('Environment and run instructions', box, HINT), statusEl, notice);
+  const el = h('div.kb-env-set', {}, field('Environment and run instructions', box, HINT), statusEl, leftEl, notice);
   let status: ProjectEnvStatus | null = null;
   let error = '';
   let gone = false;
+  /** The cleanups asked for from here that haven't ended: the task, and how often its cleanup had failed when asked. */
+  const retrying = new Map<number, number>();
   const savedNow = () => kstore.settings?.projects[projectId]?.environmentInstructions ?? saved;
 
   const review = (button: HTMLButtonElement) =>
@@ -120,8 +125,50 @@ export function envSettingsField(api: Pick<KanbanApi, 'request' | 'on'>, project
       openReview(api, projectId, fields, boxes, () => void load());
     });
 
+  /** The environments whose cleanup failed: Retry runs the cleanup again (its end comes as kanban.envProject), Release gives one up. */
+  const paintLeft = () => {
+    const mark = leftEl.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.focus : undefined;
+    const rows = leftoverRows(status, kstore.me.admin);
+    if (!rows.length) return leftEl.replaceChildren();
+    const items = rows.map((r) => {
+      const busy = retrying.has(r.taskId);
+      const name = r.link
+        ? h('a.kb-env-task.kb-env-left-name', { href: `/kanban?project=${encodeURIComponent(projectId)}&task=${r.taskId}&tab=env`, title: `Open task #${r.taskId}’s environment on the kanban board` }, r.name, icon('arrow-right', { size: 13 }))
+        : h('span.kb-env-left-name', {}, r.name);
+      const retry = btn('Retry cleanup', { kind: 'secondary', size: 'sm', icon: 'rotate-cw', attrs: { 'data-focus': `env-left-retry-${r.taskId}` } });
+      retry.disabled = busy || !r.retry;
+      retry.title = busy ? 'The cleanup is running' : r.retry ? 'Run the cleanup script of this environment again' : 'The project has no cleanup script to name: release the environment instead';
+      retry.addEventListener('click', () => {
+        retrying.set(r.taskId, status?.leftovers.find((l) => l.taskId === r.taskId)?.failures ?? 0);
+        paintLeft();
+        void run(() => api.request({ t: 'kanban.env.run', task: r.taskId, script: r.retry })).then((ok) => {
+          if (!ok) retrying.delete(r.taskId);
+          paintLeft();
+          watch();
+        });
+      });
+      const tools = [retry];
+      if (r.release) {
+        const release = btn('Release', { kind: 'quiet-danger', size: 'sm', attrs: { class: 'kb-admin', 'data-focus': `env-left-release-${r.taskId}`, title: 'Give the environment up without running the cleanup: frees its slot, and what the scripts made stays' } });
+        release.disabled = busy;
+        release.addEventListener('click', () => askRelease(api, r.taskId, () => void load()));
+        tools.push(release);
+      }
+      return h('li', { 'data-task': String(r.taskId) }, name, h('span.kb-env-left-said', {}, busy ? icon('loader', { size: 13 }) : null, busy ? 'Cleaning up…' : r.said), h('div.kb-env-left-tools', {}, ...tools));
+    });
+    leftEl.replaceChildren(h('h4', {}, icon('triangle-alert', { size: 14 }), 'Environments that could not be cleaned up'), h('ul', {}, ...items));
+    if (mark) leftEl.querySelector<HTMLElement>(`[data-focus="${CSS.escape(mark)}"]`)?.focus({ preventScroll: true });
+  };
+  // The office tells the end of a cleanup only to the pages that follow this project: while one asked for here runs, this asks.
+  let watching: ReturnType<typeof setTimeout> | undefined;
+  const watch = () => {
+    clearTimeout(watching);
+    if (!gone && retrying.size) watching = setTimeout(() => void load().then(watch), 3000);
+  };
+
   const paint = () => {
     if (gone) return;
+    paintLeft();
     const regen = btn('Regenerate', { kind: 'secondary', size: 'sm', icon: 'refresh-cw', attrs: { class: 'kb-admin' } });
     const block = regenerateBlock(status, savedNow(), kstore.me.admin);
     regen.disabled = !!block;
@@ -147,6 +194,8 @@ export function envSettingsField(api: Pick<KanbanApi, 'request' | 'on'>, project
     } else notice.replaceChildren();
   };
   const take = (s: ProjectEnvStatus) => {
+    // A cleanup asked for here has ended when its environment is gone or has one more failure.
+    for (const [id, failures] of retrying) if (s.leftovers.find((l) => l.taskId === id)?.failures !== failures) retrying.delete(id);
     status = s;
     error = '';
     paint();
@@ -168,7 +217,10 @@ export function envSettingsField(api: Pick<KanbanApi, 'request' | 'on'>, project
   // A save changes the text Regenerate would use and how the scripts stand. The office's kanban.envProject only
   // reaches the pages that follow this project, and the settings may show another one: so this asks.
   cleanups.add(kstore.on('settings', () => (paint(), void load())));
-  cleanups.add(() => (gone = true));
+  cleanups.add(() => {
+    gone = true;
+    clearTimeout(watching);
+  });
   paint();
   void load();
   return { box, el };

@@ -1,7 +1,8 @@
 // The environment scripts in the browser, without the DOM (tests/kanban-ui-env.test.ts): what the status
 // line under a project's "Environment and run instructions" says, when Regenerate can be pressed, the
-// fields of the generator's suggestion and what applying them sends, and for a task's Environment tab
-// whether it shows, an app's address with its variables filled in and what a run's state reads as.
+// fields of the generator's suggestion and what applying them sends, the rows of the environments whose
+// cleanup failed, and for a task's Environment tab whether it shows, an app's address with its variables
+// filled in, what a run's state reads as and what its failed-cleanup notice says.
 
 import type { EnvProposal, EnvRunState, EnvRunStatus, EnvScript, ProjectEnvStatus, TaskEnvView } from '../../shared/kanban/env.js';
 import type { ProjectRepoInput } from '../../shared/kanban/protocol.js';
@@ -48,6 +49,36 @@ export function regenerateBlock(s: ProjectEnvStatus | null, saved: string, admin
   if (!saved.trim()) return 'Write the environment and run instructions and save them first';
   return '';
 }
+
+// --- Environments whose cleanup failed ---------------------------------------------------------------
+
+const times = (n: number) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`);
+
+export interface LeftoverRow {
+  taskId: number;
+  /** "Task #12", or "Removed task #12" when its row is gone (then there is nothing to link to). */
+  name: string;
+  link: boolean;
+  /** "Cleanup failed twice". */
+  said: string;
+  /** The id of the cleanup script Retry runs; '' when the project has none to name. */
+  retry: string;
+  /** Release frees the environment without a cleanup: admins only. */
+  release: boolean;
+}
+
+/** A row per kept environment under the status line, in the order the office lists them. */
+export function leftoverRows(s: Pick<ProjectEnvStatus, 'leftovers' | 'scripts'> | null, admin: boolean): LeftoverRow[] {
+  const retry = s?.scripts.find((x) => x.kind === 'cleanup')?.id ?? '';
+  return (s?.leftovers ?? []).map((l) => ({ taskId: l.taskId, name: `${l.removed ? 'Removed task' : 'Task'} #${l.taskId}`, link: !l.removed, said: `Cleanup failed ${times(Math.max(1, l.failures))}`, retry, release: admin }));
+}
+
+/** What the question before a release says: the same on the task's tab and in the settings. */
+export const RELEASE_CONFIRM = {
+  title: 'Release without cleanup?',
+  body: 'The cleanup script is not run. The task’s apps are stopped, the environment’s folder with its logs is removed and its slot is freed for another task. Databases, containers or files the scripts made may be left behind: remove them by hand.',
+  label: 'Release',
+} as const;
 
 // --- The generator's suggestion ---------------------------------------------------------------------
 
@@ -130,11 +161,19 @@ export function runLabel(kind: EnvScript['kind'], run: EnvRunState): { text: str
   return { text: RUN_NAMES[run.status], tone: RUN_TONES[run.status] };
 }
 
-/** Which of Run and Stop a script's row offers now. */
-export function runActions(kind: EnvScript['kind'], run: EnvRunState): { run: boolean; stop: boolean } {
+/** Which of Run and Stop a script's row offers now. `cleaning`: the task's cleanup is running, and nothing else starts until it has ended. */
+export function runActions(kind: EnvScript['kind'], run: EnvRunState, cleaning = false): { run: boolean; stop: boolean } {
   const live = run.status === 'running' || run.status === 'ready';
-  return { run: !live, stop: kind === 'start' && live };
+  return { run: !live && !(cleaning && kind !== 'cleanup'), stop: kind === 'start' && live };
 }
+
+/** The title of the notice over a tab whose cleanup failed: how often since one last succeeded, and how the last one ended. */
+export function cleanupFailedTitle(cleanup: Pick<EnvRunState, 'exitCode'>, failures: number): string {
+  return `The cleanup failed${failures > 1 ? ` ${times(failures)}` : ''}${cleanup.exitCode === undefined ? '' : ` (exit ${cleanup.exitCode})`}`;
+}
+
+/** What the setup's row says when the project's scripts are newer than the ones the task was set up with. */
+export const SCRIPTS_NEWER_NOTE = 'The project’s scripts were made again since this task was set up. Run the setup to switch to them: it first cleans up with the old scripts, then sets up with the new ones.';
 
 const KIND_NAMES: Record<EnvScript['kind'], string> = { setup: 'Setup', start: 'App', cleanup: 'Cleanup' };
 export const kindName = (kind: EnvScript['kind']): string => KIND_NAMES[kind];

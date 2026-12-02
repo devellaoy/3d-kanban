@@ -4,13 +4,13 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { envStatusLine, envTabShown, envUrl, maskOf, proposalApply, proposalFields, regenerateBlock, runActions, runLabel, shortDir, type ProposalKey } from '../src/client/kanban/envmodel.js';
+import { cleanupFailedTitle, envStatusLine, envTabShown, envUrl, leftoverRows, maskOf, proposalApply, proposalFields, regenerateBlock, runActions, runLabel, shortDir, type ProposalKey } from '../src/client/kanban/envmodel.js';
 import { tabFor, TASK_TABS, visibleTabs } from '../src/client/kanban/model.js';
 import { parseKanbanClientMsg } from '../src/shared/kanban/protocol.js';
 import type { ProjectEnvStatus } from '../src/shared/kanban/env.js';
 import type { ProjectRepo } from '../src/shared/kanban/types.js';
 
-const status = (s: Partial<ProjectEnvStatus>): ProjectEnvStatus => ({ status: 'none', scripts: [], hasProposal: false, ...s });
+const status = (s: Partial<ProjectEnvStatus>): ProjectEnvStatus => ({ status: 'none', scripts: [], hasProposal: false, leftovers: [], ...s });
 const scripts = [{ id: 'setup', label: 'Set up', kind: 'setup' as const }, { id: 'cleanup', label: 'Clean up', kind: 'cleanup' as const }];
 
 test('the status line says where the project’s scripts stand', () => {
@@ -105,6 +105,27 @@ test('a run’s state reads as a pill, and its row offers Run or Stop', () => {
   assert.deepEqual(runActions('start', { status: 'stopped' }), { run: true, stop: false });
   assert.deepEqual(runActions('setup', { status: 'running' }), { run: false, stop: false }, 'only an app is stopped');
   assert.deepEqual(runActions('cleanup', { status: 'failed' }), { run: true, stop: false });
+  assert.deepEqual(runActions('start', { status: 'ready' }, true), { run: false, stop: true });
+  assert.equal(runActions('setup', { status: 'ok' }, true).run, false, 'nothing else starts while the cleanup runs');
+  assert.equal(runActions('cleanup', { status: 'failed' }, true).run, true);
+});
+
+test('a failed cleanup says how often it failed, and the kept environments list as rows with Retry and, for admins, Release', () => {
+  assert.equal(cleanupFailedTitle({ exitCode: 4 }, 0), 'The cleanup failed (exit 4)');
+  assert.equal(cleanupFailedTitle({ exitCode: 4 }, 1), 'The cleanup failed (exit 4)');
+  assert.equal(cleanupFailedTitle({ exitCode: 4 }, 3), 'The cleanup failed 3 times (exit 4)');
+  assert.equal(cleanupFailedTitle({}, 2), 'The cleanup failed twice');
+
+  assert.deepEqual(leftoverRows(null, true), []);
+  assert.deepEqual(leftoverRows(status({ scripts }), true), []);
+  const rows = leftoverRows(status({ scripts, leftovers: [{ taskId: 4, failures: 1, removed: false }, { taskId: 9, failures: 3, removed: true }] }), false);
+  assert.deepEqual(rows, [
+    { taskId: 4, name: 'Task #4', link: true, said: 'Cleanup failed once', retry: 'cleanup', release: false },
+    { taskId: 9, name: 'Removed task #9', link: false, said: 'Cleanup failed 3 times', retry: 'cleanup', release: false },
+  ]);
+  const admin = leftoverRows(status({ leftovers: [{ taskId: 4, failures: 2, removed: false }] }), true);
+  assert.deepEqual([admin[0].release, admin[0].retry], [true, ''], 'no cleanup script to name: only Release is left');
+  assert.equal(typeof parseKanbanClientMsg({ t: 'kanban.env.release', task: 4, rid: 'k1' }), 'object');
 });
 
 test('a folder is named by its last two parts, and a secret is masked without giving its length away', () => {
