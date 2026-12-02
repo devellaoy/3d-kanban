@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { EnvManifest, EnvScript } from '../src/shared/kanban/env.js';
 import { EnvRunner } from '../src/server/kanban/integrations/env/runner.js';
-import { allocateSlot, contentHash, readLog, readTaskState, type ScriptSet } from '../src/server/kanban/integrations/env/store.js';
+import { allocateSlot, contentHash, readLog, readTaskState, updateTaskState, type ScriptSet } from '../src/server/kanban/integrations/env/store.js';
 
 /** A task environment with the given scripts (id -> [manifest entry, shell body]); the runner is stopped with the test. */
 function rig(t: { after(fn: () => void): void }, scripts: Record<string, [Omit<EnvScript, 'id' | 'file' | 'label'>, string]>, opts: { runTimeoutMs?: number; killGraceMs?: number } = {}) {
@@ -125,4 +126,24 @@ test('a run left running on disk is marked stopped when the office starts again'
   assert.equal(fresh.state(1, 'quiet').status, 'stopped');
   assert.ok(existsSync(path.join(r.filesDir, 'env', 'tasks', 'task-1', 'state.json')));
   r.runner.stopEverything();
+});
+
+test('a leftover app of the last office is ended on recover only when it is provably the run\'s own', async (t) => {
+  const r = rig(t, { plain: [{ kind: 'start', ready: { log: 'up', timeoutSec: 5 } }, 'echo up; sleep 30; echo done'], exec: [{ kind: 'start', ready: { log: 'up', timeoutSec: 5 } }, 'echo up; exec sleep 30'] }, { killGraceMs: 300 });
+  r.run('plain');
+  r.run('exec');
+  await r.wait('plain', ['ready']);
+  await r.wait('exec', ['ready']);
+  const pids = ['plain', 'exec'].map((s) => r.runner.lastRun(1, s)!.pid!);
+  // Something else that has this task's pid on record, started long after what the record says.
+  allocateSlot(r.filesDir, 2);
+  const stranger = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
+  t.after(() => void process.kill(-stranger.pid!, 'SIGKILL'));
+  updateTaskState(r.filesDir, 2, (s) => void (s.runs.app = { status: 'ready', pid: stranger.pid, spawnedAt: Date.now() - 600_000, file: '/nowhere/app.sh' }));
+  const fresh = new EnvRunner({ filesDir: r.filesDir, baseEnv: () => ({}), onChange: () => {}, killGraceMs: 300 });
+  fresh.recover();
+  for (let i = 0; i < 60 && pids.some(alive); i++) await new Promise((ok) => setTimeout(ok, 50));
+  assert.deepEqual(pids.map(alive), [false, false], 'both apps of the run are gone (one by its command line, one by its start time)');
+  assert.equal(fresh.state(2, 'app').status, 'stopped', 'marked stopped');
+  assert.equal(alive(stranger.pid!), true, 'a process that is not the run\'s own is left alone');
 });
