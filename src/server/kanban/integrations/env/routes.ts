@@ -43,6 +43,11 @@ export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle)
         void lifecycle.reconcile(m.task, true, true);
         return ok(c, m.rid);
       }
+      // The cleanup of a task that has ended is the lifecycle's: when it succeeds the environment is removed and its slot freed, as at the task's end.
+      if (lifecycle.ended(task) && hasTaskEnv(ctx.filesDir, task.id) && taskScripts(ctx.filesDir, task.id)?.manifest.scripts.find((s) => s.kind === 'cleanup')?.id === m.script) {
+        void lifecycle.reconcile(task.id, false, true);
+        return reply(c, m.rid, task.id);
+      }
       const ws = core.browserWorkspace(task);
       if (typeof ws === 'string') return fail(c, m.rid, ws);
       // Asking for the setup is the explicit way to move to newer project scripts.

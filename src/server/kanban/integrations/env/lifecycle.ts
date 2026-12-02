@@ -37,6 +37,11 @@ export class EnvLifecycle {
     while (this.chains.size) await Promise.all([...this.chains.values()]);
   }
 
+  /** The task's card calls for its environment to be cleaned up and removed (done, archived, or back in To do without a workspace). */
+  ended(task: KanbanTask): boolean {
+    return task.status === 'done' || task.status === 'archived' || (task.status === 'todo' && !task.workspace);
+  }
+
   private async step(taskId: number, retry: boolean): Promise<void> {
     const { ctx } = this.core;
     const task = ctx.repo.getTask(taskId);
@@ -49,7 +54,7 @@ export class EnvLifecycle {
       if (hasEnv) await this.cleanup(taskId, project, retry);
       return;
     }
-    if (task.status === 'done' || task.status === 'archived' || (task.status === 'todo' && !task.workspace)) {
+    if (this.ended(task)) {
       if (hasEnv) await this.cleanup(taskId, project, retry);
       return;
     }
@@ -83,7 +88,7 @@ export class EnvLifecycle {
   /**
    * Stops the apps and any setup, runs the cleanup from the task's own snapshot with the variables of its last run (the
    * task may be gone, the project's scripts changed), and removes the environment folder. A cleanup that fails keeps
-   * the environment whole (folder, slot, snapshot, variables, logs: the resources it made may still exist), counts the failure and
+   * the environment whole (folder, slot, snapshot, variables, logs: the resources it made may still exist; the runner has counted the failure) and
    * tells the user; it is tried again when the office starts (`retry`) or by its button, and the environment goes only when a
    * cleanup succeeds or a user releases it (EnvCore.release). An environment with no snapshot is just removed.
    */
@@ -104,7 +109,6 @@ export class EnvLifecycle {
         // Released meanwhile: nothing to keep or count.
         if (!hasTaskEnv(ctx.filesDir, taskId)) return;
         if (got.status !== 'ok') {
-          updateTaskState(ctx.filesDir, taskId, (s) => void (s.cleanupFailures = (s.cleanupFailures ?? 0) + 1));
           const msg = `The cleanup of task #${taskId}'s environment ${got.status === 'failed' ? 'failed' : 'did not finish'}; its environment is kept until a cleanup succeeds or it is released (see the Environment tab, the project's settings or ${script.file})`;
           console.error(`agent-office: ${msg}`);
           if (project) ctx.toast(project, msg, 'error');

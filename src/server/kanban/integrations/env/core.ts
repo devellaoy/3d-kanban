@@ -31,9 +31,23 @@ export class EnvCore {
   readonly runner: EnvRunner;
   /** A project's leftover cleanups changed (set by the plugin: its browsers get the project's status). */
   projectChanged?: (project: string) => void;
+  /** How often each task's cleanup had failed when a run last changed: a change of it is a change of the project's leftovers. */
+  private failures = new Map<number, number>();
 
   constructor(readonly ctx: KanbanContext, runnerOpts: Partial<ConstructorParameters<typeof EnvRunner>[0]> = {}) {
-    this.runner = new EnvRunner({ filesDir: ctx.filesDir, baseEnv: (id) => this.baseEnv(id), onChange: (id) => this.push(id), ...runnerOpts });
+    this.runner = new EnvRunner({ filesDir: ctx.filesDir, baseEnv: (id) => this.baseEnv(id), onChange: (id) => this.changed(id), ...runnerOpts });
+  }
+
+  /** A run of the task changed: its browsers hear it, and the project's too when a cleanup failed or succeeded after failing (whoever started it). */
+  private changed(taskId: number): void {
+    this.push(taskId);
+    const st = readTaskState(this.ctx.filesDir, taskId);
+    const n = st?.cleanupFailures ?? 0;
+    if (n === (this.failures.get(taskId) ?? 0)) return;
+    if (n) this.failures.set(taskId, n);
+    else this.failures.delete(taskId);
+    const project = this.ctx.repo.getTask(taskId)?.project ?? stateProject(st);
+    if (project) this.projectChanged?.(project);
   }
 
   /** The environment a script starts from: a shell tab's (the office's own minus a parent agent's, the office's commands on PATH) with the sign-ins of the task's owner. */

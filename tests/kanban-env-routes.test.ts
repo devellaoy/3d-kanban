@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -242,4 +242,36 @@ test('release is for admins, removes the environment of a task whose row is gone
   const pushed = r.ctx.sent.at(-1)!.msg as { t: string; status: { leftovers: unknown[] } };
   assert.equal(pushed.t, 'kanban.envProject');
   assert.deepEqual(pushed.status.leftovers, []);
+});
+
+test('a cleanup that fails from its button counts and is listed like one at the task\'s end; an ended task\'s retry that succeeds removes the environment', async (t) => {
+  const r = envRig(t);
+  r.publish({ cleanupExit: 2 });
+  const task = r.task({ wt: 'a' });
+  const ws = r.plugin.ws!;
+  const c = client(true);
+  await r.plugin.lifecycle.reconcile(task.id);
+  await r.plugin.core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
+  // The button on a task that is still worked on.
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '1', task: task.id, script: 'cleanup' });
+  await r.plugin.core.runner.waitFor(task.id, 'cleanup', ['failed'], 5000);
+  assert.equal(r.plugin.core.view(task.id)?.cleanupFailures, 1);
+  assert.deepEqual(r.plugin.generator.status('app').leftovers, [{ taskId: task.id, failures: 1, removed: false }]);
+  assert.equal((r.ctx.sent.at(-1)!.msg as { t: string }).t, 'kanban.envProject', 'the settings hear of it');
+  // The task ends: the failed cleanup waits for its button, and stays listed.
+  r.ctx.repo.updateTask(task.id, { status: 'done' });
+  await r.plugin.lifecycle.reconcile(task.id);
+  assert.equal(r.plugin.generator.status('app').leftovers[0]?.failures, 1);
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '2', task: task.id, script: 'cleanup' });
+  assert.equal(c.got.at(-1)?.t, 'kanban.env');
+  await r.plugin.lifecycle.idle();
+  assert.equal(readTaskState(r.ctx.filesDir, task.id)?.cleanupFailures, 2);
+  // Mended: the retry of the ended task removes the environment and frees its slot.
+  const file = path.join(r.ctx.filesDir, 'env', 'tasks', `task-${task.id}`, 'scripts', 'cleanup.sh');
+  chmodSync(file, 0o755);
+  writeFileSync(file, '#!/bin/sh\nexit 0\n');
+  await ws['kanban.env.run']!(c, { t: 'kanban.env.run', rid: '3', task: task.id, script: 'cleanup' });
+  await r.plugin.lifecycle.idle();
+  assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
+  assert.deepEqual(r.plugin.generator.status('app').leftovers, []);
 });

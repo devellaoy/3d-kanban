@@ -286,6 +286,9 @@ export class EnvRunner {
         delete s.cleanupFailures;
         for (const sc of live.req.set.manifest.scripts) if (sc.kind === 'setup' && s.runs[sc.id]?.status === 'ok') s.runs[sc.id].cleaned = true;
       }
+      // Every cleanup that ended without succeeding counts, whoever asked for it (the task's end, a button, a version switch):
+      // the settings list the environment by this count.
+      if (live.script.kind === 'cleanup' && (live.state.status === 'failed' || live.state.status === 'stopped')) s.cleanupFailures = (s.cleanupFailures ?? 0) + 1;
     });
     for (const w of [...this.waiters]) if (w.key === this.key(live.req.taskId, live.script.id)) w.fn();
     try {
