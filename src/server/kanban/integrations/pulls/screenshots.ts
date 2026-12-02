@@ -35,8 +35,8 @@ const BLOCK_RE = /<!-- agent-office:screenshots [0-9a-f]* -->[\s\S]*?<!-- \/agen
 /** How many times a pull request gh could not show is tried (for one digest) before it is given up on. */
 const READ_TRIES = 3;
 
-/** The version of the block's layout (2: a subject's before and after side by side in a table). */
-const BLOCK_LAYOUT = 2;
+/** The version of the block's layout (3: an HTML table of two half-width cells, so no picture is ever wider than half). */
+const BLOCK_LAYOUT = 3;
 
 /** A short digest of the images: their names, sizes and times. */
 export function imagesDigest(images: readonly KanbanTaskImage[]): string {
@@ -54,16 +54,35 @@ export interface BlockOpts {
   ref?: ReadonlyMap<string, string>;
 }
 
+/**
+ * An HTML table of rows of two `width="50%"` cells, so no picture in it is wider than half the body; a missing second cell is an empty
+ * one, and a header row comes before a body row when a cell of it has a `head`. A cell's Markdown is on lines of its own with blank lines
+ * around it: Markdown inside HTML is parsed only then, and gh rewrites only Markdown image references (not `<img>`).
+ */
+export function halfWidthTable(rows: readonly (readonly { head?: string; body: string }[])[]): string {
+  const cells = (tag: string, row: readonly { head?: string; body: string }[], text: (c: { head?: string; body: string }) => string) =>
+    [0, 1].map((n) => {
+      const t = row[n] ? text(row[n]) : '';
+      return t ? `<${tag} width="50%">\n\n${t}\n\n</${tag}>` : `<${tag} width="50%"></${tag}>`;
+    }).join('');
+  const out = ['<table>'];
+  for (const row of rows) {
+    if (row.some((c) => c.head)) out.push(`<tr>${[0, 1].map((n) => `<th width="50%">${row[n]?.head ?? ''}</th>`).join('')}</tr>`);
+    out.push(`<tr>${cells('td', row, (c) => c.body)}</tr>`);
+  }
+  out.push('</table>');
+  return out.join('\n');
+}
+
 /** The description's block for these images: `./name` references, which gh turns into the uploaded files. The digest is of the images as they are in the task, whatever the references. */
 export function screenshotsBlock(images: readonly KanbanTaskImage[], o: BlockOpts = {}): { digest: string; text: string } {
   const digest = imagesDigest(images);
   const parts = pairImages(images).map((p) => {
-    // A table row holds the before and the after side by side, each half the width; a lone one has the row to itself.
+    // One row holds the before and the after, each in a half-width cell; a lone one has an empty cell beside it.
     const sides = [...(p.before ? [['Before', p.before] as const] : []), ...(p.after ? [['After', p.after] as const] : [])];
-    const cell = ([label, i]: readonly [string, KanbanTaskImage]) => `![${p.subject} ${label.toLowerCase()}](./${o.ref?.get(i.name) ?? i.name})`;
-    const row = (cells: string[]) => `| ${cells.join(' | ')} |`;
+    const cell = ([label, i]: readonly [string, KanbanTaskImage]) => ({ head: label, body: `![${p.subject} ${label.toLowerCase()}](./${o.ref?.get(i.name) ?? i.name})` });
     const from = p.repo && p.repo !== o.repoId ? ` (${o.names?.get(p.repo) ?? p.repo})` : '';
-    return [`### ${p.subject}${from}`, '', row(sides.map(([label]) => label)), row(sides.map(() => ':---:')), row(sides.map(cell))].join('\n');
+    return [`### ${p.subject}${from}`, '', halfWidthTable([sides.map(cell)])].join('\n');
   });
   return { digest, text: [`<!-- agent-office:screenshots ${digest} -->`, '## Screenshots', '', parts.join('\n\n'), '<!-- /agent-office:screenshots -->'].join('\n') };
 }
