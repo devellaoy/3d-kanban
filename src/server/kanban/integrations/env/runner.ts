@@ -122,6 +122,25 @@ export class EnvRunner {
     return [...this.live.values()].filter((l) => l.req.taskId === taskId && l.script.id === script);
   }
 
+  /** The live cleanup of a task, whatever its script id. */
+  private liveCleanup(taskId: number): Live | undefined {
+    return [...this.live.values()].find((l) => l.req.taskId === taskId && l.script.kind === 'cleanup');
+  }
+
+  /** The run id of the task's live cleanup, if one runs (the closing waits for it by this id). */
+  liveCleanupRunId(taskId: number): string | undefined {
+    return this.liveCleanup(taskId)?.runId;
+  }
+
+  /** A short name of a script set's version (its content hash): which one runs, which one is asked for. */
+  private versionOf(set: ScriptSet): string {
+    try {
+      return contentHash(set).slice(0, 8);
+    } catch {
+      return 'unknown';
+    }
+  }
+
   /** The task's environment is being released: only a cleanup may start until it is removed or its cleanup has failed (see EnvLifecycle). */
   setClosing(taskId: number, on: boolean): void {
     if (on) this.closing.add(taskId);
@@ -174,8 +193,14 @@ export class EnvRunner {
     if (!existsSync(taskEnvDir(this.d.filesDir, req.taskId))) return `Task #${req.taskId} has no environment`;
     if (script.kind !== 'cleanup' && this.closing.has(req.taskId)) return `Task #${req.taskId}'s environment is being removed: ${script.id} can't start`;
     const key = this.key(req.taskId, script.id, script.kind);
-    const have = this.live.get(key);
+    // A task has one cleanup at a time, whatever its script id or version (a corrected draft's cleanup has its own id): a request for
+    // another joins the one that runs, so two never work on the same environment.
+    const have = (script.kind === 'cleanup' ? this.liveCleanup(req.taskId) : undefined) ?? this.live.get(key);
     if (have) {
+      if (script.kind !== 'cleanup') {
+        const [running, asked] = [this.versionOf(have.req.set), this.versionOf(req.set)];
+        if (running !== asked) return `Another version of ${script.id} is ${have.state.status} (version ${running}, you asked for ${asked}): stop it first (office-tasks env stop ${script.id})`;
+      }
       if (script.kind === 'setup' && have.req.workspace !== req.workspace && !have.stopRequested) {
         const same = (this.queued.get(key) ?? []).find((r) => r.workspace === req.workspace);
         // The same worktree asking again takes the place in the line, and keeps its run id.
@@ -185,7 +210,7 @@ export class EnvRunner {
         this.book.put(req.taskId, runId, { script: script.id, status: 'running', workspace: req.workspace, queued: true });
         return { ...this.state(req.taskId, script.id), runId, script: script.id };
       }
-      return { ...this.state(req.taskId, script.id), runId: have.runId, script: script.id };
+      return { ...this.state(req.taskId, have.script.id), runId: have.runId, script: have.script.id };
     }
     if (script.kind !== 'cleanup' && [...this.live.values()].some((l) => l.req.taskId === req.taskId && l.script.kind === 'cleanup')) {
       return `The cleanup of task #${req.taskId}'s environment is running: ${script.id} can start when it has ended`;

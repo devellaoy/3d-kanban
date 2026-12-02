@@ -98,27 +98,39 @@ export class EnvLifecycle {
     const st = readTaskState(ctx.filesDir, taskId);
     const snap = taskScripts(ctx.filesDir, taskId);
     const script = snap?.manifest.scripts.find((s) => s.kind === 'cleanup');
+    // A cleanup that runs now (a corrected draft's, under another id perhaps) is the one to wait for: a failure of the snapshot's own
+    // cleanup is no reason to skip it, and a second cleanup must not start next to it.
+    const live = runner.liveCleanupRunId(taskId);
     // A cleanup that failed waits for the office's next start or its button.
-    if (script && !retry && st?.runs[script.id]?.status === 'failed') return;
+    if (!live && script && !retry && st?.runs[script.id]?.status === 'failed') return;
     this.cleaning.add(taskId);
     // From here nothing but a cleanup starts for the task (a version switch waiting for the cleanup it shares ends instead of setting up),
     // until its environment is removed or its cleanup has failed.
     runner.setClosing(taskId, true);
     try {
-      if (snap && script && st?.params) {
-        const r = this.core.startCleanup(taskId, snap, st.workspace ?? st.lastWorkspace?.dir ?? ctx.filesDir, st.params);
+      // Waits for a cleanup by its run id; true when the environment stays (the cleanup did not succeed, or it was released meanwhile).
+      const kept = async (runId: string, file: string): Promise<boolean> => {
+        const got = await runner.waitRun(taskId, runId, CLEANUP_WAIT_MS);
+        if (!hasTaskEnv(ctx.filesDir, taskId)) return true; // released meanwhile: nothing to keep or count
+        if (got.status === 'ok') return false;
+        const msg = `The cleanup of task #${taskId}'s environment ${got.status === 'failed' ? 'failed' : 'did not finish'}; its environment is kept until a cleanup succeeds or it is released (see the Environment tab, the project's settings or ${file})`;
+        console.error(`agent-office: ${msg}`);
+        if (project) ctx.toast(project, msg, 'error');
+        this.core.push(taskId);
+        if (project) this.core.projectChanged?.(project);
+        return true;
+      };
+      // The cleanup that runs first, by its run id; then the state decides: clean (remove), still dirty (the snapshot's cleanup as usual).
+      if (live && (await kept(live, 'the cleanup script'))) return;
+      const now = live ? readTaskState(ctx.filesDir, taskId) : st;
+      const snapNow = live ? taskScripts(ctx.filesDir, taskId) : snap;
+      const scriptNow = snapNow?.manifest.scripts.find((s) => s.kind === 'cleanup');
+      if (live && !now?.dirty) {
+        // Clean already: nothing left to clean up.
+      } else if (snapNow && scriptNow && now?.params) {
+        const r = this.core.startCleanup(taskId, snapNow, now.workspace ?? now.lastWorkspace?.dir ?? ctx.filesDir, now.params);
         if (typeof r === 'string') throw new Error(r);
-        const got = await runner.waitRun(taskId, r.runId, CLEANUP_WAIT_MS);
-        // Released meanwhile: nothing to keep or count.
-        if (!hasTaskEnv(ctx.filesDir, taskId)) return;
-        if (got.status !== 'ok') {
-          const msg = `The cleanup of task #${taskId}'s environment ${got.status === 'failed' ? 'failed' : 'did not finish'}; its environment is kept until a cleanup succeeds or it is released (see the Environment tab, the project's settings or ${script.file})`;
-          console.error(`agent-office: ${msg}`);
-          if (project) ctx.toast(project, msg, 'error');
-          this.core.push(taskId);
-          if (project) this.core.projectChanged?.(project);
-          return;
-        }
+        if (await kept(r.runId, scriptNow.file)) return;
       } else await runner.stopAll(taskId);
       removeTaskEnv(ctx.filesDir, taskId);
       this.core.push(taskId);
