@@ -11,8 +11,8 @@ export interface GenerationPromptInput {
   instructions: string;
   /** The folder the draft goes in (absolute). */
   draftDir: string;
-  /** The project's current instruction texts, for the clean-up proposal. */
-  current: { general: string; testing: string; prReview: string; repos: { id: string; name: string; instructions: string }[] };
+  /** The project's current instruction texts, for the clean-up proposal: each is a file that holds the COMPLETE text (empty text: no file). */
+  current: { dir: string; general: Current; testing: Current; prReview: Current; repos: (Current & { id: string; name: string })[] };
 }
 
 const MANIFEST_EXAMPLE = `{
@@ -42,11 +42,17 @@ export const ENV_PARAM_TABLE = `| Variable | Meaning |
 | OFFICE_ENV_DIR | the task's environment folder (keep pid files and your own state here) |
 | OFFICE_ENV_INFO_FILE | info.json in it: where credentials and addresses for testing go (see below) |`;
 
+/** One instruction text and the file that holds all of it. */
+interface Current {
+  file: string;
+  text: string;
+}
+
 const fence = (text: string) => (text.trim() ? `\`\`\`\n${text.trim()}\n\`\`\`` : '(empty)');
 
 /** The generation task's description. */
 export function generationPrompt(i: GenerationPromptInput): string {
-  const repoTexts = i.current.repos.filter((r) => r.instructions.trim());
+  const where = (c: Current) => (c.text.trim() ? `in ${c.file} (${c.text.trim().length} characters)` : 'empty (no file)');
   return `# Make the environment scripts of ${i.projectName}
 
 You make the scripts that set up, run and clean up a task's environment in this project. The office runs them for every task: automatically when a task gets its workspace and when it ends, and on the buttons of the task's Environment tab and the commands \`office-tasks env ...\` of the agents. The scripts replace the manual steps in the project's instructions. You do NOT change any application code and you do NOT commit anything.
@@ -100,7 +106,7 @@ When everything passed, publish: \`office-tasks env publish ${i.draftDir}\`. The
 
 ## Cleaner instructions (propose, do not apply)
 
-The project's other instructions may still describe steps the scripts now cover (setting up, starting, cleaning up). Read them below. If they do, write ${i.draftDir}/instructions.json before you publish, with the full replacement text of each field that should change and only those:
+The project's other instructions may still describe steps the scripts now cover (setting up, starting, cleaning up). Each current text is a file that holds all of it (read the whole file: the replacement you write is the complete text, not an excerpt). If they do describe such steps, write ${i.draftDir}/instructions.json before you publish, with the full replacement text of each field that should change and only those:
 
 \`\`\`json
 { "general": "...", "testing": "...", "prReview": "...", "repos": { "<repo id>": "..." } }
@@ -108,14 +114,9 @@ The project's other instructions may still describe steps the scripts now cover 
 
 Remove only what the scripts cover; keep everything else word for word. Where steps were removed, say that the environment is set up and run with \`office-tasks env list|run <id>|stop <id>\`. A person reviews the proposal in the project's settings and decides; you never change the settings. If nothing needs to change, write no file.
 
-### Current general instructions
-${fence(i.current.general)}
-
-### Current debugging and testing instructions
-${fence(i.current.testing)}
-
-### Current pull-request review instructions
-${fence(i.current.prReview)}
-${repoTexts.map((r) => `\n### Current instructions of repository ${r.name} (id ${r.id})\n${fence(r.instructions)}`).join('\n')}
+- general instructions: ${where(i.current.general)}
+- debugging and testing instructions: ${where(i.current.testing)}
+- pull-request review instructions: ${where(i.current.prReview)}
+${i.current.repos.map((r) => `- instructions of repository ${r.name} (id ${r.id}): ${where(r)}`).join('\n')}
 `;
 }
