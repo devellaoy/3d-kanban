@@ -2,7 +2,9 @@
 // its request had `post`. GitHub gets a COMMENT review (never an approval or a change request), through the board's own `review`, as
 // the account that asked, written in the project's public language (posttexts.ts); Azure DevOps and Bitbucket get a comment on the conversation (hosting/hosted-board.ts). Nothing here throws.
 
+import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { Marked } from 'marked';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { PrRef } from '../../../../shared/kanban/types.js';
@@ -10,7 +12,7 @@ import type { KanbanContext } from '../../registry.js';
 import { resolveLanguages } from '../../../../shared/language.js';
 import { postTexts } from './posttexts.js';
 import { reviewParts, partKey } from './reviewparts.js';
-import { stageImages } from './screenshots.js';
+import { halfWidthTable, stageImages } from './screenshots.js';
 import { PicturesNotPosted, PicturesPartly } from '../../../ghattach.js';
 import type { UiImageFile } from '../../engine/uitesting.js';
 import { reviewFindings, reviewVerdict, stripWorkDone } from '../../engine/markers.js';
@@ -80,20 +82,71 @@ export interface ReviewBodyOpts {
  * The review as it is posted on `pr`: "Review: approved" (or "changes requested"), then the text without its verdict and WORK DONE lines.
  * Of a review of several pull requests `pr` gets only its own part (reviewparts.ts) and its own verdict when the part has one; undefined
  * when the review has no part for it, so nothing that is not plainly about a pull request is ever posted on it. The fixed lines are in
- * `language` (posttexts.ts). Cut off, with a line saying so, when it is too long for GitHub; the pictures the reviewer named close it.
+ * `language` (posttexts.ts). Cut off, with a line saying so, when it is too long for GitHub; the pictures the reviewer named close it, two to a row in a table of half-width cells
+ * under their names (halfWidthTable), so none is wider than half. A text that would leave the table inside code or a comment (cut in a code fence, say)
+ * has the fence closed, and goes without its pictures when that does not help: see picturesShown.
  */
 export function reviewBody(pr: PrRef, prs: readonly PrRef[], text: string, opts: ReviewBodyOpts = {}): string | undefined {
+  return reviewPost(pr, prs, text, opts)?.body;
+}
+
+/** reviewBody, and whether its pictures' table is in it (`pictures`: how many; 0 when it has none, or had to go without). */
+export function reviewPost(pr: PrRef, prs: readonly PrRef[], text: string, opts: ReviewBodyOpts = {}): { body: string; pictures: number } | undefined {
   const part = ownPart(pr, prs, text, opts.cut);
   if (!part) return undefined;
   const t = postTexts(opts.language);
   // The run's own verdict when it is given: the text may be cut, and a cut one has no verdict line to read.
   const top = t.heading((part.verdict ?? opts.verdict ?? reviewVerdict(text)) === 'approved');
   const pics = reviewPictures(pr, prs, text, opts.images, opts.cut);
-  const block = pics.length ? `\n\n${pics.map((i) => `![${i.name}](./${opts.ref?.get(i.name) ?? flatName(i)})`).join('\n')}` : '';
-  const cut = `\n\n${t.cutLong}`;
-  const body = (part.text || t.none) + (opts.cut ? `\n\n${t.cutKept}` : '');
-  const room = POST_MAX - top.length - 2 - block.length;
-  return `${top}\n\n${body.length > room ? `${body.slice(0, room - cut.length).trimEnd()}${cut}` : body}${block}`;
+  const cells = pics.map((i) => ({ head: i.name, body: `![${i.name}](./${opts.ref?.get(i.name) ?? flatName(i)})` }));
+  const block = pics.length ? `\n\n${halfWidthTable(Array.from({ length: Math.ceil(cells.length / 2) }, (_, n) => cells.slice(n * 2, n * 2 + 2)))}` : '';
+  // The review's own text, then the lines that say it was cut.
+  let own = part.text || t.none;
+  let said = opts.cut ? `\n\n${t.cutKept}` : '';
+  // With pictures, room is kept for a line that closes a code fence the text ends in.
+  const room = POST_MAX - top.length - 2 - block.length - (block ? FENCE_ROOM : 0);
+  if (own.length + said.length > room) {
+    said = `\n\n${t.cutLong}`;
+    own = own.slice(0, room - said.length).trimEnd();
+  }
+  const plain = `${top}\n\n${own}${said}`;
+  if (!block) return { body: plain, pictures: 0 };
+  // The table must be Markdown where it lands: inside a code fence (a text cut in one) or a comment the text left open, gh would
+  // rewrite no reference and put every picture, full width, at the end. So the whole is parsed, and the table's own references must
+  // all be images (the text may have references of its own); a fence the text ends in is closed, before the lines about the cut, when
+  // that helps, and when nothing does the review goes without its pictures.
+  const closer = openFence(own);
+  for (const head of closer && closer.length < FENCE_ROOM ? [plain, `${top}\n\n${own}\n${closer}${said}`] : [plain]) {
+    if (picturesShown(head + block) - picturesShown(head) === pics.length) return { body: head + block, pictures: pics.length };
+  }
+  return { body: plain, pictures: 0 };
+}
+
+/** The characters kept free for the line that closes a code fence. */
+const FENCE_ROOM = 16;
+const lexer = new Marked({ gfm: true });
+
+/** How many of a body's `./name` references a Markdown parser sees as images (the ones gh rewrites, and GitHub shows). */
+export function picturesShown(body: string): number {
+  let n = 0;
+  lexer.walkTokens(lexer.lexer(body), (t) => {
+    if (t.type === 'image' && typeof t.href === 'string' && t.href.startsWith('./')) n++;
+  });
+  return n;
+}
+
+/** The line that closes the code fence `text` ends inside (its own character, at least its length); '' when it ends outside one. */
+export function openFence(text: string): string {
+  let open = '';
+  for (const line of text.split('\n')) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!m) continue;
+    // A backtick fence has no backtick after it: "```foo``` is wrong" is a code span, not a fence.
+    if (!open) open = m[1][0] === '`' && m[2].includes('`') ? '' : m[1];
+    // Only a fence of the same character, as long or longer, with nothing after it, closes.
+    else if (m[1][0] === open[0] && m[1].length >= open.length && !m[2].trim()) open = '';
+  }
+  return open;
 }
 
 const NO_PART = 'the review has no part of its own for this pull request (a heading with its owner/repo#number), so nothing was posted on it';
@@ -141,7 +194,9 @@ export async function postReview(ctx: KanbanContext, project: string, prs: (PrRe
         // A picture that is gone or cannot be read costs the pictures, never the review.
         if (pics.length) {
           try {
-            staged = await stageImages(folder, pics);
+            // Under names the review's text cannot hold: gh rewrites every reference to an attached file, however its path is spelled,
+            // and a picture the text itself pointed at would be shown full width, outside the table.
+            staged = await stageImages(folder, pics, `p${randomBytes(6).toString('hex')}-`);
           } catch (err) {
             note = `the pictures could not be attached: ${firstLine(err)}`;
             pics = [];
@@ -151,8 +206,14 @@ export async function postReview(ctx: KanbanContext, project: string, prs: (PrRe
         const write = (body: string) => writeFile(file, body, { encoding: 'utf8', mode: 0o600 });
         const plain = async () => (await write(plainBody), (await board.review(p.number, file, as as Parameters<typeof board.review>[2], account)).trim());
         let url = '';
+        const withPics = pics.length && staged ? reviewPost(p, prs, text, { ...opts, language, ref: staged.ref }) : undefined;
+        // The body goes without its table where the text would have hidden it (see reviewPost): then nothing is attached either, or gh would append the pictures full width.
+        if (pics.length && staged && !withPics?.pictures) {
+          note = 'the pictures could not be attached: the review\'s text would have hidden them';
+          pics = [];
+        }
         if (pics.length && staged) {
-          await write(reviewBody(p, prs, text, { ...opts, language, ref: staged.ref }) ?? plainBody);
+          await write(withPics!.body);
           try {
             url = (await board.review(p.number, file, as as Parameters<typeof board.review>[2], account, staged.files)).trim();
           } catch (err) {

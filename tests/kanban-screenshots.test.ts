@@ -30,14 +30,17 @@ function fakeGh(view: () => object, calls: { args: string[]; body?: string; dirE
   };
 }
 
-test('the block has each subject with Before and After side by side in a table, a lone after on its own, and its digest', () => {
+test('the block has each subject with Before and After in half-width table cells, a lone after beside an empty cell, and its digest', () => {
   const { images } = folder({ 'login-before.png': 'a', 'login-after.png': 'bb', 'menu-after.jpg': 'c' });
   const { digest, text } = screenshotsBlock(images);
   assert.match(text, new RegExp(`^<!-- agent-office:screenshots ${digest} -->\n## Screenshots\n`));
   assert.ok(text.endsWith('<!-- /agent-office:screenshots -->'));
   assert.ok(text.indexOf('![login before](./login-before.png)') < text.indexOf('![login after](./login-after.png)'));
-  assert.ok(text.includes('### login\n\n| Before | After |\n| :---: | :---: |\n| ![login before](./login-before.png) | ![login after](./login-after.png) |'));
-  assert.ok(text.includes('### menu\n\n| After |\n| :---: |\n| ![menu after](./menu-after.jpg) |') && !text.includes('menu before'));
+  const cell = (alt: string, f: string) => `<td width="50%">\n\n![${alt}](./${f})\n\n</td>`;
+  assert.ok(text.includes(`### login\n\n<table>\n<tr><th width="50%">Before</th><th width="50%">After</th></tr>\n<tr>${cell('login before', 'login-before.png')}${cell('login after', 'login-after.png')}</tr>\n</table>`));
+  assert.ok(text.includes(`### menu\n\n<table>\n<tr><th width="50%">After</th><th width="50%"></th></tr>\n<tr>${cell('menu after', 'menu-after.jpg')}<td width="50%"></td></tr>\n</table>`) && !text.includes('menu before'));
+  // Every picture sits in a half-width cell.
+  assert.equal(text.split('<td width="50%">\n\n![').length, text.split('](./').length);
   assert.equal(digest, imagesDigest(images));
   assert.notEqual(digest, imagesDigest(images.slice(1)));
   assert.notEqual(digest, imagesDigest(images.map((i) => ({ ...i, mtime: i.mtime + 1 }))));
@@ -59,15 +62,30 @@ test('ensureScreenshots writes the body beside the images and attaches each one,
   assert.deepEqual(r, { edited: true });
   const edit = calls.find((c) => c.args[1] === 'edit')!;
   assert.deepEqual(edit.args.slice(0, 3), ['pr', 'edit', URL_]);
-  assert.deepEqual(edit.args.filter((a, i) => edit.args[i - 1] === '--attach'), images.map((i) => path.join(dir, i.name)));
+  // Attached from a staging folder, under names of this edit's own: the description's own text can name none of them.
+  const attached = edit.args.filter((a, i) => edit.args[i - 1] === '--attach');
+  assert.deepEqual(attached.map((f) => path.basename(f).replace(/^p[0-9a-f]{12}-/, '')), images.map((i) => i.name));
+  assert.ok(attached.every((f) => /^p[0-9a-f]{12}-/.test(path.basename(f)) && path.dirname(f) !== dir));
   assert.equal(edit.args.filter((a) => a === '--attach').length, 2);
   const file = edit.args[edit.args.indexOf('--body-file') + 1];
-  assert.equal(path.dirname(file), dir);
+  assert.equal(path.dirname(path.dirname(file)), dir);
   assert.match(path.basename(file), /^\./);
   assert.ok(edit.body!.startsWith('Did it\n\n<!-- agent-office:screenshots '));
-  assert.ok(edit.body!.includes('(./login-before.png)'));
+  assert.ok(/\(\.\/p[0-9a-f]{12}-login-before\.png\)/.test(edit.body!));
   assert.ok(!existsSync(file), 'the temporary file is gone');
   assert.deepEqual(listUiImages(dir).map((i) => i.name), images.map((i) => i.name));
+});
+
+test('a picture the description itself points at is not the attached one: the attached name is only in a half-width cell', async () => {
+  const { dir, images } = folder({ 'login-after.png': 'b' });
+  const calls: { args: string[]; body?: string }[] = [];
+  const own = 'See ![Virhe](./login-after.png) and ![v](././login-after.png).';
+  await ensureScreenshots({ prUrl: URL_, images, dir, cwd: '.', run: fakeGh(() => ({ body: own, updatedAt: 't1' }), calls) });
+  const edit = calls.find((c) => c.args[1] === 'edit')!;
+  const [file] = edit.args.filter((a, i) => edit.args[i - 1] === '--attach').map((f) => path.basename(f));
+  assert.ok(edit.body!.startsWith(`${own}\n\n<!-- agent-office:screenshots `), 'the text is as it was');
+  assert.equal(edit.body!.split(file).length, 2, 'named once');
+  assert.ok(edit.body!.includes(`<td width="50%">\n\n![login after](./${file})\n\n</td>`));
 });
 
 test('the same digest is no call, another digest replaces the block', async () => {
@@ -83,7 +101,7 @@ test('the same digest is no call, another digest replaces the block', async () =
   r = await ensureScreenshots({ prUrl: URL_, images: listUiImages(dir), dir, cwd: '.', run: fakeGh(() => ({ body: uploaded, updatedAt: 't' }), (calls = [])) });
   assert.equal(r.edited, true);
   const body = calls.find((c) => c.args[1] === 'edit')!.body!;
-  assert.ok(body.startsWith('Did it\n\n<!--') && body.includes('(./b-after.png)') && body.includes('(./a-after.png)'));
+  assert.ok(body.startsWith('Did it\n\n<!--') && /\(\.\/p[0-9a-f]{12}-b-after\.png\)/.test(body) && /\(\.\/p[0-9a-f]{12}-a-after\.png\)/.test(body));
   assert.equal(body.split('agent-office:screenshots').length, 3, 'one block, not two');
   assert.ok(!text.includes('user-attachments'));
 });
@@ -339,7 +357,7 @@ test('a partial upload is finished on a later refresh, with one Added comment', 
   await refresh(ctx, marks, pr.run);
   assert.equal(pr.st.edits.length, 1);
   assert.equal(comments.length, 0, 'not told while it is still being tried');
-  assert.match(pr.st.body, /\]\(\.\/a-/);
+  assert.match(pr.st.body, /\]\(\.\/p[0-9a-f]{12}-[ab]-/);
   mode.v = 'ok';
   await refresh(ctx, marks, pr.run);
   assert.equal(pr.st.edits.length, 2);
@@ -465,9 +483,9 @@ test('a task in two repositories: each pull request gets its own repository’s 
   const e = edited(calls);
   assert.deepEqual(Object.keys(e), ['web'], 'the api pull request has no picture and no block: no edit');
   assert.ok(calls.some((c) => c.args[1] === 'view' && c.args[2] === URL_), 'but it was looked at');
-  assert.match(e.web.body!, /!\[login before\]\(\.\/web\.login-before\.png\)/);
+  assert.match(e.web.body!, /!\[login before\]\(\.\/p[0-9a-f]{12}-web\.login-before\.png\)/);
   assert.ok(!e.web.body!.includes('(web)'), 'its own repository needs no name');
-  assert.deepEqual(e.web.args.filter((a, i) => e.web.args[i - 1] === '--attach').map((f) => path.basename(f)), ['web.login-before.png', 'web.login-after.png']);
+  assert.deepEqual(e.web.args.filter((a, i) => e.web.args[i - 1] === '--attach').map((f) => path.basename(f).replace(/^p[0-9a-f]{12}-/, '')), ['web.login-before.png', 'web.login-after.png']);
 });
 
 test('the repository without a pull request waits, then sends its pictures to the primary repository’s, with its name in the heading', async () => {
@@ -508,7 +526,7 @@ test('the repository’s pull request linked one refresh later gets its pictures
   await runBoard(b, calls, marks, 10_000);
   const e = edited(calls);
   assert.deepEqual(Object.keys(e), ['web']);
-  assert.ok(e.web.body!.includes('(./web.login-after.png)'));
+  assert.ok(/\(\.\/p[0-9a-f]{12}-web\.login-after\.png\)/.test(e.web.body!));
   assert.equal(b.comments.length, 1);
   assert.ok(calls.filter((c) => c.args[1] === 'edit').length === 1);
 });
@@ -533,7 +551,7 @@ test('after the fallback was used, the repository’s pull request appearing tak
   assert.deepEqual(Object.keys(e).sort(), ['api', 'web']);
   assert.ok(!e.api.body!.includes('agent-office:screenshots'), 'taken out of the primary');
   assert.ok(!e.api.args.includes('--attach'));
-  assert.ok(e.web.body!.includes('(./web.login-after.png)'));
+  assert.ok(/\(\.\/p[0-9a-f]{12}-web\.login-after\.png\)/.test(e.web.body!));
 });
 
 test('pictures in a folder that is no repository of the project go to every open pull request', async () => {
@@ -542,7 +560,7 @@ test('pictures in a folder that is no repository of the project go to every open
   await runBoard(b, calls);
   const e = edited(calls);
   assert.deepEqual(Object.keys(e).sort(), ['api', 'web']);
-  assert.ok(e.api.body!.includes('(./gone.x-after.png)') && e.web.body!.includes('(./gone.x-after.png)'));
+  assert.ok(/\(\.\/p[0-9a-f]{12}-gone\.x-after\.png\)/.test(e.api.body!) && /\(\.\/p[0-9a-f]{12}-gone\.x-after\.png\)/.test(e.web.body!));
 });
 
 test('a mix of pictures straight in ui/ and in a repository folder', async () => {
@@ -551,10 +569,10 @@ test('a mix of pictures straight in ui/ and in a repository folder', async () =>
   await runBoard(b, calls);
   const e = edited(calls);
   assert.deepEqual(Object.keys(e).sort(), ['api', 'web']);
-  assert.ok(e.api.body!.includes('(./shared-after.png)') && !e.api.body!.includes('login'));
-  assert.ok(e.web.body!.includes('(./shared-after.png)') && e.web.body!.includes('(./web.login-after.png)'));
-  // Only root pictures take the old path: the files themselves, no staging.
-  assert.ok(e.api.args.filter((a, i) => e.api.args[i - 1] === '--attach').every((f) => path.basename(path.dirname(f)) === 'ui'));
+  assert.ok(/\(\.\/p[0-9a-f]{12}-shared-after\.png\)/.test(e.api.body!) && !e.api.body!.includes('login'));
+  assert.ok(/\(\.\/p[0-9a-f]{12}-shared-after\.png\)/.test(e.web.body!) && /\(\.\/p[0-9a-f]{12}-web\.login-after\.png\)/.test(e.web.body!));
+  // Root pictures are staged too, like the folders' ones.
+  assert.ok(e.api.args.filter((a, i) => e.api.args[i - 1] === '--attach').every((f) => /^\.pr-[0-9a-f]+$/.test(path.basename(path.dirname(f)))));
 });
 
 test('the staging folder holds flat links with unique names and the body, and is gone afterwards, also after an error', async () => {
@@ -579,7 +597,8 @@ test('the staging folder holds flat links with unique names and the body, and is
   const r = await ensureScreenshots({ prUrl: URL_, images: all, dir, cwd: '.', repoId: 'api', names: new Map([['web', 'Web']]), run });
   assert.equal(r.edited, true);
   assert.match(path.basename(during!.stage), /^\.pr-[0-9a-f]+$/);
-  assert.ok(during!.entries.includes('web.login-after.png') && during!.entries.includes('web.login-after-2.png') && during!.entries.includes('api.login-after.png') && during!.entries.includes('x-after.png'));
+  const staged = during!.entries.map((n) => n.replace(/^p[0-9a-f]{12}-/, ''));
+  assert.ok(staged.includes('web.login-after.png') && staged.includes('web.login-after-2.png') && staged.includes('api.login-after.png') && staged.includes('x-after.png'));
   assert.ok(during!.body.includes('### login (Web)'));
   assert.ok(!existsSync(during!.stage), 'removed');
   assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith('.')), []);

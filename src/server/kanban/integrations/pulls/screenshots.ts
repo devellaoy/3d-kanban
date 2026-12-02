@@ -15,7 +15,8 @@
 //
 // In a task with several repositories an image saved in `ui/<repoId>/` belongs to that repository's pull
 // request(s) (assignShots has the rule); each pull request has its own set and digest. gh's references stay
-// flat (`./name` next to the body file): a set with folder images is staged in a temporary folder first.
+// flat (`./name` next to the body file): every set is staged in a temporary folder first, under names with a
+// random prefix, so that no reference in the description's own text names an attached file.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -35,8 +36,8 @@ const BLOCK_RE = /<!-- agent-office:screenshots [0-9a-f]* -->[\s\S]*?<!-- \/agen
 /** How many times a pull request gh could not show is tried (for one digest) before it is given up on. */
 const READ_TRIES = 3;
 
-/** The version of the block's layout (2: a subject's before and after side by side in a table). */
-const BLOCK_LAYOUT = 2;
+/** The version of the block's layout (3: an HTML table of two half-width cells, so no picture is ever wider than half). */
+const BLOCK_LAYOUT = 3;
 
 /** A short digest of the images: their names, sizes and times. */
 export function imagesDigest(images: readonly KanbanTaskImage[]): string {
@@ -54,16 +55,35 @@ export interface BlockOpts {
   ref?: ReadonlyMap<string, string>;
 }
 
+/**
+ * An HTML table of rows of two `width="50%"` cells, so no picture in it is wider than half the body; a missing second cell is an empty
+ * one, and a header row comes before a body row when a cell of it has a `head`. A cell's Markdown is on lines of its own with blank lines
+ * around it: Markdown inside HTML is parsed only then, and gh rewrites only Markdown image references (not `<img>`).
+ */
+export function halfWidthTable(rows: readonly (readonly { head?: string; body: string }[])[]): string {
+  const cells = (tag: string, row: readonly { head?: string; body: string }[], text: (c: { head?: string; body: string }) => string) =>
+    [0, 1].map((n) => {
+      const t = row[n] ? text(row[n]) : '';
+      return t ? `<${tag} width="50%">\n\n${t}\n\n</${tag}>` : `<${tag} width="50%"></${tag}>`;
+    }).join('');
+  const out = ['<table>'];
+  for (const row of rows) {
+    if (row.some((c) => c.head)) out.push(`<tr>${[0, 1].map((n) => `<th width="50%">${row[n]?.head ?? ''}</th>`).join('')}</tr>`);
+    out.push(`<tr>${cells('td', row, (c) => c.body)}</tr>`);
+  }
+  out.push('</table>');
+  return out.join('\n');
+}
+
 /** The description's block for these images: `./name` references, which gh turns into the uploaded files. The digest is of the images as they are in the task, whatever the references. */
 export function screenshotsBlock(images: readonly KanbanTaskImage[], o: BlockOpts = {}): { digest: string; text: string } {
   const digest = imagesDigest(images);
   const parts = pairImages(images).map((p) => {
-    // A table row holds the before and the after side by side, each half the width; a lone one has the row to itself.
+    // One row holds the before and the after, each in a half-width cell; a lone one has an empty cell beside it.
     const sides = [...(p.before ? [['Before', p.before] as const] : []), ...(p.after ? [['After', p.after] as const] : [])];
-    const cell = ([label, i]: readonly [string, KanbanTaskImage]) => `![${p.subject} ${label.toLowerCase()}](./${o.ref?.get(i.name) ?? i.name})`;
-    const row = (cells: string[]) => `| ${cells.join(' | ')} |`;
+    const cell = ([label, i]: readonly [string, KanbanTaskImage]) => ({ head: label, body: `![${p.subject} ${label.toLowerCase()}](./${o.ref?.get(i.name) ?? i.name})` });
     const from = p.repo && p.repo !== o.repoId ? ` (${o.names?.get(p.repo) ?? p.repo})` : '';
-    return [`### ${p.subject}${from}`, '', row(sides.map(([label]) => label)), row(sides.map(() => ':---:')), row(sides.map(cell))].join('\n');
+    return [`### ${p.subject}${from}`, '', halfWidthTable([sides.map(cell)])].join('\n');
   });
   return { digest, text: [`<!-- agent-office:screenshots ${digest} -->`, '## Screenshots', '', parts.join('\n\n'), '<!-- /agent-office:screenshots -->'].join('\n') };
 }
@@ -120,16 +140,16 @@ export function editTimeout(images: readonly KanbanTaskImage[]): number {
 
 /**
  * The images as flat files in `stage` (made here): hard links, else copies, named `<folder>.<file>` for an
- * image from a repository's folder (a number before the extension when that name is taken). Returns the
+ * image from a repository's folder (a number before the extension when that name is taken), each after `prefix`. Returns the
  * files and the reference to each image by its name in the task.
  */
-export async function stageImages(stage: string, images: readonly UiImageFile[]): Promise<{ files: string[]; ref: Map<string, string> }> {
+export async function stageImages(stage: string, images: readonly UiImageFile[], prefix = ''): Promise<{ files: string[]; ref: Map<string, string> }> {
   await mkdir(stage, { mode: 0o700 });
   const ref = new Map<string, string>();
   const taken = new Set<string>();
   const files: string[] = [];
   for (const i of images) {
-    const flat = i.name.replace('/', '.');
+    const flat = prefix + i.name.replace('/', '.');
     let name = flat;
     for (let n = 2; taken.has(name); n++) name = flat.replace(/(\.[a-z]+)$/, `-${n}$1`);
     taken.add(name);
@@ -160,12 +180,13 @@ export async function ensureScreenshots(o: EnsureScreenshots): Promise<EnsuredSc
     // Done only when the block is this set's and gh rewrote every reference: a partial upload leaves `](./name)` behind.
     const have = BLOCK_RE.exec(body)?.[0] ?? '';
     if (!gone && OPEN_RE.exec(have)?.[1] === digest && !have.includes('](./')) return { edited: false };
-    // gh finds `./name` next to the body file, so pictures from repository folders are staged flat first.
-    let files = o.images.map((i) => i.file);
+    // gh finds `./name` next to the body file, so the pictures are staged flat there, under names the description's own text cannot
+    // hold: gh rewrites every reference to an attached file, and a picture the text itself pointed at would be shown full width.
+    let files: string[] = [];
     let ref: Map<string, string> | undefined;
-    if (!gone && o.images.some((i) => i.repo)) {
+    if (!gone) {
       stage = path.join(o.dir, `.pr-${randomBytes(6).toString('hex')}`);
-      ({ files, ref } = await stageImages(stage, o.images));
+      ({ files, ref } = await stageImages(stage, o.images, `p${randomBytes(6).toString('hex')}-`));
     }
     const text = gone ? '' : screenshotsBlock(o.images, { repoId: o.repoId, names: o.names, ref }).text;
     tmp = path.join(stage ?? o.dir, `.pr-body-${randomBytes(6).toString('hex')}.md`);

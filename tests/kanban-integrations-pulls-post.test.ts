@@ -9,7 +9,7 @@ import path from 'node:path';
 import { GitHub } from '../src/server/github.js';
 import type { Floor } from '../src/server/floor.js';
 import { createPullsParts } from '../src/server/kanban/integrations/pulls/index.js';
-import { POST_MAX, postReview, reviewBody, strayText } from '../src/server/kanban/integrations/pulls/postreview.js';
+import { POST_MAX, openFence, picturesShown, postReview, reviewBody, strayText } from '../src/server/kanban/integrations/pulls/postreview.js';
 import { PicturesNotPosted, PicturesPartly, commentWithPictures } from '../src/server/ghattach.js';
 import { reviewParts } from '../src/server/kanban/integrations/pulls/reviewparts.js';
 import { WHO, def, makeCtx } from './kanban-integrations-ctx.js';
@@ -224,16 +224,36 @@ test('reviewParts: a heading in a code fence, naming another number or with a ti
 test('pictures: only the task’s own images a part names go at the end, by name or by the path the prompt lists; never a before picture', () => {
   const body = reviewBody(PRS[0], PRS, SPLIT, { images: IMAGES })!;
   assert.ok(!/Pictures:/i.test(body) && !body.includes('passwd') && !body.includes('nope'));
-  assert.ok(body.endsWith('\n\n![login-after.png](./login-after.png)\n![web/login-after.png](./web.login-after.png)'), body);
+  assert.ok(body.endsWith('\n\n<table>\n<tr><th width="50%">login-after.png</th><th width="50%">web/login-after.png</th></tr>\n<tr><td width="50%">\n\n![login-after.png](./login-after.png)\n\n</td><td width="50%">\n\n![web/login-after.png](./web.login-after.png)\n\n</td></tr>\n</table>'), body);
   assert.ok(!reviewBody(PRS[1], PRS, SPLIT, { images: IMAGES })!.includes('!['), 'the other pull request’s part named none');
   assert.ok(!reviewBody(PRS[0], PRS, SPLIT)!.includes('!['), 'no images, no references');
   // A finding that starts with the word is no pictures line, and the characters inside a name are kept.
   const more = [...IMAGES, { name: 'login-before.png', file: '/x/login-before.png', size: 1, mtime: 1 }, { name: 'login_error-after.png', file: '/x/login_error-after.png', size: 1, mtime: 1 }, { name: 'loginerror-after.png', file: '/x/loginerror-after.png', size: 1, mtime: 1 }, { name: 'api/login-after.png', file: '/x/api/login-after.png', size: 1, mtime: 1 }] as never[];
   const one = (line: string) => reviewBody(PRS[0], [PRS[0]], `- Pictures: are not lazy loaded.\n${line}`, { images: more })!;
-  assert.ok(one('Pictures: login-before.png, `login_error-after.png`.').endsWith('- Pictures: are not lazy loaded.\n\n![login_error-after.png](./login_error-after.png)'));
+  assert.ok(one('Pictures: login-before.png, `login_error-after.png`.').endsWith('- Pictures: are not lazy loaded.'+'\n\n<table>\n<tr><th width="50%">login_error-after.png</th><th width="50%"></th></tr>\n<tr><td width="50%">\n\n![login_error-after.png](./login_error-after.png)\n\n</td><td width="50%"></td></tr>\n</table>'));
   // The absolute paths of the prompt's list name the images of two repositories apart; a bare name two folders share names none.
-  assert.ok(one('**Pictures:** /x/api/login-after.png, /x/web/login-after.png, /x/login-before.png, /etc/hosts.png').endsWith('\n\n![api/login-after.png](./api.login-after.png)\n![web/login-after.png](./web.login-after.png)'));
+  assert.ok(one('**Pictures:** /x/api/login-after.png, /x/web/login-after.png, /x/login-before.png, /etc/hosts.png').endsWith('\n\n<table>\n<tr><th width="50%">api/login-after.png</th><th width="50%">web/login-after.png</th></tr>\n<tr><td width="50%">\n\n![api/login-after.png](./api.login-after.png)\n\n</td><td width="50%">\n\n![web/login-after.png](./web.login-after.png)\n\n</td></tr>\n</table>'));
   assert.ok(!reviewBody(PRS[0], [PRS[0]], 'Bug.\nPictures: login-after.png', { images: more.slice(1) })!.includes('!['), 'two folders have it');
+});
+
+test('a review that ends inside a code fence has the fence closed before the pictures, and goes without them when nothing makes them show', () => {
+  const long = `Bug.\nPictures: login-after.png\n\n\`\`\`\n${'x\n'.repeat(40000)}\`\`\`\n`;
+  const one = (text: string, o: object = {}) => reviewBody(PRS[0], [PRS[0]], text, { images: IMAGES.slice(0, 1), ...o })!;
+  for (const body of [one(long), one('Bug.\nPictures: login-after.png\n\n~~~js\nx', { cut: true })]) {
+    assert.ok(body.length <= POST_MAX && picturesShown(body) === 1, 'the picture is an image, not code');
+    assert.match(body, /\n(```|~~~)\n\n[^\n]+\n\n<table>/, 'the fence closes before the line about the cut');
+  }
+  // A fence in a list item ends with the item: no closing line is added, which would open a new fence.
+  const item = one(`Pictures: login-after.png\n\n- Bug:\n  \`\`\`\n${'  x\n'.repeat(20000)}`);
+  assert.ok(picturesShown(item) === 1 && !/```\n\n<table>/.test(item));
+  // An open comment hides whatever follows: no table, so no picture is attached.
+  assert.ok(!one('Bug.\nPictures: login-after.png\n\n<!-- note').includes('<table>'));
+  // A fence closes with its own character and length; a closed one needs nothing.
+  assert.equal(openFence('a\n~~~~js\nx\n```\ny'), '~~~~');
+  assert.equal(openFence('```\nx\n```\n~~~\ny\n~~~'), '');
+  assert.equal(openFence('```foo``` is wrong\n\n```js\nx'), '```', 'a code span opens no fence');
+  // A picture reference of the text's own is not one of the table's: the table stays.
+  assert.ok(one('See ![diagram](./diagram.png).\nPictures: login-after.png').includes('<table>'));
 });
 
 test('GitHub: pictures go as attachments of a conversation comment; without them, or when gh fails, a COMMENT review without the block', { skip: process.platform === 'win32' }, async () => {
@@ -249,8 +269,24 @@ test('GitHub: pictures go as attachments of a conversation comment; without them
     // #3's part names the picture; #4's part names none and is posted as a review.
     assert.deepEqual(got.map((r) => [r.number, r.url, r.note]), [[3, 'https://github.com/o/web/pull/3#issuecomment-5', undefined], [4, 'https://github.com/o/web/pull/4#pullrequestreview-77', undefined]]);
     const c = gh.comment(3);
-    assert.deepEqual(c.attached, ['login-after.png']);
-    assert.ok(c.args.includes('--repo') && c.args.includes('o/web') && /!\[login-after\.png\]\(\.\/login-after\.png\)\n\n<!-- review [0-9a-f]{16} -->\n$/.test(c.body));
+    // The file is attached under a name of this posting's own, and the table's reference is to that name.
+    assert.equal(c.attached.length, 1);
+    assert.match(c.attached[0], /^p[0-9a-f]{12}-login-after\.png$/);
+    assert.ok(c.args.includes('--repo') && c.args.includes('o/web') && c.body.includes(`<td width="50%">\n\n![login-after.png](./${c.attached[0]})\n\n</td><td width="50%"></td></tr>\n</table>\n\n<!-- review `));
+    assert.match(c.body, /<\/table>\n\n<!-- review [0-9a-f]{16} -->\n$/);
+    // The text's own pictures and code are posted as written and name no attached file, however the path is spelled (gh would rewrite
+    // a reference to one and show it full width); only the table's reference is to the attached file.
+    const mine = 'Bug, see ![failure](./login-after.png), ![f](././login-after.png), ![shot] and ![shot](./diagram.png).\n\n`![failure](./login-after.png)`\n\n[shot]: ./login-after.png';
+    await postReview(ctx, 'web', [PRS[0]], `${mine}\nPictures: login-after.png`, undefined, { images: images as never });
+    const own = gh.comment(3);
+    assert.ok(own.body.includes(mine), own.body);
+    assert.equal(own.attached.length, 1);
+    assert.equal(own.body.split(own.attached[0]).length, 2, 'the attached file is named once, in the table');
+    assert.ok(own.body.includes(`<td width="50%">\n\n![login-after.png](./${own.attached[0]})`));
+    // A text that would hide the table: a review without it, nothing attached, and a note.
+    const [hid] = await postReview(ctx, 'web', [PRS[0]], 'Bug.\nPictures: login-after.png\n\n<!-- note', undefined, { images: images as never });
+    assert.match(hid.note ?? '', /would have hidden them/);
+    assert.ok(hid.url?.includes('pullrequestreview') && !gh.calls()[3].body.includes('<table>'));
     rmSync(imgDir, { recursive: true, force: true });
   } finally {
     gh.done();
