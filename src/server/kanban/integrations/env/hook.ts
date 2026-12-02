@@ -71,7 +71,7 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
 
   /**
    * The caller's workspace with one repository's folder replaced by `raw`: another worktree of that repository the caller made inside
-   * its own workspace (a pull request's head beside the target branch it tests against). The scripts then run THAT code: the folder they
+   * its own workspace (a pull request's head, made inside the tester's workspace). The scripts then run THAT code: the folder they
    * start in (a workspace of one repository) and the repository's OFFICE_REPO_<ID>_DIR are it.
    */
   const inWorktree = (ws: EnvWorkspace, raw: unknown): EnvWorkspace => {
