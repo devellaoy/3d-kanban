@@ -1,0 +1,74 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { envKey, envParams, repoVar, taskWorkspace } from '../src/server/kanban/integrations/env/params.js';
+import { allocateSlot, getInfo, hasTaskEnv, listTaskEnvIds, removeTaskEnv, setInfo, taskEnvDir } from '../src/server/kanban/integrations/env/store.js';
+import type { FloorDef } from '../src/server/building.js';
+
+const filesDir = () => mkdtempSync(path.join(os.tmpdir(), 'env-params-'));
+const def = (): FloorDef => ({ id: 'app', name: 'app', dir: '/code/app', palette: 0, addedBy: 'x', addedAt: 1 }) as FloorDef;
+
+test('the key is the ticket as a slug, or the task number', () => {
+  assert.equal(envKey({ id: 535, ticket: 'UYT-1415' }), 'uyt_1415');
+  assert.equal(envKey({ id: 535, ticket: 'gh:acme/web#7' }), 'gh_acme_web_7');
+  assert.equal(envKey({ id: 535 }), '535');
+  assert.equal(envKey({ id: 535, ticket: '--' }), '535');
+  assert.equal(repoVar('my-api.v2'), 'MY_API_V2');
+});
+
+test('the variables of a single-repository and a multi-repository task', () => {
+  const dir = filesDir();
+  const one = envParams({ filesDir: dir, task: { id: 7, project: 'app', ticket: 'A-1', branch: 'feat', phase: 'implement' }, slot: 3, workspace: { dir: '/wt/app', repos: [{ id: 'app', dir: '/wt/app', mainDir: '/code/app' }] } });
+  assert.equal(one.OFFICE_TASK_ID, '7');
+  assert.equal(one.OFFICE_TASK_KEY, 'a_1');
+  assert.equal(one.OFFICE_ENV_SLOT, '3');
+  assert.equal(one.OFFICE_WORKSPACE_DIR, '/wt/app');
+  assert.equal(one.OFFICE_REPO_APP_DIR, '/wt/app');
+  assert.equal(one.OFFICE_REPO_APP_MAIN_DIR, '/code/app');
+  assert.equal(one.OFFICE_TASK_REPOS, 'app');
+  assert.equal(one.OFFICE_TASK_PRS, '');
+  assert.equal(one.OFFICE_ENV_DIR, taskEnvDir(dir, 7));
+  assert.equal(one.OFFICE_ENV_INFO_FILE, path.join(taskEnvDir(dir, 7), 'info.json'));
+  const two = envParams({ filesDir: dir, task: { id: 8, project: 'app', prs: [{ repoId: 'api', number: 12 }, { repoId: 'web', number: 3 }] }, slot: 1, workspace: { dir: '/wt', repos: [{ id: 'api', dir: '/wt/api', mainDir: '/c/api' }, { id: 'web-ui', dir: '/wt/web', mainDir: '/c/web' }] } });
+  assert.equal(two.OFFICE_TASK_KEY, '8');
+  assert.equal(two.OFFICE_TASK_TICKET, '');
+  assert.equal(two.OFFICE_TASK_REPOS, 'api,web-ui');
+  assert.equal(two.OFFICE_TASK_PRS, 'api#12,web#3');
+  assert.equal(two.OFFICE_REPO_WEB_UI_DIR, '/wt/web');
+  assert.equal(two.OFFICE_REPO_API_MAIN_DIR, '/c/api');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('a task without a workspace works in the checkouts', () => {
+  const w = taskWorkspace(def(), { repoIds: null, workspace: undefined });
+  assert.equal(w.dir, '/code/app');
+  assert.deepEqual(w.repos.map((r) => [r.dir, r.mainDir]), [['/code/app', '/code/app']]);
+});
+
+test('slots: the smallest free one, kept until the environment is removed and then free again', () => {
+  const dir = filesDir();
+  assert.equal(allocateSlot(dir, 10), 1);
+  assert.equal(allocateSlot(dir, 11), 2);
+  assert.equal(allocateSlot(dir, 12), 3);
+  assert.equal(allocateSlot(dir, 11), 2, 'stable once allocated');
+  removeTaskEnv(dir, 11);
+  assert.equal(hasTaskEnv(dir, 11), false);
+  assert.equal(allocateSlot(dir, 13), 2, 'the freed one is the smallest');
+  assert.equal(allocateSlot(dir, 10), 1);
+  assert.deepEqual(listTaskEnvIds(dir).sort(), [10, 12, 13]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('info items are keyed by label and capped', () => {
+  const dir = filesDir();
+  assert.match(setInfo(dir, 5, { label: 'a', value: 'b' }) as string, /no environment/);
+  allocateSlot(dir, 5);
+  setInfo(dir, 5, { label: 'user', value: 'admin' });
+  setInfo(dir, 5, { label: 'pw', value: 'x', secret: true });
+  setInfo(dir, 5, { label: 'user', value: 'root' });
+  assert.deepEqual(getInfo(dir, 5), [{ label: 'user', value: 'root' }, { label: 'pw', value: 'x', secret: true }]);
+  assert.match(setInfo(dir, 5, { label: 'v', value: 'x'.repeat(2001) }) as string, /at most/);
+  rmSync(dir, { recursive: true, force: true });
+});

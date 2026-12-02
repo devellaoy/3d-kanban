@@ -1,0 +1,128 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { EnvManifest, EnvScript } from '../src/shared/kanban/env.js';
+import { EnvRunner } from '../src/server/kanban/integrations/env/runner.js';
+import { allocateSlot, contentHash, readLog, readTaskState, type ScriptSet } from '../src/server/kanban/integrations/env/store.js';
+
+/** A task environment with the given scripts (id -> [manifest entry, shell body]); the runner is stopped with the test. */
+function rig(t: { after(fn: () => void): void }, scripts: Record<string, [Omit<EnvScript, 'id' | 'file' | 'label'>, string]>, opts: { runTimeoutMs?: number; killGraceMs?: number } = {}) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'env-runner-'));
+  const filesDir = path.join(root, 'files');
+  const dir = path.join(root, 'scripts');
+  const work = path.join(root, 'work');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(work);
+  const manifest: EnvManifest = { version: 1, scripts: [] };
+  for (const [id, [entry, body]] of Object.entries(scripts)) {
+    manifest.scripts.push({ id, file: `${id}.sh`, label: id, ...entry });
+    writeFileSync(path.join(dir, `${id}.sh`), `#!/bin/sh\n${body}\n`);
+    chmodSync(path.join(dir, `${id}.sh`), 0o755);
+  }
+  const set: ScriptSet = { manifest, dir };
+  allocateSlot(filesDir, 1);
+  const changes: number[] = [];
+  const runner = new EnvRunner({ filesDir, baseEnv: () => ({ PATH: process.env.PATH ?? '/usr/bin:/bin' }), onChange: (id) => void changes.push(id), aliveMs: 50, ...opts });
+  t.after(() => {
+    runner.stopEverything();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const run = (script: string, params: Record<string, string> = {}, workspace = work) => runner.run({ taskId: 1, script, set, workspace, params });
+  const log = (script: string) => readLog(filesDir, 1, script, 0).text;
+  return { runner, run, log, set, filesDir, work, root, changes, wait: (script: string, st: Parameters<EnvRunner['waitFor']>[2], ms = 5000) => runner.waitFor(1, script, st, ms) };
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('a setup runs to its end: exit code, log, the variables and the workspace it ran in', async (t) => {
+  const r = rig(t, { setup: [{ kind: 'setup' }, 'echo "key=$OFFICE_TASK_KEY slot=$OFFICE_ENV_SLOT"; pwd'], bad: [{ kind: 'setup' }, 'echo oops >&2; exit 3'] });
+  assert.equal((r.run('setup', { OFFICE_TASK_KEY: 'k1', OFFICE_ENV_SLOT: '2' }) as { status: string }).status, 'running');
+  const done = await r.wait('setup', ['ok', 'failed']);
+  assert.equal(done.status, 'ok');
+  assert.equal(done.exitCode, 0);
+  assert.match(r.log('setup'), /key=k1 slot=2/);
+  assert.ok(r.log('setup').includes(path.basename(r.work)));
+  assert.deepEqual(readTaskState(r.filesDir, 1)?.prepared, [r.work]);
+  assert.equal(r.runner.lastRun(1, 'setup')?.hash, contentHash(r.set));
+  const failed = (r.run('bad'), await r.wait('bad', ['ok', 'failed']));
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.exitCode, 3);
+  assert.match(r.log('bad'), /oops/);
+  assert.ok(r.changes.length > 2);
+  assert.equal(r.runner.run({ taskId: 1, script: 'nope', set: r.set, workspace: r.work, params: {} }), "There's no script nope");
+});
+
+test('a second run of a script that is running joins it', async (t) => {
+  const r = rig(t, { setup: [{ kind: 'setup' }, 'echo once >> "$OFFICE_ENV_DIR/count"; sleep 0.3'] });
+  const dir = path.join(r.filesDir, 'env', 'tasks', 'task-1');
+  r.run('setup', { OFFICE_ENV_DIR: dir });
+  assert.equal((r.run('setup', { OFFICE_ENV_DIR: dir }) as { status: string }).status, 'running');
+  await r.wait('setup', ['ok']);
+  assert.equal(readFileSync(path.join(dir, 'count'), 'utf8'), 'once\n');
+});
+
+test('a start script is ready by its log pattern and stopping it ends the whole process group', async (t) => {
+  const r = rig(t, { api: [{ kind: 'start', ready: { log: 'listening on \\d+', timeoutSec: 20 } }, 'sleep 60 &\necho $! > "$OFFICE_ENV_DIR/child.pid"\necho "listening on 8080"\nwait'] });
+  const dir = path.join(r.filesDir, 'env', 'tasks', 'task-1');
+  r.run('api', { OFFICE_ENV_DIR: dir });
+  const ready = await r.wait('api', ['ready', 'failed']);
+  assert.equal(ready.status, 'ready');
+  const child = Number(readFileSync(path.join(dir, 'child.pid'), 'utf8'));
+  const pid = r.runner.lastRun(1, 'api')!.pid!;
+  assert.ok(alive(child) && alive(pid));
+  r.runner.stop(1, 'api');
+  assert.equal((await r.wait('api', ['stopped', 'failed', 'ok'])).status, 'stopped');
+  for (let i = 0; i < 50 && alive(child); i++) await new Promise((x) => setTimeout(x, 20));
+  assert.equal(alive(child), false, 'the child went with the group');
+  assert.equal(alive(pid), false);
+});
+
+test('a start without a ready pattern is ready once it has lived a moment, and one that never gets ready fails and is stopped', async (t) => {
+  const r = rig(t, { quiet: [{ kind: 'start' }, 'sleep 30'], slow: [{ kind: 'start', ready: { log: 'never', timeoutSec: 1 } }, 'sleep 30'] });
+  r.run('quiet');
+  assert.equal((await r.wait('quiet', ['ready', 'failed'])).status, 'ready');
+  r.run('slow');
+  const slow = await r.wait('slow', ['failed', 'ready', 'stopped'], 8000);
+  assert.equal(slow.status, 'failed');
+  assert.match(r.log('slow'), /didn't become ready within 1 s/);
+  r.runner.stop(1, 'quiet');
+  assert.equal((await r.wait('quiet', ['stopped'])).status, 'stopped');
+});
+
+test('what a start needs is started first and awaited; a setup that outlives its timeout fails', async (t) => {
+  const r = rig(t, {
+    db: [{ kind: 'start', ready: { log: 'db up', timeoutSec: 10 } }, 'sleep 0.2; echo db up; sleep 30'],
+    web: [{ kind: 'start', needs: ['db'] }, 'echo web; sleep 30'],
+    setup: [{ kind: 'setup' }, 'sleep 30'],
+  }, { runTimeoutMs: 200, killGraceMs: 200 });
+  r.run('web');
+  assert.equal((await r.wait('web', ['ready', 'failed'])).status, 'ready');
+  assert.equal(r.runner.state(1, 'db').status, 'ready');
+  await r.runner.stopAll(1);
+  assert.equal(r.runner.state(1, 'web').status, 'stopped');
+  assert.equal(r.runner.state(1, 'db').status, 'stopped');
+  r.run('setup');
+  const s = await r.wait('setup', ['failed', 'ok', 'stopped'], 5000);
+  assert.equal(s.status, 'failed');
+  assert.match(r.log('setup'), /took longer/);
+});
+
+test('a run left running on disk is marked stopped when the office starts again', async (t) => {
+  const r = rig(t, { quiet: [{ kind: 'start' }, 'sleep 30'] });
+  r.run('quiet');
+  await r.wait('quiet', ['ready']);
+  const fresh = new EnvRunner({ filesDir: r.filesDir, baseEnv: () => ({}), onChange: () => {} });
+  fresh.recover();
+  assert.equal(fresh.state(1, 'quiet').status, 'stopped');
+  assert.ok(existsSync(path.join(r.filesDir, 'env', 'tasks', 'task-1', 'state.json')));
+  r.runner.stopEverything();
+});
