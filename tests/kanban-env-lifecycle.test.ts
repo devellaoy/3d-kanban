@@ -1,10 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { allocateSlot, contentHash, hasTaskEnv, readDraftSet, taskScripts, readLog, readTaskState, updateTaskState, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { envRig } from './kanban-env-rig.js';
 
+const until = async (what: string, fn: () => boolean, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (!fn()) {
+    if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+    await new Promise((ok) => setTimeout(ok, 20));
+  }
+};
 const wsOf = (r: ReturnType<typeof envRig>, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
 
 const alive = (pid: number) => {
@@ -390,19 +397,25 @@ test('closing a task during the cleanup of a version switch releases the environ
   const dir = `${r.root}/gen-draft`;
   const { core } = r.plugin;
   const draft = (tag: string, o: { cleanup?: string } = {}) => (r.draft(dir, { tag, ...o }), readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>);
+  const gate = `${r.root}/gate`;
   for (const script of ['app', 'setup']) {
-    core.run(task, 'setup', wsOf(r, 'gen'), draft(`old-${script}`, { cleanup: 'sleep 0.6' }));
+    rmSync(gate, { force: true });
+    // The old cleanup waits for a file the test creates, so the closing is under way before the switch can go on.
+    core.run(task, 'setup', wsOf(r, 'gen'), draft(`old-${script}`, { cleanup: `while [ ! -f ${gate} ]; do sleep 0.02; done` }));
     await core.runner.waitFor(task.id, 'setup', ['ok'], 5000);
     // The new draft's request waits for the old cleanup; the task is closed meanwhile and joins that very cleanup.
     const asked = core.run(task, script, wsOf(r, 'gen'), draft(`new-${script}`)) as { runId: string };
-    await core.runner.waitFor(task.id, 'cleanup', ['running'], 5000);
+    await until('the old cleanup', () => r.seen().some((s) => s.startsWith(`cleanup:old-${script}`)));
     r.ctx.repo.updateTask(task.id, { status: 'done' });
-    await r.plugin.lifecycle.reconcile(task.id);
-    assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false, 'released');
+    const closing = r.plugin.lifecycle.reconcile(task.id);
+    await until('the closing mark', () => core.runner.isClosing(task.id));
+    assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), true, 'the environment is still there while the cleanup runs');
+    assert.match(String(core.run(task, 'setup', wsOf(r, 'gen'), draft(`late-${script}`))), /being removed/, 'nothing new starts for a task that is being closed');
+    writeFileSync(gate, '');
     const got = await core.runner.waitRun(task.id, asked.runId, 5000);
     assert.equal(got.status, 'failed');
-    await new Promise((ok) => setTimeout(ok, 150));
-    assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false, 'the switch did not bring the folder back');
+    await closing;
+    assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false, 'released');
     assert.ok(!r.seen().some((s) => s.startsWith(`setup:new-${script}`)), 'nothing was set up under the release');
     assert.equal(core.runner.isClosing(task.id), false, 'the mark is gone with the release');
     r.ctx.repo.updateTask(task.id, { status: 'in_progress' });
