@@ -61,14 +61,18 @@ const USAGE = `Usage:
   office-tasks env run [--draft <dir>] [--force] <id> [--wait <s>]
                                               run a script and follow it (--wait: up to <s> seconds,
                                               default 100). Exit 0 = ok or ready, 1 = failed, 3 = still
-                                              running (then: env wait <id>). --draft: a draft of the
+                                              running (then: env wait <id> [--run <runid>]; every run has
+                                              an id, which run and wait follow). --draft: a draft of the
                                               scripts, for the task that makes them. A setup that ran
                                               in your worktree already isn't run again without --force
                                               (--force also moves the task to the project's newer scripts)
-  office-tasks env wait <id> [--wait <s>]     follow a running script (same exit codes)
+  office-tasks env wait <id> [--run <runid>] [--wait <s>]
+                                              follow a script's run (same exit codes); without --run
+                                              the latest run of the script for your worktree
   office-tasks env stop <id>                  stop a running app
-  office-tasks env status [<id>]              the state of one script or all
-  office-tasks env logs <id> [--from <n>]     a script's log from byte n
+  office-tasks env status [<id> [--run <runid>]]  the state of one script (or one of its runs) or all
+  office-tasks env logs <id> [--run <runid>] [--from <n>]
+                                              a script's log from byte n
   office-tasks env show [--draft <dir>] <id>  a script's source
   office-tasks env info                       the logins and addresses of this task's environment
   office-tasks env info-set "<label>" "<value>" [--secret]
@@ -200,8 +204,8 @@ export const ENV_WAIT_DEFAULT = 100;
 function parseEnv(rest) {
   const [op, ...args] = rest;
   if (!ENV_OPS.includes(op)) throw new UsageError(`env takes one of ${ENV_OPS.join(', ')}`);
-  const { opts, words } = options(args, ['--draft', '--wait', '--from'], ['--secret', '--force']);
-  const allowed = { run: ['--draft', '--wait', '--force'], wait: ['--wait'], logs: ['--from'], show: ['--draft'], 'info-set': ['--secret'] }[op] ?? [];
+  const { opts, words } = options(args, ['--draft', '--wait', '--from', '--run'], ['--secret', '--force']);
+  const allowed = { run: ['--draft', '--wait', '--force'], wait: ['--wait', '--run'], status: ['--run'], logs: ['--from', '--run'], show: ['--draft'], 'info-set': ['--secret'] }[op] ?? [];
   for (const f of Object.keys(opts)) if (!allowed.includes(f)) throw new UsageError(`env ${op} takes no ${f}`);
   const count = (n, what) => {
     if (words.length !== n) throw new UsageError(`env ${op} takes ${what}`);
@@ -217,6 +221,7 @@ function parseEnv(rest) {
   else if (op === 'status') {
     if (words.length > 1) throw new UsageError('env status takes at most one script id');
     if (words.length) out.body.script = words[0];
+    if (opts['--run'] !== undefined) out.body.runId = String(opts['--run']);
   } else if (op === 'info-set') {
     count(2, 'a label and a value');
     Object.assign(out.body, { label: words[0], value: words[1], ...(opts['--secret'] ? { secret: true } : {}) });
@@ -226,6 +231,7 @@ function parseEnv(rest) {
   } else {
     count(1, 'a script id');
     out.body.script = words[0];
+    if (opts['--run'] !== undefined) out.body.runId = String(opts['--run']);
     if (opts['--draft'] !== undefined) out.body.draft = path.resolve(String(opts['--draft']));
     if (op === 'run' && opts['--force']) out.body.force = true;
     if (op === 'logs') out.body.from = number('--from', 0) ?? 0;
@@ -482,10 +488,13 @@ export function formatEnvList(a) {
 }
 
 /**
- * Follows a script with short requests (status, then the log from where it was): prints the log as it
- * grows. Resolves to the exit code: 0 ok or ready, 1 failed (or not running), 3 still running when `waitSec` is up.
+ * Follows ONE run of a script with short requests (its status, then its log from where it was): prints the log as it
+ * grows. `runId` is the run the office answered `env run` with; without one (`env wait <id>`) the office's latest run of
+ * the script for this worktree is taken at the first request and followed from then on. A run's final state stays, and when a
+ * later run has taken its log file over only that final state is reported. Resolves to the exit code: 0 ok or ready,
+ * 1 failed (or not running), 3 still running when `waitSec` is up.
  */
-async function followEnv(script, waitSec, ctx, io, out) {
+async function followEnv(script, runId, waitSec, ctx, io, out, pin = false) {
   const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   let from = 0;
   let waited = 0;
@@ -495,10 +504,13 @@ async function followEnv(script, waitSec, ctx, io, out) {
     pending = all ? '' : lines.pop();
     for (const l of all ? lines.filter((x, i) => x || i < lines.length - 1) : lines) out(l);
   };
+  if (pin && !runId) runId = (await call('env', { body: { op: 'status', script } }, ctx)).runId;
+  const ask = (op, more = {}) => call('env', { body: { op, script, ...(runId ? { runId } : {}), ...more } }, ctx);
   for (;;) {
-    const { state } = await call('env', { body: { op: 'status', script } }, ctx);
-    const log = await call('env', { body: { op: 'logs', script, from } }, ctx);
-    if (log.text) pending += log.text;
+    const { state } = await ask('status');
+    const log = await ask('logs', { from });
+    if (log.superseded) out(`(the log of this run was replaced by a later run of ${script})`);
+    else if (log.text) pending += log.text;
     from = log.next ?? from;
     const final = state.status !== 'running';
     flush(final);
@@ -506,7 +518,7 @@ async function followEnv(script, waitSec, ctx, io, out) {
     if (final) return out(`${script}: ${envState(state)}`), 1;
     if (waited >= waitSec * 1000) {
       flush(true);
-      return out(`${script}: still running: office-tasks env wait ${script}`), 3;
+      return out(`${script}: still running: office-tasks env wait ${script}${runId ? ` --run ${runId}` : ''}`), 3;
     }
     await sleep(POLL_MS);
     waited += POLL_MS;
@@ -518,13 +530,15 @@ async function runEnv(cmd, ctx, io, out) {
   const { op, body } = cmd;
   if (op === 'run') {
     const a = await call('env', { body }, ctx);
-    out(`${body.script}: ${envState(a.state)}`);
+    // The script that was started (a setup that switches to newer scripts may have another id) and this run's own id: followed, not the script's shared state.
+    const started = a.script ?? body.script;
+    out(`${started}: ${envState(a.state)}`);
     if (a.note) out(a.note);
     // The office's own final answer (a setup that is already done for this worktree): nothing to follow, and the script's latest state may be another worktree's.
     if (a.final) return a.state.status === 'ok' || a.state.status === 'ready' ? 0 : 1;
-    return followEnv(body.script, cmd.wait, ctx, io, out);
+    return followEnv(started, a.runId, cmd.wait, ctx, io, out);
   }
-  if (op === 'wait') return followEnv(body.script, cmd.wait, ctx, io, out);
+  if (op === 'wait') return followEnv(body.script, body.runId, cmd.wait, ctx, io, out, true);
   const a = await call('env', { body }, ctx);
   if (a.note && op !== 'list') out(a.note);
   if (op === 'list') out(formatEnvList(a));

@@ -3,8 +3,12 @@
 // task is the worker's own. Every operation answers at once; runs are followed with status and logs.
 //   {op: 'list'}                          scripts with their states, the variables, the info
 //   {op: 'run', script, draft?, force?}   starts a script (draft: the generation task's draft folder; force: run a setup again
-//                                         in a worktree that is set up already)
-//   {op: 'status', script?}  {op: 'stop', script}  {op: 'logs', script, from?}  {op: 'show', script, draft?}
+//                                         in a worktree that is set up already); answers the run's id and the script that was
+//                                         started (a version switch may start another id than the one asked for)
+//   {op: 'status', script?, runId?}  {op: 'stop', script}  {op: 'logs', script, runId?, from?}  {op: 'show', script, draft?}
+//                                         with a runId, status and logs are THAT run's (its final state stays; its log only while
+//                                         no later run of the script has taken the log file over); without one, the latest run of
+//                                         the script for the caller's worktree, else the latest
 //   {op: 'info'}  {op: 'info-set', label, value, secret?}
 //   {op: 'publish', dir}                  the generation task only
 
@@ -24,6 +28,9 @@ class Refused extends Error {
     super(message);
   }
 }
+
+/** A run id as the runner makes them (see RunBook.newId). */
+const RUN_ID_RE = /^[a-z0-9]{1,40}$/;
 
 const within = (root: string, p: string) => {
   const rel = path.relative(root, p);
@@ -70,6 +77,19 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
     if (typeof id !== 'string' || !id) throw new Refused('Say which script: script');
     if (!ENV_SCRIPT_ID_RE.test(id)) throw new Refused('script must be a script id');
     return id;
+  };
+
+  const runIdOf = (id: unknown): string => {
+    if (typeof id !== 'string' || !RUN_ID_RE.test(id)) throw new Refused('runId must be a run id');
+    return id;
+  };
+
+  /** A run's state for the answer: the run's own (a queued one reads as running). */
+  const runState = (taskId: number, runId: string) => {
+    const info = core.runner.runInfo(taskId, runId);
+    if (!info) throw new Refused(`There's no run ${runId} (the office may have been restarted since: ask without it)`, 404);
+    const { script, queued, superseded, ...state } = info;
+    return { script, queued, superseded, state };
   };
 
   const scriptOf = (set: ScriptSet | undefined, raw: unknown): EnvScript => {
@@ -128,12 +148,26 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
         if (typeof r === 'string') throw new Refused(r, 409);
         const busy = (have.status === 'running' || have.status === 'ready') && have.workspace && !own;
         const note = !busy ? undefined : script.kind === 'setup' ? `the setup of ${have.workspace} is running: yours starts when it has ended` : `already running from ${have.workspace}; stop it first to run it from your worktree`;
-        return { ok: true, script: script.id, state: r, ...(note ? { note } : {}) };
+        // `script` is the one that was started (a setup that switches to newer scripts may have another id), `runId` this run's own.
+        const { runId, script: started, ...state } = r;
+        return { ok: true, script: started, runId, state, ...(note ? { note } : {}) };
       }
       case 'status': {
+        if (b.runId !== undefined) {
+          const rid = runIdOf(b.runId);
+          const { script: sid, queued, state } = runState(task.id, rid);
+          return { ok: true, script: sid, runId: rid, state, ...(queued ? { queued: true } : {}) };
+        }
         if (b.script !== undefined) {
           const sid = scriptId(b.script);
-          return { ok: true, script: sid, state: core.runner.state(task.id, sid) };
+          let ws: string | undefined;
+          try {
+            ws = target(who, task).dir;
+          } catch {
+            ws = undefined;
+          }
+          const rid = core.runner.latestRunId(task.id, sid, ws);
+          return { ok: true, script: sid, ...(rid ? { runId: rid } : {}), state: core.runner.state(task.id, sid) };
         }
         return { ok: true, states: core.runner.states(task.id) };
       }
@@ -145,6 +179,12 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
         const sid = scriptId(b.script);
         const from = b.from === undefined ? 0 : b.from;
         if (!Number.isSafeInteger(from) || (from as number) < 0) throw new Refused('from is a byte offset');
+        if (b.runId !== undefined) {
+          const run = runState(task.id, runIdOf(b.runId));
+          if (run.script !== sid) throw new Refused(`Run ${b.runId} is a run of ${run.script}, not ${sid}`);
+          // A queued run has no log yet; a run whose log file a later run has emptied and refilled must not show that run's lines as its own: its final state is the answer.
+          if (run.queued || run.superseded) return { ok: true, text: '', next: from, size: 0, state: run.state, ...(run.superseded ? { superseded: true } : {}) };
+        }
         return { ok: true, ...readLog(ctx.filesDir, task.id, sid, from as number) };
       }
       case 'show': {

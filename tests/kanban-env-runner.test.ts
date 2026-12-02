@@ -169,3 +169,38 @@ test('a start script that ends before it is ready has failed, whatever its exit 
   assert.equal((await r.wait('web', ['failed', 'ready'])).status, 'failed');
   assert.match(r.log('web'), /dep didn't become ready \(failed\)/);
 });
+
+test('shutdown clears the queued setups, so a stopped run does not start the next one, and refuses new runs', async (t) => {
+  const r = rig(t, { setup: [{ kind: 'setup' }, 'echo "ran $OFFICE_WORKSPACE_DIR" >> "$OFFICE_ENV_DIR/marks"; sleep 30'] }, { killGraceMs: 200 });
+  const dir = path.join(r.filesDir, 'env', 'tasks', 'task-1');
+  const params = { OFFICE_ENV_DIR: dir };
+  const first = r.run('setup', { ...params, OFFICE_WORKSPACE_DIR: 'a' }, r.work) as { runId: string };
+  const second = r.run('setup', { ...params, OFFICE_WORKSPACE_DIR: 'b' }, path.join(r.root, 'other')) as { runId: string };
+  assert.notEqual(first.runId, second.runId);
+  assert.deepEqual([r.runner.runInfo(1, second.runId)?.status, r.runner.runInfo(1, second.runId)?.queued], ['running', true], 'a queued run has its id and reads as running');
+  for (let i = 0; i < 100 && !existsSync(path.join(dir, 'marks')); i++) await new Promise((ok) => setTimeout(ok, 20));
+  r.runner.stopEverything();
+  await r.wait('setup', ['stopped', 'failed'], 3000);
+  await new Promise((ok) => setTimeout(ok, 150));
+  assert.equal(r.runner.runInfo(1, second.runId)?.status, 'stopped');
+  assert.equal(r.runner.runInfo(1, first.runId)?.status, 'stopped');
+  assert.equal(readFileSync(path.join(dir, 'marks'), 'utf8'), 'ran a\n', 'the queued setup never started');
+  assert.equal(r.run('setup'), 'The office is shutting down');
+});
+
+test('every run has an id of its own: a later run of the script takes over its log, a queued run keeps its id when it starts', async (t) => {
+  const r = rig(t, { setup: [{ kind: 'setup' }, 'echo "hello $OFFICE_WORKSPACE_DIR"; sleep "$SLEEP"'] });
+  const other = path.join(r.root, 'other');
+  const a = r.run('setup', { OFFICE_WORKSPACE_DIR: 'a', SLEEP: '0.3' }) as { runId: string; script: string };
+  const b = r.run('setup', { OFFICE_WORKSPACE_DIR: 'b', SLEEP: '0' }, other) as { runId: string };
+  assert.equal(a.script, 'setup');
+  assert.equal((r.run('setup', { OFFICE_WORKSPACE_DIR: 'a', SLEEP: '0.3' }) as { runId: string }).runId, a.runId, 'a run of the same worktree joins');
+  await r.wait('setup', ['ok']);
+  for (let i = 0; i < 100 && r.runner.runInfo(1, b.runId)?.status !== 'ok'; i++) await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal(r.runner.runInfo(1, a.runId)?.status, 'ok');
+  assert.equal(r.runner.runInfo(1, b.runId)?.status, 'ok', 'the queued run ran under the id it was given');
+  assert.deepEqual([r.runner.runInfo(1, a.runId)?.superseded, r.runner.runInfo(1, b.runId)?.superseded], [true, false], 'a ran its log away, b owns it now');
+  assert.equal(r.runner.latestRunId(1, 'setup', r.work), a.runId);
+  assert.equal(r.runner.latestRunId(1, 'setup'), b.runId);
+  assert.equal(r.runner.runInfo(1, 'nope'), undefined);
+});

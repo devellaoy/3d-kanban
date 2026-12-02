@@ -14,7 +14,7 @@ import { childEnv } from '../../../workers/env.js';
 import { kanbanWorkerEnv } from '../../workers.js';
 import type { KanbanContext, KanbanHookCaller } from '../../registry.js';
 import { envKey, envParams, taskFields, taskWorkspace, type EnvWorkspace } from './params.js';
-import { EnvRunner, type EnvRunRequest } from './runner.js';
+import { EnvRunner, type EnvRunRequest, type EnvStarted } from './runner.js';
 import { allocateSlot, contentHash, getInfo, isPrepared, projectScripts, readProjectRecord, readTaskState, removeTaskEnv, snapshotFor, stateProject, taskScripts, updateTaskState, writeSnapshot, type ScriptSet } from './store.js';
 
 /** How long a start script waits for the setup it needs (the runner's own limit is 30 minutes). */
@@ -25,6 +25,20 @@ export interface PreparedEnv {
   slot: number;
   set: ScriptSet;
   params: Record<string, string>;
+  /**
+   * A draft that differs from the snapshot while the snapshot's environment may exist (a setup has started with it, no cleanup has
+   * succeeded since): `set` is the draft itself, the snapshot is still the old one (`from`) and `replace` makes the draft the snapshot
+   * once the old one's cleanup has succeeded (see switching).
+   */
+  pending?: { from: ScriptSet; replace(): ScriptSet };
+}
+
+/** What the environment was last set up with: read before another version's run is recorded, which would replace it. */
+interface WasEnv {
+  /** A setup has started with the snapshot and no cleanup has succeeded since. */
+  dirty: boolean;
+  workspace: string;
+  params?: Record<string, string>;
 }
 
 export class EnvCore {
@@ -140,8 +154,9 @@ export class EnvCore {
   /**
    * The task's slot, its script set (its snapshot of the project's, or `draft`) and variables for a run in `ws`. The
    * snapshot is FROZEN: once a setup has started with it, it only changes through the version switch of an explicit
-   * setup (see run). A draft (the generation task's) is copied over the snapshot every time, so closing the task cleans up
-   * what the newest draft made (an earlier draft's leftovers are the newest cleanup's business, as the draft protocol ends with it).
+   * setup (see run). A draft (the generation task's) replaces the snapshot when it differs, so closing the task cleans up
+   * what the newest draft made; but while the snapshot's environment may exist (dirty), a different draft only replaces it
+   * after the old draft's cleanup has succeeded, as with the published scripts (`pending`).
    */
   prepare(task: KanbanTask, ws: EnvWorkspace, draft?: ScriptSet): PreparedEnv | string {
     const slot = allocateSlot(this.ctx.filesDir, task.id);
@@ -149,7 +164,15 @@ export class EnvCore {
     let set: ScriptSet;
     if (draft) {
       const have = taskScripts(this.ctx.filesDir, task.id);
-      set = have && contentHash(have) === contentHash(draft) ? have : writeSnapshot(this.ctx.filesDir, task.id, draft);
+      if (have && contentHash(have) === contentHash(draft)) set = have;
+      else if (have && readTaskState(this.ctx.filesDir, task.id)?.dirty) {
+        const replace = () => writeSnapshot(this.ctx.filesDir, task.id, draft);
+        updateTaskState(this.ctx.filesDir, task.id, (s) => {
+          s.lastWorkspace = ws;
+          s.project = task.project;
+        });
+        return { slot, set: draft, params: envParams({ filesDir: this.ctx.filesDir, task: taskFields(task), slot, workspace: ws }), pending: { from: have, replace } };
+      } else set = writeSnapshot(this.ctx.filesDir, task.id, draft);
     } else {
       const snap = snapshotFor(this.ctx.filesDir, task.id, task.project);
       if (typeof snap === 'string') return snap;
@@ -170,58 +193,82 @@ export class EnvCore {
    * has started with it; if it fails, so does this run and the old snapshot stays), then the snapshot is replaced and prepared is
    * reset, then the new setup runs.
    */
-  run(task: KanbanTask, scriptId: string, ws: EnvWorkspace, draft?: ScriptSet, explicit = false): EnvRunState | string {
+  run(task: KanbanTask, scriptId: string, ws: EnvWorkspace, draft?: ScriptSet, explicit = false): EnvStarted | string {
+    const was = this.wasEnv(task.id);
     const p = this.prepare(task, ws, draft);
     if (typeof p === 'string') return p;
     const script = p.set.manifest.scripts.find((s) => s.id === scriptId);
     if (!script) return `There's no script ${scriptId}`;
     const base = { taskId: task.id, set: p.set, workspace: ws.dir, params: p.params };
-    if (script.kind === 'cleanup') return this.startCleanup(task.id, p.set, ws.dir, p.params);
+    // The old draft's environment goes first: the cleanup asked for is the old draft's (the one that can undo what it made); the new one can be asked for after it.
+    if (script.kind === 'cleanup') return p.pending ? this.startCleanup(task.id, p.pending.from, was.workspace || ws.dir, was.params ?? p.params) : this.startCleanup(task.id, p.set, ws.dir, p.params);
+    const req: EnvRunRequest = { ...base, script: scriptId };
     if (script.kind === 'setup' && explicit && !draft) {
-      const sw = this.versionSwitch(task, p, base);
-      if (sw) return this.runner.run(sw);
+      const next = this.newerScripts(task, p);
+      if (next) {
+        req.set = next;
+        req.script = next.manifest.scripts.find((s) => s.kind === 'setup')!.id;
+        this.switching(task, req, p.set, () => snapshotFor(this.ctx.filesDir, task.id, task.project, true), was);
+      }
     }
-    let before: (() => Promise<string | undefined>) | undefined;
-    if (script.kind === 'start' && !isPrepared(this.ctx.filesDir, task.id, ws.dir)) {
-      const setup = p.set.manifest.scripts.find((s) => s.kind === 'setup');
-      if (!setup) return 'The scripts have no setup';
-      before = async () => {
-        const r = this.runner.run({ ...base, script: setup.id });
+    if (script.kind === 'start' && (p.pending || !isPrepared(this.ctx.filesDir, task.id, ws.dir))) {
+      if (!p.set.manifest.scripts.some((s) => s.kind === 'setup')) return 'The scripts have no setup';
+      // Looked at when it runs: a switch before it resets what was prepared, and the setup must be the snapshot's.
+      const setupFirst = async (): Promise<string | undefined> => {
+        if (isPrepared(this.ctx.filesDir, task.id, ws.dir)) return undefined;
+        const setup = req.set.manifest.scripts.find((s) => s.kind === 'setup')!;
+        const r = this.runner.run({ ...base, set: req.set, script: setup.id });
         if (typeof r === 'string') return r;
         const got = await this.runner.waitForRun(task.id, setup.id, ws.dir, SETUP_WAIT_MS);
         if (got.status !== 'ok') return `The setup ${got.status === 'failed' ? `failed${got.exitCode === undefined ? '' : ` (exit ${got.exitCode})`}` : 'did not finish'}: see its log (office-tasks env logs ${setup.id})`;
         return isPrepared(this.ctx.filesDir, task.id, ws.dir) ? undefined : 'The setup that ran was for another folder: run this again';
       };
+      req.before = setupFirst;
     }
-    return this.runner.run({ ...base, script: scriptId, ...(before ? { before } : {}) });
+    if (p.pending) this.switching(task, req, p.pending.from, p.pending.replace, was);
+    return this.runner.run(req);
   }
 
-  /** Runs the cleanup of `set`: it stops the task's apps and setups first (`keep`: a setup that must stay), and nothing else starts while it runs. */
-  startCleanup(taskId: number, set: ScriptSet, workspace: string, params: Record<string, string>, keep?: string): EnvRunState | string {
+  /** The environment's variables and workspace as the last run that made something recorded them (read before a new run is recorded over them). */
+  private wasEnv(taskId: number): WasEnv {
+    const st = readTaskState(this.ctx.filesDir, taskId);
+    return { dirty: !!st?.dirty, workspace: st?.workspace ?? st?.lastWorkspace?.dir ?? '', params: st?.params };
+  }
+
+  /** Runs the cleanup of `set`: it stops the task's apps and setups first (`keep`: a script that must stay), and nothing else starts while it runs. */
+  startCleanup(taskId: number, set: ScriptSet, workspace: string, params: Record<string, string>, keep?: string): EnvStarted | string {
     const cleanup = set.manifest.scripts.find((s) => s.kind === 'cleanup');
     if (!cleanup) return 'The scripts have no cleanup';
     return this.runner.run({ taskId, script: cleanup.id, set, workspace, params, before: async () => void (await this.runner.stopAll(taskId, (s) => s.kind !== 'cleanup' && s.id !== keep)) });
   }
 
-  /** The request of a setup that first switches the task to the project's newer scripts, or undefined when nothing switches (same scripts, or an app or a setup is running from the snapshot). */
-  private versionSwitch(task: KanbanTask, p: PreparedEnv, base: Pick<EnvRunRequest, 'taskId' | 'set' | 'workspace' | 'params'>): EnvRunRequest | undefined {
-    const fd = this.ctx.filesDir;
-    const next = projectScripts(fd, task.project);
+  /** The project's newer scripts for an explicit setup, or undefined when nothing switches (same scripts, or an app or a setup is running from the snapshot). */
+  private newerScripts(task: KanbanTask, p: PreparedEnv): ScriptSet | undefined {
+    const next = projectScripts(this.ctx.filesDir, task.project);
     if (!next || contentHash(next) === contentHash(p.set)) return undefined;
     if (Object.values(this.runner.states(task.id)).some((s) => s.status === 'running' || s.status === 'ready')) return undefined;
-    const setup = next.manifest.scripts.find((s) => s.kind === 'setup')!;
-    const old = p.set;
-    const req: EnvRunRequest = { ...base, set: next, script: setup.id };
+    return next;
+  }
+
+  /**
+   * Makes the run `req` (of another version of the scripts than the snapshot's) first clean up what the snapshot `old` made: when a
+   * setup has started with it, its cleanup runs with the variables and workspace of THAT environment (`was`, read before this run
+   * was recorded) and is awaited; if it fails so does the run, with a message, the old snapshot stays and so do the old variables.
+   * Then `replace` makes the new version the snapshot, what was prepared is reset and `req.set` is the new snapshot. Whatever the run
+   * had to do before (set up for a start script) goes on after that. The one path of the version switch of published scripts and of a changed draft.
+   */
+  private switching(task: KanbanTask, req: EnvRunRequest, old: ScriptSet, replace: () => ScriptSet | string, was: WasEnv): void {
+    const fd = this.ctx.filesDir;
+    const inner = req.before;
     req.before = async () => {
-      const st = readTaskState(fd, task.id);
       const cleanup = old.manifest.scripts.find((s) => s.kind === 'cleanup');
-      if (st?.dirty && cleanup) {
-        const r = this.startCleanup(task.id, old, st.workspace ?? st.lastWorkspace?.dir ?? base.workspace, st.params ?? base.params, setup.id);
+      if (was.dirty && cleanup) {
+        const r = this.startCleanup(task.id, old, was.workspace || req.workspace, was.params ?? req.params, req.script);
         if (typeof r === 'string') return `The cleanup of the previous scripts could not start (${r}): the previous scripts are kept and nothing was set up`;
         const got = await this.runner.waitFor(task.id, cleanup.id, ['ok', 'failed', 'stopped'], SETUP_WAIT_MS);
         if (got.status !== 'ok') return `The cleanup of the previous scripts ${got.status === 'failed' ? 'failed' : 'did not finish'} (office-tasks env logs ${cleanup.id}): the previous scripts are kept and nothing was set up`;
       }
-      const snap = snapshotFor(fd, task.id, task.project, true);
+      const snap = replace();
       if (typeof snap === 'string') return snap;
       updateTaskState(fd, task.id, (s) => {
         s.prepared = [];
@@ -229,9 +276,8 @@ export class EnvCore {
         delete s.dirty;
       });
       req.set = snap;
-      return undefined;
+      return inner?.();
     };
-    return req;
   }
 
   /** Stops the task's running apps (start scripts); resolves when they have ended. */

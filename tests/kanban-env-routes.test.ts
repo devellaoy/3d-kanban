@@ -315,3 +315,40 @@ test('kanban.env.cleanup runs the task\'s own snapshot\'s cleanup for a live and
   await ws['kanban.env.cleanup']!(c, { t: 'kanban.env.cleanup', rid: '4', task: 4242 });
   assert.match(String((c.got.at(-1) as { message?: string }).message ?? ''), /no environment/);
 });
+
+test('a run has an id: status and logs by it are that run\'s, a queued run reads as running and a later run takes the log over', async (t) => {
+  const r = envRig(t);
+  r.publish({ setup: 'sleep 0.4' });
+  seat(r, 'rev');
+  const task = r.task({ wt: 'a' });
+  const post = await hookRig(t, r, () => ({ workerId: 'w9', floorId: 'app', taskId: task.id }));
+  // The button's setup in worktree a is running; the agent's in rev waits for it, with an id of its own from the start.
+  r.plugin.core.run(task, 'setup', { dir: r.wsDir('a'), repos: [] });
+  const queued = await post({ op: 'run', script: 'setup' });
+  assert.equal(queued.body.script, 'setup');
+  assert.match(queued.body.runId, /^[a-z0-9]+$/);
+  const q = await post({ op: 'status', script: 'setup', runId: queued.body.runId });
+  assert.deepEqual([q.body.state.status, q.body.queued], ['running', true]);
+  assert.deepEqual((await post({ op: 'logs', script: 'setup', runId: queued.body.runId })).body.text, '', 'the running setup\'s log is not this run\'s');
+  assert.equal((await post({ op: 'status', script: 'setup' })).body.runId, queued.body.runId, 'without a run id: the latest run for the caller\'s worktree');
+  const done = await (async () => {
+    for (let i = 0; i < 100; i++) {
+      const s = await post({ op: 'status', runId: queued.body.runId });
+      if (s.body.state.status === 'ok') return s.body;
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+    throw new Error('never ok');
+  })();
+  assert.equal(done.state.workspace, r.wsDir('rev'));
+  // The run is followed by its id, and its log is read until a later run of the script takes the file over.
+  const own = await post({ op: 'logs', script: 'setup', runId: queued.body.runId });
+  assert.equal(own.body.superseded, undefined);
+  const second = await post({ op: 'run', script: 'setup', force: true });
+  assert.notEqual(second.body.runId, queued.body.runId);
+  const old = await post({ op: 'logs', script: 'setup', runId: queued.body.runId });
+  assert.deepEqual([old.body.superseded, old.body.text, old.body.state.status], [true, '', 'ok']);
+  await settle(post, 'setup', 'ok');
+  assert.equal((await post({ op: 'status', runId: 'nope' })).status, 404);
+  assert.equal((await post({ op: 'status', runId: '../x' })).status, 400);
+  assert.equal((await post({ op: 'logs', script: 'app', runId: queued.body.runId })).status, 400, 'a run id of another script');
+});

@@ -70,7 +70,7 @@ export function envRig(t: { after(fn: () => void): void }, runner: Parameters<ty
         'setup.sh': `echo "setup:${tag}:$OFFICE_WORKSPACE_DIR" >> ${marks}\n${setup}\nexit ${setupExit}`,
         ...(dep ? { 'dep.sh': dep } : {}),
         'app.sh': app,
-        'cleanup.sh': `echo "cleanup:${tag}:$OFFICE_TASK_ID:$OFFICE_ENV_SLOT" >> ${marks}\nexit ${cleanupExit}`,
+        'cleanup.sh': `echo "cleanup:${tag}:$OFFICE_TASK_ID:$OFFICE_ENV_SLOT:$OFFICE_WORKSPACE_DIR" >> ${marks}\nexit ${cleanupExit}`,
       };
       for (const [name, body] of Object.entries(files)) {
         writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`);

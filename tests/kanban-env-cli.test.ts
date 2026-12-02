@@ -121,3 +121,26 @@ test('env run ends at once on the office\'s own final answer, without following 
   assert.equal(r.code, 0);
   assert.deepEqual(calls, ['run']);
 });
+
+test('env run follows the run it started by its id, with the script id the office says it started; env wait without one pins the latest run', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const fetchImpl = (async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as { op: string; runId?: string };
+    bodies.push(body);
+    const answer = body.op === 'run' ? { ok: true, script: 'setup2', runId: 'r1', state: { status: 'running' } }
+      : body.op === 'status' ? { ok: true, runId: 'r9', state: { status: body.runId === 'r1' ? 'failed' : 'ok', exitCode: 2 } }
+      : { ok: true, text: '', next: 0, size: 0, ...(body.runId === 'r1' ? { superseded: true } : {}) };
+    return new Response(JSON.stringify(answer), { status: 200 });
+  }) as unknown as typeof fetch;
+  const r = await run(['env', 'run', 'setup'], { calls: [], fetchImpl });
+  assert.equal(r.code, 1, 'the failure of run r1 is not hidden behind a later success');
+  assert.ok(r.out.includes('setup2: running') && r.out.at(-1) === 'setup2: failed (exit 2)');
+  assert.ok(r.out.some((l) => /replaced by a later run/.test(l)));
+  assert.deepEqual(bodies.filter((b) => b.op !== 'run').map((b) => [b.op, b.script, b.runId]), [['status', 'setup2', 'r1'], ['logs', 'setup2', 'r1']]);
+  bodies.length = 0;
+  assert.equal((await run(['env', 'wait', 'api'], { calls: [], fetchImpl })).code, 0);
+  assert.deepEqual(bodies.map((b) => [b.op, b.runId]), [['status', undefined], ['status', 'r9'], ['logs', 'r9']]);
+  assert.deepEqual(parseArgs(['env', 'wait', 'api', '--run', 'r5']).body, { op: 'wait', script: 'api', runId: 'r5' });
+  assert.deepEqual(parseArgs(['env', 'status', 'api', '--run', 'r5']).body, { op: 'status', script: 'api', runId: 'r5' });
+  assert.throws(() => parseArgs(['env', 'run', 'api', '--run', 'r5']), UsageError);
+});
