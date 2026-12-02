@@ -5,8 +5,9 @@
 
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import type { EnvRunState, TaskEnvView } from '../../../../shared/kanban/env.js';
+import type { EnvScript, TaskEnvView } from '../../../../shared/kanban/env.js';
 import { parseRepoFloorId } from '../../../../shared/kanban/repofloor.js';
+import { sameRepo } from '../../../../shared/floors.js';
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
 import { workerHostEnv } from '../../../hosting/index.js';
 import { worktreeDir } from '../../../worktrees.js';
@@ -14,7 +15,7 @@ import { isFolderProject, taskRepos } from '../../engine/compose.js';
 import { childEnv } from '../../../workers/env.js';
 import { kanbanWorkerEnv } from '../../workers.js';
 import type { KanbanContext, KanbanHookCaller } from '../../registry.js';
-import { envKey, envParams, taskFields, taskWorkspace, type EnvWorkspace } from './params.js';
+import { envKey, envParams, taskFields, taskWorkspace, type EnvTaskFields, type EnvWorkspace } from './params.js';
 import { EnvRunner, type EnvRunRequest, type EnvStarted } from './runner.js';
 import { allocateSlot, contentHash, getInfo, hasTaskEnv, isPrepared, projectScripts, readProjectRecord, readTaskState, removeTaskEnv, snapshotFor, stateProject, taskScripts, updateTaskState, writeSnapshot, type ScriptSet } from './store.js';
 
@@ -23,6 +24,9 @@ const SETUP_WAIT_MS = 31 * 60_000;
 
 /** The statuses of a task that is being worked on: its environment is set up and its scripts can be run. */
 export const ENV_ACTIVE: ReadonlySet<string> = new Set(['in_progress', 'waiting', 'review']);
+
+/** The task's card calls for its environment to be cleaned up and removed (done, archived, or in To do without a workspace): nothing new runs for it. */
+export const taskEnded = (task: Pick<KanbanTask, 'status' | 'workspace'>): boolean => task.status === 'done' || task.status === 'archived' || (task.status === 'todo' && !task.workspace);
 
 /** What a run needs once its slot, scripts and variables are settled. */
 export interface PreparedEnv {
@@ -114,7 +118,8 @@ export class EnvCore {
       cleanupFailures: st?.cleanupFailures ?? 0,
       scriptsNewer: !!snap && !!latest && contentHash(snap) !== contentHash(latest),
       // As browserWorkspace decides, the cheap parts first: this is made on every change of a run, and asking what kind of project it is reads the checkouts.
-      ...(task && (task.workspace || st?.lastWorkspace || this.ownWorkspace(task)) ? { runnable: true } : {}),
+      ...(task && !taskEnded(task) && (task.workspace || st?.lastWorkspace || this.ownWorkspace(task)) ? { runnable: true } : {}),
+      ...(task && taskEnded(task) ? { ended: true } : {}),
     };
   }
 
@@ -172,6 +177,21 @@ export class EnvCore {
   // --- Runs ---------------------------------------------------------------------------------------
 
   /**
+   * The task fields the variables come from. The pull requests are the ones under review first (a review task has none of its own:
+   * its targets are in the request of its latest `pr.review` event, named by owner/name, here by the project's repository id), then the task's own.
+   */
+  fields(task: KanbanTask): EnvTaskFields {
+    const f = taskFields(task);
+    const req = [...this.ctx.repo.listEvents(task.id)].reverse().find((e) => e.kind === 'pr.review')?.data as { request?: { prs?: { repo: string; number: number }[] } } | undefined;
+    const targets = Array.isArray(req?.request?.prs) ? req.request.prs : [];
+    if (!targets.length) return f;
+    const repos = this.ctx.repos(task.project);
+    const prs = targets.map((p) => ({ repoId: repos.find((r) => sameRepo(r.remote, p.repo))?.id ?? p.repo, number: p.number }));
+    for (const own of f.prs ?? []) if (!prs.some((p) => p.repoId === own.repoId && p.number === own.number)) prs.push(own);
+    return { ...f, prs };
+  }
+
+  /**
    * The task's slot, its script set (its snapshot of the project's, or `draft`) and variables for a run in `ws`. The
    * snapshot is FROZEN: once a setup has started with it, it only changes through the version switch of an explicit
    * setup (see run). A draft (the generation task's) replaces the snapshot when it differs, so closing the task cleans up
@@ -189,7 +209,7 @@ export class EnvCore {
         s.project = task.project;
         if (task.createdByAccount) s.owner = task.createdByAccount;
       });
-      return envParams({ filesDir: fd, task: taskFields(task), slot, workspace: ws });
+      return envParams({ filesDir: fd, task: this.fields(task), slot, workspace: ws });
     };
     let set: ScriptSet;
     if (draft) {
@@ -217,6 +237,11 @@ export class EnvCore {
   run(task: KanbanTask, scriptId: string, ws: EnvWorkspace, draft?: ScriptSet, explicit = false): EnvStarted | string {
     // Preparing a run makes the task's folder: one that is being given up must not come back.
     if (this.runner.isReleasing(task.id)) return `Task #${task.id}'s environment is being released: nothing can start`;
+    // A task that has ended (it may keep its worktree) gets no new environment: nothing would close it again. Only the cleanup of one it still has runs.
+    if (taskEnded(task)) {
+      const kind = (draft ?? taskScripts(this.ctx.filesDir, task.id))?.manifest.scripts.find((s) => s.id === scriptId)?.kind;
+      if (kind !== 'cleanup' || !hasTaskEnv(this.ctx.filesDir, task.id)) return `Task #${task.id} isn't being worked on (done, archived or not started): only the cleanup of an environment it still has can run`;
+    }
     const was = this.wasEnv(task.id);
     const p = this.prepare(task, ws, draft);
     if (typeof p === 'string') return p;
@@ -269,11 +294,11 @@ export class EnvCore {
     return { dirty: !!st?.dirty, workspace: st?.workspace ?? st?.lastWorkspace?.dir ?? '', params: st?.params };
   }
 
-  /** Runs the cleanup of `set`: it stops the task's apps and setups first (`keep`: a script that must stay), and nothing else starts while it runs. */
-  startCleanup(taskId: number, set: ScriptSet, workspace: string, params: Record<string, string>, keep?: string, after?: EnvRunRequest['after']): EnvStarted | string {
+  /** Runs the cleanup of `set`: it stops the task's apps and setups first (`keep`: the one run that must stay, by its script id AND kind: a run of the same id that is of another kind, an old version's app say, goes), and nothing else starts while it runs. */
+  startCleanup(taskId: number, set: ScriptSet, workspace: string, params: Record<string, string>, keep?: Pick<EnvScript, 'id' | 'kind'>, after?: EnvRunRequest['after']): EnvStarted | string {
     const cleanup = set.manifest.scripts.find((s) => s.kind === 'cleanup');
     if (!cleanup) return 'The scripts have no cleanup';
-    return this.runner.run({ taskId, script: cleanup.id, set, workspace, params, ...(after ? { after } : {}), before: async () => void (await this.runner.stopAll(taskId, (s) => s.kind !== 'cleanup' && s.id !== keep)) });
+    return this.runner.run({ taskId, script: cleanup.id, set, workspace, params, ...(after ? { after } : {}), before: async () => void (await this.runner.stopAll(taskId, (s) => s.kind !== 'cleanup' && !(keep && s.id === keep.id && s.kind === keep.kind))) });
   }
 
   /** The project's newer scripts for an explicit setup, or undefined when nothing switches (same scripts, or an app or a setup is running from the snapshot). */
@@ -301,7 +326,9 @@ export class EnvCore {
       if (this.runner.isClosing(task.id)) return closing;
       const cleanup = old.manifest.scripts.find((s) => s.kind === 'cleanup');
       if (was.dirty && cleanup) {
-        const r = this.startCleanup(task.id, old, was.workspace || req.workspace, was.params ?? req.params, req.script);
+        // Only the run that waits for this switch stays (a task has one live run per script id and kind).
+        const mine = req.set.manifest.scripts.find((s) => s.id === req.script);
+        const r = this.startCleanup(task.id, old, was.workspace || req.workspace, was.params ?? req.params, mine);
         if (typeof r === 'string') return `The cleanup of the previous scripts could not start (${r}): the previous scripts are kept and nothing was set up`;
         const got = await this.runner.waitRun(task.id, r.runId, SETUP_WAIT_MS);
         if (got.status !== 'ok') return `The cleanup of the previous scripts ${got.status === 'failed' ? 'failed' : 'did not finish'} (office-tasks env logs ${cleanup.id}): the previous scripts are kept and nothing was set up.${hint ? ` ${hint}` : ''}`;

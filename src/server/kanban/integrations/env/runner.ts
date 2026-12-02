@@ -1,10 +1,9 @@
 // Runs a task's environment scripts: spawns the script file in its own process group with the task's
 // variables, keeps its output in the task's log, and tells how it goes. Every run is asynchronous: run()
 // returns the state at once and callers poll (or wait with waitFor). Only processes this runner started
-// are ever signalled (their group), never one found by name or port; the one exception is recover(), which
-// ends a process of the last office only when it is provably the one that office started.
+// are ever signalled (their group), never one found by name or port or by a pid read from a file.
 
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { EnvRunState, EnvRunStatus, EnvScript } from '../../../../shared/kanban/env.js';
@@ -81,23 +80,8 @@ interface Live {
 const idle = (): StoredRun => ({ status: 'idle' });
 
 /** A stored run as browsers and agents see it. */
-const publicState = ({ pid: _pid, hash: _hash, reachedReady: _ready, spawnedAt: _at, file: _file, cleaned: _cleaned, ...state }: StoredRun): EnvRunState => state;
+const publicState = ({ pid: _pid, hash: _hash, reachedReady: _ready, selfEnded: _self, cleaned: _cleaned, ...state }: StoredRun): EnvRunState => state;
 
-/** Whether the process a run left behind is the one that run started (see recover). */
-function ourProcess(r: StoredRun): boolean {
-  if (process.platform === 'win32' || !r.pid || !r.spawnedAt) return false;
-  let out: string;
-  try {
-    out = execFileSync('ps', ['-o', 'pgid=,etime=,command=', '-p', String(r.pid)], { encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C' } });
-  } catch {
-    return false; // no such process
-  }
-  const m = /^\s*(\d+)\s+(?:(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+))\s+(.*)$/m.exec(out);
-  if (!m || Number(m[1]) !== r.pid) return false;
-  if (r.file && m[6].includes(r.file)) return true;
-  const age = ((Number(m[2] ?? 0) * 24 + Number(m[3] ?? 0)) * 60 + Number(m[4])) * 60 + Number(m[5]);
-  return Math.abs(Date.now() - age * 1000 - r.spawnedAt) <= 3000;
-}
 const DONE: readonly EnvRunStatus[] = ['ok', 'failed', 'stopped'];
 
 export class EnvRunner {
@@ -338,18 +322,14 @@ export class EnvRunner {
   }
 
   /**
-   * At the office's start: a run left `running` or `ready` on disk belongs to a process of the last office,
-   * which may have outlived it. Such a process is ended (its group: SIGTERM, SIGKILL after the grace) only
-   * when it is provably the one that run started: its pid is alive, it leads its own process group, and its
-   * command line holds the script's path (a script that `exec`s the app doesn't: then the process must have
-   * been started when the run says it spawned it). A pid that fails the test was reused by something else and
-   * is left alone. The runs are marked stopped either way. Never by name or port; not on Windows.
+   * At the office's start: a run left `running` or `ready` on disk belonged to the last office. It is marked stopped and nothing
+   * more: no signal is ever sent to a pid read from a file (the number may be another process's by now). An app that outlived an
+   * office that crashed is for the user to end; an office that stops normally ends its apps itself (stopEverything).
    */
   recover(): void {
     for (const id of listTaskEnvIds(this.d.filesDir)) {
       const s = readTaskState(this.d.filesDir, id);
       if (!s || !Object.values(s.runs).some((r) => r.status === 'running' || r.status === 'ready')) continue;
-      const orphans = Object.values(s.runs).filter((r) => (r.status === 'running' || r.status === 'ready') && r.pid && ourProcess(r)).map((r) => r.pid!);
       updateTaskState(this.d.filesDir, id, (st) => {
         for (const r of Object.values(st.runs)) {
           if (r.status !== 'running' && r.status !== 'ready') continue;
@@ -358,24 +338,7 @@ export class EnvRunner {
           delete r.pid;
         }
       });
-      for (const pid of orphans) this.killGroup(pid);
     }
-  }
-
-  private killGroup(pid: number) {
-    try {
-      process.kill(-pid, 'SIGTERM');
-    } catch {
-      return;
-    }
-    const kill = setTimeout(() => {
-      try {
-        process.kill(-pid, 'SIGKILL');
-      } catch {
-        // already gone
-      }
-    }, this.d.killGraceMs);
-    kill.unref();
   }
 
   // --- Inside ---------------------------------------------------------------------------------------
@@ -477,8 +440,6 @@ export class EnvRunner {
     const child = spawn(file, [], { cwd, env: { ...this.d.baseEnv(req.taskId), ...req.params }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     live.child = child;
     live.state.pid = child.pid;
-    live.state.spawnedAt = Date.now();
-    live.state.file = file;
     this.changed(live);
     const onData = (b: Buffer) => {
       const t = b.toString('utf8');
@@ -497,6 +458,7 @@ export class EnvRunner {
         // `needs` must not accept it). After it was ready and not stopped by us it ended on its own: `failed` when it crashed
         // (non-zero or a signal), `stopped` when it exited 0.
         if (!live.state.reachedReady) return this.finish(live, 'failed', code ?? undefined, `ended before it was ready${code === null ? '' : ` (exit ${code})`}${sig ? `, ${how}` : ''}`);
+        live.state.selfEnded = true;
         return this.finish(live, code === 0 ? 'stopped' : 'failed', code ?? undefined, how);
       }
       this.finish(live, code === 0 ? 'ok' : 'failed', code ?? undefined, how);

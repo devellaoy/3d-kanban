@@ -146,6 +146,8 @@ export interface TaskEnvView {
   scriptsNewer: boolean;
   /** The task has somewhere to run its scripts now (its workspace, a folder project's folder, or where its environment last ran). */
   runnable?: boolean;
+  /** The task has ended (done, archived, or in To do without a workspace): nothing but the cleanup of an environment it still has can be run. */
+  ended?: boolean;
 }
 
 export type ProjectEnvState = 'none' | 'generating' | 'ready' | 'stale' | 'failed';

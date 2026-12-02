@@ -924,7 +924,7 @@ variables whether an agent or a button runs it. macOS and Linux only.
 | `OFFICE_PROJECT_ID`, `OFFICE_TASK_BRANCH`, `OFFICE_TASK_PHASE` | The project, the task's branch and its phase. |
 | `OFFICE_WORKSPACE_DIR` | The folder the script runs in: the worktree, or the folder that holds the worktrees of a task in several repositories. For an agent's call it is **the calling agent's worktree** (a pull-request reviewer's or tester's, which isn't the task's), for a button the task's workspace. |
 | `OFFICE_REPO_<ID>_DIR`, `OFFICE_REPO_<ID>_MAIN_DIR` | Each repository's worktree and its main checkout (to copy configuration files from); `<ID>` is the repository id in capitals with `-` as `_`. A plain folder the task works in has both as the folder itself, for an agent's run and a button's alike. |
-| `OFFICE_TASK_REPOS`, `OFFICE_TASK_PRS` | The repository ids, comma separated; the pull requests under review as `repo#number,...`. |
+| `OFFICE_TASK_REPOS`, `OFFICE_TASK_PRS` | The repository ids, comma separated; the pull requests under review (a review task's targets, by the project's repository id) and the task's own, as `repo#number,...`. |
 | `OFFICE_ENV_DIR`, `OFFICE_ENV_INFO_FILE` | The task's environment folder (for pid files and state) and its `info.json`, where logins and addresses for testing go. |
 
 A script also gets the office's `PATH` with `office-tasks`, and the sign-ins of the task's owner like a shell tab. There are exactly one `setup`
@@ -961,7 +961,7 @@ with its exit code, a failed cleanup in a notice on top that says how often it h
 
 Limits: macOS and Linux (scripts need a shebang). The generation and the scripts are as trusted as the agents: admins write the description, anyone signed in
 may press the buttons; visitors of a shared office see none of it. At most 99 task environments exist at once (the slots). A setup is stopped after 30 minutes.
-Apps stop when the office restarts; one that outlived a crashed office is ended at the next start when it is provably the app the office started (its pid is a process group leader and its command line or its start time matches the recorded run), and never by name or port.
+Apps stop when the office stops. One that outlived a crashed office is only marked stopped at the next start: the office never signals a process by a pid it read from a file, by name or by port, so end such an app yourself. A task that has ended (done, archived, or back in To do without a workspace) runs nothing new, from a button or an agent: only the cleanup of an environment it still has. An app that ends by itself after it was ready, with an error or without, does not count as a passing test run for publishing.
 
 ## Pull requests
 

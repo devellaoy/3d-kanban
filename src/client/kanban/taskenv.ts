@@ -189,8 +189,10 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
     }
     if (canRun) {
       const go = btn(s.kind === 'start' && s.run.status !== 'idle' && can.run ? 'Run again' : 'Run', { kind: 'secondary', size: 'sm', icon: 'play', attrs: { 'data-focus': `env-run-${s.id}` } });
-      go.disabled = !can.run || !ready;
-      go.title = !ready ? 'The task has no workspace yet: start the task first' : cleaning && s.kind !== 'cleanup' ? 'The cleanup is running: this can be run when it has ended' : !can.run ? `${s.label} is running` : s.kind === 'cleanup' ? 'Stop the apps and run the cleanup script (asks first)' : s.kind === 'start' ? `Start ${s.label}; the setup runs first when this folder isn’t set up` : 'Run the setup script in the task’s workspace';
+      // A task that has ended runs nothing new: only the cleanup of an environment it still has.
+      const over = !!v.ended && !(s.kind === 'cleanup' && v.slot > 0);
+      go.disabled = !can.run || !ready || over;
+      go.title = over ? 'The task has ended: nothing new is run for it' : !ready ? 'The task has no workspace yet: start the task first' : cleaning && s.kind !== 'cleanup' ? 'The cleanup is running: this can be run when it has ended' : !can.run ? `${s.label} is running` : s.kind === 'cleanup' ? 'Stop the apps and run the cleanup script (asks first)' : s.kind === 'start' ? `Start ${s.label}; the setup runs first when this folder isn’t set up` : 'Run the setup script in the task’s workspace';
       go.addEventListener('click', () => start(s, go));
       tools.push(go);
     }
@@ -246,7 +248,7 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
     } else if (!v.scripts.length && !v.info.length) {
       kids.push(h('div.kb-env-empty', {}, icon('box', { size: 28 }), h('strong', {}, 'No environment scripts'), h('span', {}, 'This task’s project has no environment scripts. They are made from the project’s Environment and run instructions (Settings, Projects).')));
     } else {
-      const ready = hasWorkspace() || v.slot > 0 || !!v.runnable;
+      const ready = hasWorkspace() || v.slot > 0 || !!v.runnable || !!v.ended;
       if (v.cleanup.status === 'failed') {
         const cleanup = v.scripts.find((s) => s.kind === 'cleanup');
         const failed = banner({

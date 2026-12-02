@@ -181,7 +181,7 @@ export class EnvGenerator {
 
   /**
    * Publishes the draft in `dir` as the project's scripts, when every script has a last draft run by `taskId` on exactly this content that
-   * passed (setup and cleanup ended ok, a start script got ready and is still up or was stopped: one that crashed after it was ready has failed). Why not, or what was published.
+   * passed (setup and cleanup ended ok, a start script got ready and is still up or was stopped: one that ended by itself after it was ready, with an error or without, has failed: the app is not there to be used). Why not, or what was published.
    */
   publish(taskId: number, project: string, dir: string): string | { scripts: number; proposal: boolean; notes: string[] } {
     const { ctx, core } = this;
@@ -197,7 +197,7 @@ export class EnvGenerator {
     const hash = contentHash(set);
     const lacking = set.manifest.scripts.filter((s) => {
       const r = core.runner.lastRun(taskId, s.id);
-      return !(r && r.hash === hash && (s.kind === 'start' ? r.reachedReady && (r.status === 'ready' || r.status === 'stopped') : r.status === 'ok'));
+      return !(r && r.hash === hash && (s.kind === 'start' ? r.reachedReady && !r.selfEnded && (r.status === 'ready' || r.status === 'stopped') : r.status === 'ok'));
     });
     // The draft environment must have been cleaned last: the cleanup's passing run ended after the setup's.
     const setupRun = core.runner.lastRun(taskId, set.manifest.scripts.find((s) => s.kind === 'setup')!.id);
@@ -207,7 +207,7 @@ export class EnvGenerator {
       return `Not published: the last cleanup run must end after the last setup run (the draft environment is cleaned last). Run ${cleanup.id} again with office-tasks env run --draft ${dir} ${cleanup.id}.`;
     }
     if (lacking.length) {
-      return `Not published: these scripts have no passing test run on the content as it is now: ${lacking.map((s) => `${s.id} (${s.kind === 'start' ? 'run it until it is ready, then stop it: an app that ends by itself with an error has failed' : 'run it until it ends ok'})`).join(', ')}. Run them with office-tasks env run --draft ${dir} <id> (any change to any file of the draft makes all earlier runs count for nothing).`;
+      return `Not published: these scripts have no passing test run on the content as it is now: ${lacking.map((s) => `${s.id} (${s.kind === 'start' ? 'run it until it is ready, then stop it: an app that ends by itself has failed, whatever its exit code' : 'run it until it ends ok'})`).join(', ')}. Run them with office-tasks env run --draft ${dir} <id> (any change to any file of the draft makes all earlier runs count for nothing).`;
     }
     const done = publishScripts(ctx.filesDir, project, set.manifest, dir);
     if (typeof done === 'string') return done;

@@ -27,13 +27,12 @@ export interface StoredRun extends EnvRunState {
   pid?: number;
   /** contentHash of the script set it ran from. */
   hash?: string;
-  /** When the process was spawned (ms), with `file` the script's path: what recover() checks a leftover process against. */
-  spawnedAt?: number;
-  file?: string;
   /** A cleanup ended ok after this setup: the setup's state reads idle, the run stays as the publish gate's evidence. */
   cleaned?: boolean;
   /** A start script that got ready (its status turns `stopped` once it is stopped): what the publish gate asks of it. */
   reachedReady?: boolean;
+  /** A start script that ended by itself after it was ready (nobody stopped it): the app is not there to be used, whatever its exit code. */
+  selfEnded?: boolean;
 }
 
 /** A task's environment state (state.json). */

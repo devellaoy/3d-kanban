@@ -32,7 +32,11 @@ export class RunBook {
     if (!m) {
       m = new Map();
       this.byTask.set(taskId, m);
-      for (const old of [...this.byTask.keys()].slice(0, Math.max(0, this.byTask.size - TASKS))) this.byTask.delete(old);
+      // The oldest tasks go, but never one with a run that is still going: its run id must stay answerable however many tasks came after.
+      for (const [old, runs] of this.byTask) {
+        if (this.byTask.size <= TASKS) break;
+        if (old !== taskId && ![...runs.values()].some((i) => i.status === 'running' || i.status === 'ready')) this.byTask.delete(old);
+      }
     }
     m.set(runId, info);
     for (const [id, i] of m) {

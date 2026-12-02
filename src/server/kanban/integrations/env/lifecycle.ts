@@ -4,7 +4,7 @@
 // idempotent, and runs one at a time per task.
 
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
-import { ENV_ACTIVE, type EnvCore } from './core.js';
+import { ENV_ACTIVE, taskEnded, type EnvCore } from './core.js';
 import type { EnvWorkspace } from './params.js';
 import { hasTaskEnv, isPrepared, projectScripts, readTaskState, removeTaskEnv, stateProject, taskScripts, updateTaskState } from './store.js';
 
@@ -38,7 +38,7 @@ export class EnvLifecycle {
 
   /** The task's card calls for its environment to be cleaned up and removed (done, archived, or back in To do without a workspace). */
   ended(task: KanbanTask): boolean {
-    return task.status === 'done' || task.status === 'archived' || (task.status === 'todo' && !task.workspace);
+    return taskEnded(task);
   }
 
   /**
@@ -120,7 +120,7 @@ export class EnvLifecycle {
       // Waits for a cleanup by its run id; true when the environment stays (the cleanup did not succeed, or it was released meanwhile).
       const kept = async (runId: string, file: string): Promise<boolean> => {
         const got = await runner.waitRun(taskId, runId, CLEANUP_WAIT_MS);
-        if (!hasTaskEnv(ctx.filesDir, taskId)) return true; // released meanwhile: nothing to keep or count
+        if (!hasTaskEnv(ctx.filesDir, taskId) || runner.isReleasing(taskId)) return true; // released (or being released): nothing to keep, count or tell
         if (got.status === 'ok') return false;
         const msg = `The cleanup of task #${taskId}'s environment ${got.status === 'failed' ? 'failed' : 'did not finish'}; its environment is kept until a cleanup succeeds or it is released (see the Environment tab, the project's settings or ${file})`;
         console.error(`agent-office: ${msg}`);
