@@ -10,6 +10,7 @@ import { parseRepoFloorId } from '../../../../shared/kanban/repofloor.js';
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
 import { workerHostEnv } from '../../../hosting/index.js';
 import { worktreeDir } from '../../../worktrees.js';
+import { taskRepos } from '../../engine/compose.js';
 import { childEnv } from '../../../workers/env.js';
 import { kanbanWorkerEnv } from '../../workers.js';
 import type { KanbanContext, KanbanHookCaller } from '../../registry.js';
@@ -66,7 +67,9 @@ export class EnvCore {
 
   /** The environment a script starts from: a shell tab's (the office's own minus a parent agent's, the office's commands on PATH) with the sign-ins of the task's owner. */
   baseEnv(taskId: number): Record<string, string> {
-    const owner = this.ctx.repo.getTask(taskId)?.createdByAccount ?? undefined;
+    // The owner on record goes on when the task's row is gone: its cleanup runs with the sign-ins its setup had.
+    const st = readTaskState(this.ctx.filesDir, taskId);
+    const owner = this.ctx.repo.getTask(taskId)?.createdByAccount ?? st?.owner ?? undefined;
     const env: Record<string, string> = { ...childEnv(), ...kanbanWorkerEnv() };
     Object.assign(env, workerHostEnv(env, owner));
     const bin = path.join(this.ctx.dataDir, 'bin');
@@ -74,7 +77,7 @@ export class EnvCore {
       const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
       env[key] = [bin, env[key]].filter(Boolean).join(path.delimiter);
     }
-    if (owner) this.ctx.runAs?.apply?.(owner, env, [readTaskState(this.ctx.filesDir, taskId)?.lastWorkspace?.dir].filter((d): d is string => !!d));
+    if (owner) this.ctx.runAs?.apply?.(owner, env, [st?.lastWorkspace?.dir].filter((d): d is string => !!d));
     return env;
   }
 
@@ -121,7 +124,7 @@ export class EnvCore {
   // --- Workspaces ---------------------------------------------------------------------------------
 
   /** The workspace of the calling worker (its worktree, or the workspace of several), when it has a worktree of its own. */
-  workerWorkspace(who: Pick<KanbanHookCaller, 'floorId' | 'workerId'>): EnvWorkspace | undefined {
+  workerWorkspace(who: Pick<KanbanHookCaller, 'floorId' | 'workerId'>, task?: Pick<KanbanTask, 'project' | 'repoIds'>): EnvWorkspace | undefined {
     const floor = this.ctx.floor(who.floorId);
     const spec = floor?.workers.shellSpec(who.workerId);
     const wt = spec?.info.worktree;
@@ -136,6 +139,9 @@ export class EnvCore {
       const id = known.find((x) => x.id === parsed)?.id ?? known.find((x) => path.resolve(x.dir) === path.resolve(r.dir))?.id ?? parsed ?? r.name;
       repos.push({ id, dir: worktreeDir(floor.dir, r.path), mainDir: r.dir });
     }
+    // The task's plain folders have no worktree: they are in the workspace as they are, as in the one a button runs in (taskWorkspace).
+    const def = task && this.ctx.project(task.project);
+    if (def) for (const r of taskRepos(def, task)) if (r.kind === 'folder' && !repos.some((o) => o.id === r.id)) repos.push({ id: r.id, dir: r.dir, mainDir: r.dir });
     return { dir: spec.cwd, repos };
   }
 
@@ -159,30 +165,31 @@ export class EnvCore {
    * after the old draft's cleanup has succeeded, as with the published scripts (`pending`).
    */
   prepare(task: KanbanTask, ws: EnvWorkspace, draft?: ScriptSet): PreparedEnv | string {
-    const slot = allocateSlot(this.ctx.filesDir, task.id);
+    const fd = this.ctx.filesDir;
+    const slot = allocateSlot(fd, task.id);
     if (!slot) return 'All the task environment slots are taken: finish or delete a task that has an environment first';
+    /** Records where and for whom this run is, and gives its variables. */
+    const settle = (): Record<string, string> => {
+      updateTaskState(fd, task.id, (s) => {
+        s.lastWorkspace = ws;
+        s.project = task.project;
+        if (task.createdByAccount) s.owner = task.createdByAccount;
+      });
+      return envParams({ filesDir: fd, task: taskFields(task), slot, workspace: ws });
+    };
     let set: ScriptSet;
     if (draft) {
       const have = taskScripts(this.ctx.filesDir, task.id);
       if (have && contentHash(have) === contentHash(draft)) set = have;
       else if (have && readTaskState(this.ctx.filesDir, task.id)?.dirty) {
-        const replace = () => writeSnapshot(this.ctx.filesDir, task.id, draft);
-        updateTaskState(this.ctx.filesDir, task.id, (s) => {
-          s.lastWorkspace = ws;
-          s.project = task.project;
-        });
-        return { slot, set: draft, params: envParams({ filesDir: this.ctx.filesDir, task: taskFields(task), slot, workspace: ws }), pending: { from: have, replace } };
+        return { slot, set: draft, params: settle(), pending: { from: have, replace: () => writeSnapshot(fd, task.id, draft) } };
       } else set = writeSnapshot(this.ctx.filesDir, task.id, draft);
     } else {
       const snap = snapshotFor(this.ctx.filesDir, task.id, task.project);
       if (typeof snap === 'string') return snap;
       set = snap;
     }
-    updateTaskState(this.ctx.filesDir, task.id, (s) => {
-      s.lastWorkspace = ws;
-      s.project = task.project;
-    });
-    return { slot, set, params: envParams({ filesDir: this.ctx.filesDir, task: taskFields(task), slot, workspace: ws }) };
+    return { slot, set, params: settle() };
   }
 
   /**

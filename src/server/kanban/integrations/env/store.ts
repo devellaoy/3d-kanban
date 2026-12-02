@@ -1,6 +1,6 @@
 // The environment scripts on disk, all of it (nothing else in the env plugin touches these files):
 //
-//   <filesDir>/env/<project>/            the published scripts: env.json, scripts/<file> (0555), state.json
+//   <filesDir>/env/projects/<project>/   the published scripts: env.json, scripts/<file> (0555), state.json
 //   <filesDir>/env/tasks/task-<id>/      a task's environment: state.json, env.json + scripts/ (a snapshot of the
 //                                        project's at setup time, so cleanup runs the same version), logs/<script>.log,
 //                                        info.json (0600: the credentials and addresses the task's environment made)
@@ -53,6 +53,8 @@ export interface TaskEnvState {
   dirty?: string;
   /** The project the task belongs to (the task's row may be gone when its cleanup is retried). */
   project?: string;
+  /** The account of the task's owner: the scripts run with its sign-ins, the cleanup of a task whose row is gone too. */
+  owner?: string;
   /** The workspace the apps run (ran) from. */
   workspace?: string;
   /** The workspace (folders and checkouts) of the last run: what a button without a task workspace runs in. */
@@ -96,8 +98,9 @@ export const textHash = (text: string): string => sha(text);
 
 export const envRoot = (filesDir: string) => path.join(filesDir, 'env');
 export const projectDir = (filesDir: string, project: string) => {
-  if (!/^[a-z0-9-]{1,40}$/.test(project) || project === 'tasks') throw new Error(`Not a project id for the environment: ${project}`);
-  return path.join(envRoot(filesDir), project);
+  if (!/^[a-z0-9-]{1,40}$/.test(project)) throw new Error(`Not a project id for the environment: ${project}`);
+  // The projects and the tasks have a folder of their own each, so no project id (`tasks` is a valid one) meets the tasks' folder.
+  return path.join(envRoot(filesDir), 'projects', project);
 };
 export const taskEnvDir = (filesDir: string, taskId: number) => path.join(envRoot(filesDir), 'tasks', `task-${Math.trunc(taskId)}`);
 /** A script's log file; only a valid script id makes a name (defence in depth: an id comes from a manifest or a request). */

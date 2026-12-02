@@ -49,7 +49,7 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
 
   /** The workspace a run goes to: the calling worker's own, else the task's. */
   const target = (who: KanbanHookCaller, task: NonNullable<ReturnType<typeof ctx.repo.getTask>>): EnvWorkspace => {
-    const own = core.workerWorkspace(who);
+    const own = core.workerWorkspace(who, task);
     if (own) return own;
     const ws = core.browserWorkspace(task);
     if (typeof ws !== 'string') return ws;

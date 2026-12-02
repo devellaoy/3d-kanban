@@ -132,10 +132,10 @@ export class EnvRunner {
     return this.liveCleanup(taskId)?.runId;
   }
 
-  /** A short name of a script set's version (its content hash): which one runs, which one is asked for. */
-  private versionOf(set: ScriptSet): string {
+  /** The content hash of a script set as it is on disk now, or `unknown` when it can't be read. */
+  private hashOf(set: ScriptSet): string {
     try {
-      return contentHash(set).slice(0, 8);
+      return contentHash(set);
     } catch {
       return 'unknown';
     }
@@ -197,8 +197,11 @@ export class EnvRunner {
     // another joins the one that runs, so two never work on the same environment.
     const have = (script.kind === 'cleanup' ? this.liveCleanup(req.taskId) : undefined) ?? this.live.get(key);
     if (have) {
-      const [running, asked] = [this.versionOf(have.req.set), this.versionOf(req.set)];
-      if (running !== asked) {
+      // The running one is what it was STARTED with (its recorded hash): its files may have been edited since (a draft runs from its own
+      // folder), and reading them again would make an edited draft look like the run it is not.
+      const [full, askedFull] = [have.state.hash ?? this.hashOf(have.req.set), this.hashOf(req.set)];
+      const [running, asked] = [full.slice(0, 8), askedFull.slice(0, 8)];
+      if (full !== askedFull) {
         // A cleanup of other content is never taken for the one asked for (a draft's test of its cleanup would pass on another's result):
         // it isn't stopped half-way either, so whoever asked waits for it and asks again. The task's end waits for it by its run id instead.
         if (script.kind === 'cleanup') return `Another version of the cleanup is running (${have.script.id}, version ${running}, you asked for ${asked}): wait for it to end (office-tasks env wait ${have.script.id}) and run yours again`;
@@ -215,7 +218,7 @@ export class EnvRunner {
       }
       return { ...this.state(req.taskId, have.script.id), runId: have.runId, script: have.script.id };
     }
-    if (script.kind !== 'cleanup' && [...this.live.values()].some((l) => l.req.taskId === req.taskId && l.script.kind === 'cleanup')) {
+    if (script.kind !== 'cleanup' && this.liveCleanup(req.taskId)) {
       return `The cleanup of task #${req.taskId}'s environment is running: ${script.id} can start when it has ended`;
     }
     const runId = req.runId ?? this.book.newId();
@@ -446,7 +449,14 @@ export class EnvRunner {
     }
     if (live.stopRequested) return;
     // What the setup is about to make may exist from now on, whatever becomes of the run: the snapshot is frozen until a cleanup succeeds.
-    if (script.kind === 'setup') updateTaskState(this.d.filesDir, req.taskId, (s) => void (s.dirty = live.state.hash));
+    // The folder it runs for is not prepared until this run has succeeded: a failed run again (`--force`) must not leave the mark of an earlier one.
+    if (script.kind === 'setup') {
+      updateTaskState(this.d.filesDir, req.taskId, (s) => {
+        s.dirty = live.state.hash;
+        s.prepared = s.prepared.filter((d) => d !== req.workspace);
+        delete s.preparedHash?.[req.workspace];
+      });
+    }
     const file = path.join(req.set.dir, script.file);
     const cwd = existsSync(req.workspace) ? req.workspace : taskEnvDir(this.d.filesDir, req.taskId);
     const child = spawn(file, [], { cwd, env: { ...this.d.baseEnv(req.taskId), ...req.params }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
