@@ -20,7 +20,7 @@ import { confirmDialog } from '../ui/prompt';
 import { visiting } from '../multiplayer/visit';
 import type { KanbanApi } from './api';
 import { cleanupFailedTitle, envTabShown, envUrl, kindName, maskOf, runActions, runLabel, SCRIPTS_NEWER_NOTE, shortDir, type EnvTone } from './envmodel';
-import { askRelease } from './envrelease';
+import { askRelease, closeBehind } from './envrelease';
 import { kstore } from './store';
 import { run } from './ui';
 
@@ -159,7 +159,7 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
       'The task’s apps are stopped and the cleanup script removes what the setup made for this task (its databases, files and the like). The task and its code stay. Run the setup again to use the environment after this.',
       'Clean up',
       () => send('kanban.env.run', s),
-      { id: `#${taskId}`, icon: 'trash-2' },
+      { id: `#${taskId}`, icon: 'trash-2', onDismiss: closeBehind },
     );
   };
 

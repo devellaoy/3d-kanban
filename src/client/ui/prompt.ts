@@ -206,6 +206,11 @@ export interface ConfirmOptions {
   lead?: string;
   /** The confirm button's icon ("trash-2" for Delete). */
   icon?: IconName;
+  /**
+   * Heard when the question was closed by its ✕, Esc or a click beside it, not by Cancel or the confirm button: for a question
+   * asked over another window, which in the 3D office must go too so the mouse is the game's again at once.
+   */
+  onDismiss?: () => void;
 }
 
 /** A yes/no question before something that can't be undone (`danger: false` for a plain primary button). */
@@ -222,9 +227,14 @@ export function confirmDialog(title: string, body: string, confirmLabel: string,
     body: h('div.confirm-body', {}, opts.lead ? h('strong', {}, opts.lead) : null, h('span', {}, body)),
     footerRight: [no, yes],
   });
-  const modal = openShell(shell);
-  no.addEventListener('click', () => modal.close());
+  let byButton = false;
+  const modal = openShell(shell, { onClose: () => !byButton && opts.onDismiss?.() });
+  no.addEventListener('click', () => {
+    byButton = true;
+    modal.close();
+  });
   yes.addEventListener('click', () => {
+    byButton = true;
     modal.close();
     onConfirm();
   });

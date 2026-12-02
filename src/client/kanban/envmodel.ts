@@ -7,6 +7,7 @@
 import type { EnvProposal, EnvRunState, EnvRunStatus, EnvScript, ProjectEnvStatus, TaskEnvView } from '../../shared/kanban/env.js';
 import type { ProjectRepoInput } from '../../shared/kanban/protocol.js';
 import type { ProjectRepo, ProjectSettings } from '../../shared/kanban/types.js';
+import { closesSettingsToo } from './instructionsdraftmodel';
 
 // --- The project's status line ----------------------------------------------------------------------
 
@@ -76,6 +77,13 @@ export const RELEASE_CONFIRM = {
   body: 'The cleanup script is not run. The task’s apps are stopped, the environment’s folder with its logs is removed and its slot is freed for another task. Databases, containers or files the scripts made may be left behind: remove them by hand.',
   label: 'Release',
 } as const;
+
+/**
+ * Whether closing a question of the environment (the release's, the cleanup's) by its ✕ or Esc also closes the window it was asked
+ * over (the task's or the settings): in the 3D office, so the player is straight back in mouse-look; the kanban page has none.
+ * Its Cancel and confirm buttons never do: they go back to that window.
+ */
+export const dismissClosesWindows = (inOffice: boolean): boolean => closesSettingsToo({ byButton: false, inOffice });
 
 // --- The generator's suggestion ---------------------------------------------------------------------
 

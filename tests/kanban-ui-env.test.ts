@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanupFailedTitle, envStatusLine, envTabShown, envUrl, leftoverRows, maskOf, proposalApply, proposalFields, regenerateBlock, runActions, runLabel, shortDir, type ProposalKey } from '../src/client/kanban/envmodel.js';
+import { cleanupFailedTitle, dismissClosesWindows, envStatusLine, envTabShown, envUrl, leftoverRows, maskOf, proposalApply, proposalFields, regenerateBlock, runActions, runLabel, shortDir, type ProposalKey } from '../src/client/kanban/envmodel.js';
 import { tabFor, TASK_TABS, visibleTabs } from '../src/client/kanban/model.js';
 import { parseKanbanClientMsg } from '../src/shared/kanban/protocol.js';
 import type { ProjectEnvStatus } from '../src/shared/kanban/env.js';
@@ -134,4 +134,9 @@ test('a folder is named by its last two parts, and a secret is masked without gi
   assert.equal(shortDir(undefined), '');
   assert.equal(maskOf('x').length, 6);
   assert.equal(maskOf('a-very-long-secret-value-indeed').length, 12);
+});
+
+test('closing the release or cleanup question by its ✕ or Esc also closes the windows behind it in the 3D office only', () => {
+  assert.equal(dismissClosesWindows(true), true, 'in the office: back to mouse-look at once');
+  assert.equal(dismissClosesWindows(false), false, 'on the kanban page the task or the settings stay');
 });
