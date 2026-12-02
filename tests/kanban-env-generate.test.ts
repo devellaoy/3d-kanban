@@ -161,3 +161,36 @@ test('the generation task ending without a publish tells the browsers', async (t
   assert.equal(pushed.length, 1);
   assert.equal((pushed[0].msg as { status: { status: string } }).status.status, 'failed');
 });
+
+test('emptying the text revokes the open generation task; the next text gets a task of its own and old scripts never read as ready for it', async (t) => {
+  const r = envRig(t);
+  await save(r, 'Text A');
+  const a = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
+  const dirA = draftDirOf(r.ctx.filesDir, a);
+  r.draft(dirA, { tag: 'a' });
+  await testProtocol(r, a, dirA);
+  await save(r, '');
+  assert.equal(gen(r).status('app').status, 'none');
+  assert.match(String(gen(r).publish(a, 'app', dirA)), /removed .*Stop here/);
+  assert.equal(projectScripts(r.ctx.filesDir, 'app'), undefined, 'nothing was published');
+  // Saving B is news: a new task is made though A's task is still open, and A can't publish into B's place.
+  await save(r, 'Text B');
+  const b = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
+  assert.notEqual(b, a);
+  assert.equal(gen(r).status('app').status, 'generating');
+  assert.match(String(gen(r).publish(a, 'app', dirA)), /Only the generation task/);
+});
+
+test('a task publishes the source hash it was created for: scripts made for text A read stale under text B, never ready', async (t) => {
+  const r = envRig(t);
+  await save(r, 'Text A');
+  const a = readProjectRecord(r.ctx.filesDir, 'app')!.genTaskId!;
+  const dirA = draftDirOf(r.ctx.filesDir, a);
+  r.draft(dirA, { tag: 'a' });
+  await testProtocol(r, a, dirA);
+  // The text changes while the task is open (it stays the only one), then the task publishes.
+  r.ctx.settings.setProject('app', { environmentInstructions: 'Text B' });
+  assert.equal(typeof gen(r).publish(a, 'app', dirA), 'object');
+  assert.equal(readProjectRecord(r.ctx.filesDir, 'app')!.sourceHash, readProjectRecord(r.ctx.filesDir, 'app')!.genSource);
+  assert.equal(gen(r).status('app').status, 'stale');
+});

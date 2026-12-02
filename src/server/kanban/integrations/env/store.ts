@@ -72,6 +72,10 @@ export interface ProjectEnvRecord {
   genTaskId?: number;
   /** Hash of the instructions text the latest generation task was made for. */
   genHash?: string;
+  /** Hash of the instructions text the latest generation task was CREATED for: what its publish records as the scripts' source (genHash is cleared when the text is emptied). */
+  genSource?: string;
+  /** A generation task that may no longer publish: the text was emptied while it was open. */
+  revokedGen?: number;
   /** The generation task whose publish made the scripts. */
   publishedGen?: number;
   /** No longer written (it was computed before the record was saved and could go stale); old files may still have it. */

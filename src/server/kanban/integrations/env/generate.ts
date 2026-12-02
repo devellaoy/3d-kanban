@@ -40,6 +40,7 @@ export class EnvGenerator {
 
   private open(rec: ProjectEnvRecord | undefined): number | undefined {
     const id = rec?.genTaskId;
+    if (id && rec?.revokedGen === id) return undefined;
     const t = id ? this.ctx.repo.getTask(id) : undefined;
     return t && t.status !== 'done' && t.status !== 'archived' ? t.id : undefined;
   }
@@ -96,9 +97,11 @@ export class EnvGenerator {
       const h = textHash(text);
       if (!text) {
         // Tasks already set up clean with their own snapshots.
-        if (set || rec?.sourceHash || rec?.genHash) {
+        const open = this.open(rec);
+        if (set || rec?.sourceHash || rec?.genHash || open) {
           removeProjectScripts(this.ctx.filesDir, project);
-          this.save(project, { sourceHash: '', genHash: undefined, proposal: undefined });
+          // The generation task that is still open must not publish for a text that is gone (or for the next one saved).
+          this.save(project, { sourceHash: '', genHash: undefined, proposal: undefined, ...(open ? { revokedGen: open } : {}) });
         }
       } else if (!(set && rec?.sourceHash === h) && rec?.genHash !== h && !this.open(rec)) {
         const err = await this.start(project, who, h);
@@ -165,7 +168,7 @@ export class EnvGenerator {
     ctx.repo.updateTask(task.id, {
       description: `This task makes the scripts that set up, run and clean up a task's environment in ${def.name}. Read ${file} now and follow it exactly.`,
     });
-    this.save(project, { genTaskId: task.id, genHash: h, proposal: undefined });
+    this.save(project, { genTaskId: task.id, genHash: h, genSource: h, revokedGen: undefined, proposal: undefined });
     ctx.repo.appendEvent(task.id, 'created', { by: who.name, via: 'environment scripts' });
     ctx.taskChanged(task.id);
     this.push(project);
@@ -184,7 +187,11 @@ export class EnvGenerator {
     const { ctx, core } = this;
     const rec = readProjectRecord(ctx.filesDir, project);
     if (rec?.genTaskId !== taskId) return `Only the generation task of the project may publish its scripts (task #${rec?.genTaskId ?? '?'})`;
+    if (rec.revokedGen === taskId) return "Not published, and nothing from this task will be: the project's environment and run instructions were removed (or changed) after this task was made. Stop here; a new task makes the scripts when new instructions are saved.";
     if (!this.text(project)) return "The project's environment and run instructions are empty now: there is nothing to make scripts from";
+    // The scripts are from the text this task was made for, whatever the text is now (then they read stale).
+    const source = rec.genSource ?? rec.genHash;
+    if (!source) return "This task's instructions are gone: nothing is published from it";
     const set = readDraftSet(dir);
     if (typeof set === 'string') return set;
     const hash = contentHash(set);
@@ -205,7 +212,7 @@ export class EnvGenerator {
     const done = publishScripts(ctx.filesDir, project, set.manifest, dir);
     if (typeof done === 'string') return done;
     const { proposal, notes } = this.readProposal(project, dir);
-    this.save(project, { sourceHash: rec.genHash ?? textHash(this.text(project)), publishedGen: taskId, proposal });
+    this.save(project, { sourceHash: source, publishedGen: taskId, proposal });
     this.push(project);
     return { scripts: set.manifest.scripts.length, proposal: !!proposal, notes };
   }
