@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parseEnvManifest } from '../src/shared/kanban/env.js';
 import { parseKanbanClientMsg } from '../src/shared/kanban/protocol.js';
 
-const sc = (id: string, kind: string, extra: Record<string, unknown> = {}) => ({ id, kind, file: `${id}.sh`, label: id, ...extra });
+const sc = (id: string, kind: string, extra: Record<string, unknown> = {}) => ({ id, kind, file: `${id}.sh`, label: id, ...(kind === 'start' ? { ready: { log: 'up', timeoutSec: 5 } } : {}), ...extra });
 const base = () => ({ version: 1, scripts: [sc('setup', 'setup'), sc('api', 'start', { ready: { log: 'listening', timeoutSec: 60 }, url: 'http://localhost:${PORT}' }), sc('web', 'start', { needs: ['api'] }), sc('cleanup', 'cleanup')] });
 const refused = (m: unknown, why: RegExp) => {
   const r = parseEnvManifest(m);
@@ -31,6 +31,7 @@ test('the manifest is strict about versions, kinds, ids and files', () => {
   refused(withScript(sc('a', 'start', { ready: { log: '(', timeoutSec: 5 } })), /regular expression/);
   refused(withScript(sc('a', 'start', { ready: { log: 'x', timeoutSec: 1801 } })), /timeoutSec/);
   refused(withScript(sc('a', 'start', { ready: { log: 'x', timeoutSec: 0 } })), /timeoutSec/);
+  refused(withScript({ ...sc('a', 'start'), ready: undefined }), /needs ready/);
   refused(withScript(sc('a', 'start', { needs: ['ghost'] })), /isn't a start script/);
   refused(withScript(sc('a', 'start', { needs: ['setup'] })), /isn't a start script/);
 });

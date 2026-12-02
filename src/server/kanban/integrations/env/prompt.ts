@@ -21,7 +21,8 @@ const MANIFEST_EXAMPLE = `{
     { "id": "setup", "kind": "setup", "file": "setup.sh", "label": "Set up environment" },
     { "id": "api", "kind": "start", "file": "start-api.sh", "label": "API",
       "ready": { "log": "Now listening on", "timeoutSec": 180 } },
-    { "id": "web", "kind": "start", "file": "start-web.sh", "label": "Web app", "needs": ["api"] },
+    { "id": "web", "kind": "start", "file": "start-web.sh", "label": "Web app", "needs": ["api"],
+      "ready": { "log": "ready on", "timeoutSec": 120 } },
     { "id": "cleanup", "kind": "cleanup", "file": "cleanup.sh", "label": "Clean up" }
   ]
 }`;
@@ -31,7 +32,7 @@ export const ENV_PARAM_TABLE = `| Variable | Meaning |
 |---|---|
 | OFFICE_TASK_ID | the task's number |
 | OFFICE_TASK_TICKET | the ticket id, empty when there is none |
-| OFFICE_TASK_KEY | unique to the task: the ticket (at most 20 characters) and the task number, like `uyt_1415_535`, or the task number alone when there is no ticket; lower case, only [a-z0-9_]. Use it in database, container and prefix names (it is what the instructions call {ticket} / {tasknumber}) |
+| OFFICE_TASK_KEY | unique to the task: the ticket (at most 20 characters) and the task number, like uyt_1415_535, or the task number alone when there is no ticket; lower case, only [a-z0-9_]. Use it in database, container and prefix names (it is what the instructions call {ticket} / {tasknumber}) |
 | OFFICE_ENV_SLOT | the task's "worktree number" N, 1..99, the smallest free one among the task environments that exist: every port is its default + 100 x N |
 | OFFICE_PROJECT_ID, OFFICE_TASK_BRANCH, OFFICE_TASK_PHASE | the project, the task's branch and its phase |
 | OFFICE_WORKSPACE_DIR | the folder the script runs in (its current directory): the worktree, or the workspace folder that holds the worktrees of several repositories |
@@ -66,7 +67,7 @@ ${MANIFEST_EXAMPLE}
 
 - Exactly one \`setup\` script and exactly one \`cleanup\` script, and any number of \`start\` scripts (at most ${ENV_LIMITS.scripts} scripts in all, each file at most ${ENV_LIMITS.fileBytes / 1000} kB).
 - \`id\`: lower case letters, digits and "-", at most 30 characters, starting with a letter or digit. \`file\`: a bare file name in the draft folder (no path). \`label\`: shown on the Environment tab.
-- A \`start\` script is an app that keeps running: it may have \`ready\` (\`log\`: a regular expression its output matches when the app is up; \`timeoutSec\`), \`url\` (where to open the app, with no arithmetic possible: an address that depends on the slot is left out and recorded with the info commands below instead; it may use the variables below as \`\${NAME}\`) and \`needs\` (ids of start scripts that must be ready first). Without \`ready\` it counts as ready after being alive for a second.
+- A \`start\` script is an app that keeps running: it must have \`ready\` (\`log\`: a regular expression its output matches when the app is up, so that a test run shows the pattern was really seen; \`timeoutSec\`), and may have \`url\` (where to open the app, with no arithmetic possible: an address that depends on the slot is left out and recorded with the info commands below instead; it may use the variables below as \`\${NAME}\`) and \`needs\` (ids of start scripts that must be ready first).
 - Every script is an executable file with a shebang (bash or node), made executable (chmod +x). It runs with the task's variables as environment variables, in OFFICE_WORKSPACE_DIR.
 
 ## The variables every script gets
@@ -91,11 +92,11 @@ Run the draft with the office's real runner, the same one that will run it later
 2. every \`start\` script, one by one in the order of \`needs\`: run it until it is ready, check that the app really works (open its URL or call it), then \`office-tasks env stop <id>\`
 3. \`cleanup\`
 4. \`setup\` again (idempotency)
-5. \`cleanup\` again
+5. \`cleanup\` again, last: the office publishes only when the last cleanup run ended after the last setup run, so that the draft environment is left clean
 
 Any change to any file of the draft makes the earlier test runs count for nothing: the office compares the content of the draft with the content each run used. So the last full pass must be on the final content. If something can't be tested (a required service, Docker or a VPN isn't running, a secret is missing), ask the user in this task and do not publish.
 
-When everything passed, publish: \`office-tasks env publish ${i.draftDir}\`. The office refuses it and says which scripts lack a passing run on the current content. Do not change settings or the repositories' files yourself.
+When everything passed, publish: \`office-tasks env publish ${i.draftDir}\`. The office refuses it and says which scripts lack a passing run on the current content (a start script must have reached its \`ready\` pattern), or that the cleanup did not run last. Do not change settings or the repositories' files yourself.
 
 ## Cleaner instructions (propose, do not apply)
 

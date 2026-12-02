@@ -3,12 +3,13 @@
 // is gated on passing test runs of exactly that content. The status of a project's scripts is derived from
 // the files and the settings whenever it is read, so a generation that died never leaves it "generating".
 
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { EnvProposal, ProjectEnvState, ProjectEnvStatus } from '../../../../shared/kanban/env.js';
 import type { KanbanCaller } from '../../registry.js';
 import { taskDefaults } from '../../create.js';
 import { INSTRUCTIONS_MAX } from '../../settings.js';
+import { putOfficeFile } from '../../officefile.js';
 import { grantDir } from '../../uploads.js';
 import type { EnvCore } from './core.js';
 import { generationPrompt } from './prompt.js';
@@ -16,6 +17,9 @@ import { contentHash, projectScripts, publishScripts, readDraftSet, readProjectR
 
 /** The draft folder of a generation task. */
 export const draftDirOf = (filesDir: string, taskId: number) => path.join(grantDir(filesDir, taskId), 'env-draft');
+
+/** The file in the generation task's grant folder that holds its whole prompt (the description only points at it). */
+export const generationFileOf = (filesDir: string, taskId: number) => path.join(grantDir(filesDir, taskId), 'env-generation.md');
 
 export class EnvGenerator {
   /** One change of a project's generation at a time. */
@@ -134,7 +138,9 @@ export class EnvGenerator {
       flags: { descriptionLocked: true },
     });
     const draftDir = draftDirOf(ctx.filesDir, task.id);
-    const description = generationPrompt({
+    // The prompt carries the project's instructions, which a visitor of the office must not read through the task's description:
+    // it goes to a file in the task's own folder and the description only points at it. The file exists before the task starts.
+    const prompt = generationPrompt({
       projectName: def.name,
       instructions: ps.environmentInstructions,
       draftDir,
@@ -145,7 +151,17 @@ export class EnvGenerator {
         repos: repos.map((r) => ({ id: r.id, name: r.name, instructions: (r.instructions ?? '').slice(0, 6000) })),
       },
     });
-    ctx.repo.updateTask(task.id, { description: description.slice(0, 100_000) });
+    const file = generationFileOf(ctx.filesDir, task.id);
+    try {
+      mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      if (!putOfficeFile(file, prompt)) throw new Error('the file could not be written');
+    } catch (e) {
+      ctx.repo.deleteTask(task.id);
+      return `The instructions for the scripts could not be written to ${file}: ${(e as Error).message}`;
+    }
+    ctx.repo.updateTask(task.id, {
+      description: `This task makes the scripts that set up, run and clean up a task's environment in ${def.name}. Read ${file} now and follow it exactly.`,
+    });
     this.save(project, { genTaskId: task.id, genHash: h, proposal: undefined });
     ctx.repo.appendEvent(task.id, 'created', { by: who.name, via: 'environment scripts' });
     ctx.taskChanged(task.id);
@@ -173,6 +189,13 @@ export class EnvGenerator {
       const r = core.runner.lastRun(taskId, s.id);
       return !(r && r.hash === hash && (s.kind === 'start' ? r.reachedReady : r.status === 'ok'));
     });
+    // The draft environment must have been cleaned last: the cleanup's passing run ended after the setup's.
+    const setupRun = core.runner.lastRun(taskId, set.manifest.scripts.find((s) => s.kind === 'setup')!.id);
+    const cleanup = set.manifest.scripts.find((s) => s.kind === 'cleanup')!;
+    const cleanupRun = core.runner.lastRun(taskId, cleanup.id);
+    if (!lacking.length && !((cleanupRun?.endedAt ?? 0) > (setupRun?.endedAt ?? Infinity))) {
+      return `Not published: the last cleanup run must end after the last setup run (the draft environment is cleaned last). Run ${cleanup.id} again with office-tasks env run --draft ${dir} ${cleanup.id}.`;
+    }
     if (lacking.length) {
       return `Not published: these scripts have no passing test run on the content as it is now: ${lacking.map((s) => `${s.id} (${s.kind === 'start' ? 'run it until it is ready' : 'run it until it ends ok'})`).join(', ')}. Run them with office-tasks env run --draft ${dir} <id> (any change to any file of the draft makes all earlier runs count for nothing).`;
     }

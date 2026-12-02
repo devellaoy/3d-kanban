@@ -18,7 +18,7 @@ export interface EnvScript {
   /** A bare file name in the scripts folder (no path). */
   file: string;
   label: string;
-  /** A `start` script is ready once its output matches `log` (a regular expression), or fails after `timeoutSec`. */
+  /** Required for a `start` script: it is ready once its output matches `log` (a regular expression), or fails after `timeoutSec`. */
   ready?: { log: string; timeoutSec: number };
   /** Where the app can be opened; may use the OFFICE_* variables written as ${NAME}. */
   url?: string;
@@ -61,6 +61,7 @@ function parseManifest(raw: unknown): EnvManifest {
     if (typeof file !== 'string' || !file || file.length > 100 || /[\\/\0]/.test(file) || file.includes('..') || file.startsWith('.')) bad(`${at}: file must be a bare file name`);
     if (typeof s.label !== 'string' || !s.label.trim() || s.label.length > ENV_LIMITS.label) bad(`${at}: label must be 1 to ${ENV_LIMITS.label} characters`);
     const out: EnvScript = { id: sid as string, kind: kind as EnvScriptKind, file: file as string, label: s.label as string };
+    if (kind === 'start' && s.ready === undefined) bad(`${at}: a start script needs ready (the log line that shows the app is up): without it nobody can tell the test saw the app come up`);
     if (s.ready !== undefined) {
       if (kind !== 'start') bad(`${at}: only a start script has ready`);
       const r = s.ready as Obj;

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { draftDirOf } from '../src/server/kanban/integrations/env/generate.js';
+import { draftDirOf, generationFileOf } from '../src/server/kanban/integrations/env/generate.js';
 import { projectScripts, readDraftSet, readProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { WHO } from './kanban-integrations-ctx.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
@@ -47,9 +47,15 @@ test('a changed text makes one generation task; saving again does not make anoth
   assert.equal(task.useReview, false);
   assert.equal(task.flags?.descriptionLocked, true);
   assert.equal(task.createdByAccount, 'acc1');
-  assert.match(task.description, /Run it with npm start on port 3000/);
-  assert.ok(task.description.includes(draftDirOf(r.ctx.filesDir, id)));
-  assert.match(task.description, /office-tasks env run --draft/);
+  // The description only points at the prompt, which holds the instructions and lives in the task's own folder.
+  const file = generationFileOf(r.ctx.filesDir, id);
+  assert.ok(task.description.includes(`Read ${file} now`));
+  assert.doesNotMatch(task.description, /npm start/);
+  assert.ok(existsSync(file));
+  const prompt = readFileSync(file, 'utf8');
+  assert.match(prompt, /Run it with npm start on port 3000/);
+  assert.ok(prompt.includes(draftDirOf(r.ctx.filesDir, id)));
+  assert.match(prompt, /office-tasks env run --draft/);
   assert.equal(gen(r).status('app').status, 'generating');
   await save(r, 'Run it with npm start on port 3000');
   assert.deepEqual(r.ctx.started, [id], 'the same text again is no news');
@@ -83,6 +89,14 @@ test('publishing needs passing draft runs on the same content', async (t) => {
   assert.match(String(gen(r).publish(id, 'app', dir)), /setup/);
   r.draft(dir, { tag: 'v2' });
   await testProtocol(r, id, dir);
+  // The draft environment must have been cleaned last: a setup after the last cleanup is refused.
+  const task = r.ctx.repo.getTask(id)!;
+  const set = readDraftSet(dir) as Exclude<ReturnType<typeof readDraftSet>, string>;
+  assert.equal(typeof r.plugin.core.run(task, 'setup', { dir: r.wsDir('gen'), repos: [] }, set), 'object');
+  await r.plugin.core.runner.waitFor(id, 'setup', ['ok'], 5000);
+  assert.match(String(gen(r).publish(id, 'app', dir)), /cleanup run must end after/);
+  r.plugin.core.run(task, 'cleanup', { dir: r.wsDir('gen'), repos: [] }, set);
+  await r.plugin.core.runner.waitFor(id, 'cleanup', ['ok'], 5000);
   // Another task can't publish.
   const other = r.task();
   assert.match(String(gen(r).publish(other.id, 'app', dir)), /Only the generation task/);
