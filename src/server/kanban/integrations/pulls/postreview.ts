@@ -86,6 +86,11 @@ export interface ReviewBodyOpts {
  * has the fence closed, and goes without its pictures when that does not help: see picturesShown.
  */
 export function reviewBody(pr: PrRef, prs: readonly PrRef[], text: string, opts: ReviewBodyOpts = {}): string | undefined {
+  return reviewPost(pr, prs, text, opts)?.body;
+}
+
+/** reviewBody, and whether its pictures' table is in it (`pictures`: how many; 0 when it has none, or had to go without). */
+export function reviewPost(pr: PrRef, prs: readonly PrRef[], text: string, opts: ReviewBodyOpts = {}): { body: string; pictures: number } | undefined {
   const part = ownPart(pr, prs, text, opts.cut);
   if (!part) return undefined;
   const t = postTexts(opts.language);
@@ -94,20 +99,26 @@ export function reviewBody(pr: PrRef, prs: readonly PrRef[], text: string, opts:
   const pics = reviewPictures(pr, prs, text, opts.images, opts.cut);
   const cells = pics.map((i) => ({ head: i.name, body: `![${i.name}](./${opts.ref?.get(i.name) ?? flatName(i)})` }));
   const block = pics.length ? `\n\n${halfWidthTable(Array.from({ length: Math.ceil(cells.length / 2) }, (_, n) => cells.slice(n * 2, n * 2 + 2)))}` : '';
-  const cut = `\n\n${t.cutLong}`;
-  const body = (part.text || t.none) + (opts.cut ? `\n\n${t.cutKept}` : '');
+  // The review's own text, then the lines that say it was cut.
+  let own = part.text || t.none;
+  let said = opts.cut ? `\n\n${t.cutKept}` : '';
   // With pictures, room is kept for a line that closes a code fence the text ends in.
   const room = POST_MAX - top.length - 2 - block.length - (block ? FENCE_ROOM : 0);
-  const kept = `${top}\n\n${body.length > room ? `${body.slice(0, room - cut.length).trimEnd()}${cut}` : body}`;
-  if (!block) return kept;
-  // The table must be Markdown where it lands: inside a code fence (a text cut in one) or a comment the text left open, gh would
-  // rewrite no reference and put every picture, full width, at the end. So the whole is parsed; a fence the text ends in is closed
-  // when that helps, and when nothing does the review goes without its pictures.
-  const closer = openFence(kept);
-  for (const end of closer && closer.length < FENCE_ROOM ? ['', `\n${closer}`] : ['']) {
-    if (picturesShown(`${kept}${end}${block}`) === pics.length) return `${kept}${end}${block}`;
+  if (own.length + said.length > room) {
+    said = `\n\n${t.cutLong}`;
+    own = own.slice(0, room - said.length).trimEnd();
   }
-  return kept;
+  const plain = `${top}\n\n${own}${said}`;
+  if (!block) return { body: plain, pictures: 0 };
+  // The table must be Markdown where it lands: inside a code fence (a text cut in one) or a comment the text left open, gh would
+  // rewrite no reference and put every picture, full width, at the end. So the whole is parsed, and the table's own references must
+  // all be images (the text may have references of its own); a fence the text ends in is closed, before the lines about the cut, when
+  // that helps, and when nothing does the review goes without its pictures.
+  const closer = openFence(own);
+  for (const head of closer && closer.length < FENCE_ROOM ? [plain, `${top}\n\n${own}\n${closer}${said}`] : [plain]) {
+    if (picturesShown(head + block) - picturesShown(head) === pics.length) return { body: head + block, pictures: pics.length };
+  }
+  return { body: plain, pictures: 0 };
 }
 
 /** The characters kept free for the line that closes a code fence. */
@@ -129,7 +140,8 @@ export function openFence(text: string): string {
   for (const line of text.split('\n')) {
     const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (!m) continue;
-    if (!open) open = m[1];
+    // A backtick fence has no backtick after it: "```foo``` is wrong" is a code span, not a fence.
+    if (!open) open = m[1][0] === '`' && m[2].includes('`') ? '' : m[1];
     // Only a fence of the same character, as long or longer, with nothing after it, closes.
     else if (m[1][0] === open[0] && m[1].length >= open.length && !m[2].trim()) open = '';
   }
@@ -191,14 +203,14 @@ export async function postReview(ctx: KanbanContext, project: string, prs: (PrRe
         const write = (body: string) => writeFile(file, body, { encoding: 'utf8', mode: 0o600 });
         const plain = async () => (await write(plainBody), (await board.review(p.number, file, as as Parameters<typeof board.review>[2], account)).trim());
         let url = '';
-        const withPics = pics.length && staged ? reviewBody(p, prs, text, { ...opts, language, ref: staged.ref }) ?? plainBody : plainBody;
-        // No picture would show where the text leaves the table (see reviewBody): then none is attached, or gh would append them full width.
-        if (pics.length && staged && !picturesShown(withPics)) {
+        const withPics = pics.length && staged ? reviewPost(p, prs, text, { ...opts, language, ref: staged.ref }) : undefined;
+        // The body goes without its table where the text would have hidden it (see reviewPost): then nothing is attached either, or gh would append the pictures full width.
+        if (pics.length && staged && !withPics?.pictures) {
           note = 'the pictures could not be attached: the review\'s text would have hidden them';
           pics = [];
         }
         if (pics.length && staged) {
-          await write(withPics);
+          await write(withPics!.body);
           try {
             url = (await board.review(p.number, file, as as Parameters<typeof board.review>[2], account, staged.files)).trim();
           } catch (err) {

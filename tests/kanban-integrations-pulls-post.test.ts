@@ -241,7 +241,7 @@ test('a review that ends inside a code fence has the fence closed before the pic
   const one = (text: string, o: object = {}) => reviewBody(PRS[0], [PRS[0]], text, { images: IMAGES.slice(0, 1), ...o })!;
   for (const body of [one(long), one('Bug.\nPictures: login-after.png\n\n~~~js\nx', { cut: true })]) {
     assert.ok(body.length <= POST_MAX && picturesShown(body) === 1, 'the picture is an image, not code');
-    assert.match(body, /\n(```|~~~)\n\n<table>/);
+    assert.match(body, /\n(```|~~~)\n\n[^\n]+\n\n<table>/, 'the fence closes before the line about the cut');
   }
   // A fence in a list item ends with the item: no closing line is added, which would open a new fence.
   const item = one(`Pictures: login-after.png\n\n- Bug:\n  \`\`\`\n${'  x\n'.repeat(20000)}`);
@@ -251,6 +251,9 @@ test('a review that ends inside a code fence has the fence closed before the pic
   // A fence closes with its own character and length; a closed one needs nothing.
   assert.equal(openFence('a\n~~~~js\nx\n```\ny'), '~~~~');
   assert.equal(openFence('```\nx\n```\n~~~\ny\n~~~'), '');
+  assert.equal(openFence('```foo``` is wrong\n\n```js\nx'), '```', 'a code span opens no fence');
+  // A picture reference of the text's own is not one of the table's: the table stays.
+  assert.ok(one('See ![diagram](./diagram.png).\nPictures: login-after.png').includes('<table>'));
 });
 
 test('GitHub: pictures go as attachments of a conversation comment; without them, or when gh fails, a COMMENT review without the block', { skip: process.platform === 'win32' }, async () => {
@@ -268,6 +271,15 @@ test('GitHub: pictures go as attachments of a conversation comment; without them
     const c = gh.comment(3);
     assert.deepEqual(c.attached, ['login-after.png']);
     assert.ok(c.args.includes('--repo') && c.args.includes('o/web') && /!\[login-after\.png\]\(\.\/login-after\.png\)\n\n<\/td><td width="50%"><\/td><\/tr>\n<\/table>\n\n<!-- review [0-9a-f]{16} -->\n$/.test(c.body));
+    // The text's own picture reference changes nothing: the table is in the body and its picture attached.
+    await postReview(ctx, 'web', [PRS[0]], 'Bug, see ![diagram](./diagram.png).\nPictures: login-after.png', undefined, { images: images as never });
+    const own = gh.comment(3);
+    assert.deepEqual(own.attached, ['login-after.png']);
+    assert.ok(own.body.includes('<td width="50%">\n\n![login-after.png](./login-after.png)'));
+    // A text that would hide the table: a review without it, nothing attached, and a note.
+    const [hid] = await postReview(ctx, 'web', [PRS[0]], 'Bug.\nPictures: login-after.png\n\n<!-- note', undefined, { images: images as never });
+    assert.match(hid.note ?? '', /would have hidden them/);
+    assert.ok(hid.url?.includes('pullrequestreview') && !gh.calls()[3].body.includes('<table>'));
     rmSync(imgDir, { recursive: true, force: true });
   } finally {
     gh.done();
