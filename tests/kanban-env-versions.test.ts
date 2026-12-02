@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { contentHash, hasTaskEnv, projectScripts, readDraftSet, readTaskState, taskScripts, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
+import { contentHash, hasTaskEnv, projectScripts, readDraftSet, readTaskState, removeProjectScripts, taskScripts, writeProjectRecord } from '../src/server/kanban/integrations/env/store.js';
 import { envRig, type EnvRig } from './kanban-env-rig.js';
 
 const wsOf = (r: EnvRig, wt: string) => ({ dir: r.wsDir(wt), repos: [] });
@@ -99,4 +99,20 @@ test('a task that ends with a changed draft never tried is cleaned with the draf
   await r.plugin.lifecycle.reconcile(task.id);
   assert.deepEqual(marks(r, 'cleanup'), ['cleanup:A']);
   assert.equal(hasTaskEnv(r.ctx.filesDir, task.id), false);
+});
+
+test('scripts the project no longer has serve the environment they made until it is cleaned, and set nothing up after that', async (t) => {
+  const r = envRig(t);
+  r.publish();
+  const task = r.task();
+  const { core } = r.plugin;
+  assert.equal(await go(r, task.id, 'setup', 'a'), 'ok');
+  // The environment instructions were emptied.
+  removeProjectScripts(r.ctx.filesDir, 'app');
+  assert.equal(await go(r, task.id, 'app', 'a'), 'ready', 'the environment that exists still runs');
+  assert.equal(await go(r, task.id, 'cleanup', 'a'), 'ok');
+  for (const script of ['setup', 'app']) assert.match(await go(r, task.id, script, 'a'), /no published scripts/, script);
+  assert.equal(marks(r, 'setup').length, 1);
+  assert.equal(core.view(task.id), undefined, 'nothing to run on the tab');
+  assert.equal(core.scripts(task), undefined);
 });

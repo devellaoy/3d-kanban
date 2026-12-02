@@ -7,10 +7,10 @@
 import { appendFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type { EnvRunState, EnvRunStatus, EnvScript } from '../../../../shared/kanban/env.js';
-import { runChanged, runStarting } from './envstate.js';
+import { runChanged, runStarted, runStarting } from './envstate.js';
 import { startScript, type ScriptProcess } from './proc.js';
 import { RunBook } from './runs.js';
-import { contentHash, listTaskEnvIds, resetLog, runDirs, trimLog, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
+import { contentHash, listTaskEnvIds, resetLog, trimLog, readTaskState, taskEnvDir, taskLogFile, updateTaskState, type ScriptSet, type StoredRun } from './store.js';
 
 export interface EnvRunnerDeps {
   filesDir: string;
@@ -43,6 +43,8 @@ export interface EnvRunRequest {
   workspace: string;
   /** The OFFICE_* variables (envParams). */
   params: Record<string, string>;
+  /** The folders it works in besides `workspace`: each repository's worktree (wsDirs). Where a run is, is all of them together. */
+  dirs?: string[];
   /**
    * Awaited once the run is `running` and before its script starts (the setup a start script needs, the apps a
    * cleanup stops first); a string it resolves to is why the run fails then. Only this run has it: the runs a
@@ -65,9 +67,8 @@ interface Live {
   key: string;
   req: EnvRunRequest;
   script: EnvScript;
-  /** The script's process, once it has been asked for; `started`: it really runs (it has a pid). */
+  /** The script's process, once it has been asked for. */
   proc?: ScriptProcess;
-  started?: boolean;
   state: StoredRun;
   stopRequested: boolean;
   /** Why the runner ended it, for the log. */
@@ -79,10 +80,11 @@ interface Live {
 const idle = (): StoredRun => ({ status: 'idle' });
 
 /** Where a run works: its folder AND each repository's (a workspace of several repositories has one folder whichever worktrees are in it). */
-const place = (r: Pick<EnvRunRequest, 'workspace' | 'params'>): string => runDirs(r.workspace, r.params).sort().join('\n');
+const dirsOf = (r: Pick<EnvRunRequest, 'workspace' | 'dirs'>): string[] => [...new Set([r.workspace, ...(r.dirs ?? [])])].sort();
+const place = (r: Pick<EnvRunRequest, 'workspace' | 'dirs'>): string => dirsOf(r).join('\n');
 
 /** A stored run as browsers and agents see it. */
-const publicState = ({ pid: _pid, hash: _hash, reachedReady: _ready, selfEnded: _self, cleaned: _cleaned, ...state }: StoredRun): EnvRunState => state;
+const publicState = ({ pid: _pid, hash: _hash, dirs: _dirs, reachedReady: _ready, selfEnded: _self, cleaned: _cleaned, ...state }: StoredRun): EnvRunState => state;
 
 const DONE: readonly EnvRunStatus[] = ['ok', 'failed', 'stopped'];
 
@@ -135,10 +137,6 @@ export class EnvRunner {
   setClosing(taskId: number, on: boolean): void {
     if (on) this.closing.add(taskId);
     else this.closing.delete(taskId);
-  }
-
-  isClosing(taskId: number): boolean {
-    return this.closing.has(taskId);
   }
 
   /** The task's environment is being given up: nothing starts for it until that is done. */
@@ -231,7 +229,7 @@ export class EnvRunner {
       return `The cleanup of task #${req.taskId}'s environment is running: ${script.id} can start when it has ended`;
     }
     const runId = req.runId ?? this.book.newId();
-    const live: Live = { runId, key, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), logSize: 0 }, stopRequested: false, timers: [], logSize: 0 };
+    const live: Live = { runId, key, req, script, state: { status: 'running', startedAt: Date.now(), workspace: req.workspace, hash: contentHash(req.set), dirs: dirsOf(req), logSize: 0 }, stopRequested: false, timers: [], logSize: 0 };
     this.live.set(key, live);
     resetLog(taskLogFile(this.d.filesDir, req.taskId, script.id));
     this.book.own(req.taskId, script.id, runId);
@@ -346,7 +344,7 @@ export class EnvRunner {
     live.state.logSize = live.logSize;
     this.book.put(live.req.taskId, live.runId, { script: live.script.id, ...publicState(live.state) });
     const setupIds = live.req.set.manifest.scripts.filter((s) => s.kind === 'setup').map((s) => s.id);
-    updateTaskState(this.d.filesDir, live.req.taskId, (s) => runChanged(s, { script: live.script, state: live.state, workspace: live.req.workspace, params: live.req.params, started: !!live.started, setupIds }));
+    updateTaskState(this.d.filesDir, live.req.taskId, (s) => runChanged(s, { script: live.script, state: live.state, workspace: live.req.workspace, setupIds }));
     this.notify(this.tk(live.req.taskId));
     try {
       this.d.onChange(live.req.taskId);
@@ -384,7 +382,7 @@ export class EnvRunner {
       if (typeof r === 'string') return fail(r);
       // One that already runs elsewhere is other code than was asked for (a pull request's front end must not be told it is up on the target branch's API).
       const dep = this.live.get(this.key(req.taskId, need, 'start'));
-      if (dep && place(dep.req) !== place(req)) return fail(`${need} is running from other folders (${runDirs(dep.req.workspace, dep.req.params).join(', ')}): stop it (office-tasks env stop ${need}) and run ${script.id} again`);
+      if (dep && place(dep.req) !== place(req)) return fail(`${need} is running from other folders (${dirsOf(dep.req).join(', ')}): stop it (office-tasks env stop ${need}) and run ${script.id} again`);
       const got = await this.waitFor(req.taskId, need, ['ready', 'ok', 'failed', 'stopped'], this.needTimeoutMs(req.set, need));
       if (live.stopRequested) return;
       // Only a dependency that is up counts (a start script never ends `ok`).
@@ -408,8 +406,9 @@ export class EnvRunner {
       onEnd: (end) => this.ended(live, end),
     });
     live.proc = proc;
-    live.started = proc.pid !== undefined; // no pid: it could not be started (onEnd says why)
     live.state.pid = proc.pid;
+    // Its process runs (no pid: it could not be started, onEnd says why): from now the environment's variables and folder are this run's.
+    if (proc.pid !== undefined) updateTaskState(this.d.filesDir, req.taskId, (s) => runStarted(s, req.workspace, req.params));
     this.changed(live);
     const after = (ms: number, fn: () => void) => void live.timers.push(setTimeout(fn, ms));
     const giveUp = (why: string) => {

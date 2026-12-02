@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runChanged, runStarting, type RunRecord } from '../src/server/kanban/integrations/env/envstate.js';
+import { runChanged, runStarted, runStarting, type RunRecord } from '../src/server/kanban/integrations/env/envstate.js';
 import type { TaskEnvState } from '../src/server/kanban/integrations/env/store.js';
 
 const fresh = (): TaskEnvState => ({ slot: 1, prepared: [], runs: {} });
@@ -10,8 +10,6 @@ const run = (kind: 'setup' | 'start' | 'cleanup', status: RunRecord['state']['st
   script: { id: kind, kind },
   state: { status, hash: 'h1' },
   workspace: '/missing/a',
-  params: { OFFICE_WORKSPACE_DIR: '/missing/a' },
-  started: true,
   setupIds: ['setup'],
   ...more,
 });
@@ -49,11 +47,19 @@ test('a cleanup takes the prepared marks away when it starts; only one that succ
   assert.equal(s.runs.setup.cleaned, true, 'the setup reads idle; its run stays as evidence');
 });
 
-test('only a script that was really started claims the environment\'s variables and folder', () => {
+test('the environment\'s variables and folder are those of the process started last: a run that ends, or never started, claims nothing', () => {
   const s = fresh();
-  runChanged(s, run('setup', 'ok'));
-  runChanged(s, run('setup', 'failed', { workspace: '/missing/b', params: { OFFICE_WORKSPACE_DIR: '/missing/b' }, started: false }));
-  assert.equal(s.workspace, '/missing/a');
-  assert.equal(s.params?.OFFICE_WORKSPACE_DIR, '/missing/a');
+  runStarted(s, '/missing/a', { OFFICE_WORKSPACE_DIR: '/missing/a' });
+  runChanged(s, run('start', 'ready'));
+  // Another worktree is set up while the app of the first one still runs.
+  runStarted(s, '/missing/b', { OFFICE_WORKSPACE_DIR: '/missing/b' });
+  runChanged(s, run('setup', 'ok', { workspace: '/missing/b' }));
+  // The old app is stopped: its end is recorded, the environment stays the last started one's.
+  runChanged(s, run('start', 'stopped'));
+  // A setup that was refused before its process started.
+  runChanged(s, run('setup', 'failed', { workspace: '/missing/c' }));
+  assert.equal(s.workspace, '/missing/b');
+  assert.equal(s.params?.OFFICE_WORKSPACE_DIR, '/missing/b');
+  assert.equal(s.runs.start.status, 'stopped');
   assert.equal(s.runs.setup.status, 'failed', 'the attempt is on record');
 });

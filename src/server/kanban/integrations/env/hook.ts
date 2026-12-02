@@ -4,7 +4,7 @@
 //   {op: 'list'}                          scripts with their states, the variables, the info
 //   {op: 'run', script, draft?, force?, in?}   starts a script (in: another worktree of the caller's, inside its workspace, to run in; (draft: the generation task's draft folder; force: run a setup again
 //                                         in a worktree that is set up already); answers the run's id and the script that was
-//                                         started (a version switch may start another id than the one asked for)
+//                                         started
 //   {op: 'status', script?, runId?}  {op: 'stop', script}  {op: 'logs', script, runId?, from?}  {op: 'show', script, draft?}
 //                                         with a runId, status and logs are THAT run's (its final state stays; its log only while
 //                                         no later run of the script has taken the log file over); without one, the latest run of
@@ -22,7 +22,7 @@ import { readJson, sendJson } from '../util.js';
 import type { EnvCore } from './core.js';
 import type { EnvGenerator } from './generate.js';
 import { taskWorkspace, wsDirs, type EnvWorkspace } from './params.js';
-import { allocateSlot, getInfo, hasTaskEnv, isPrepared, readDraftSet, readLog, readTaskState, runDirs, setInfo, type ScriptSet } from './store.js';
+import { allocateSlot, getInfo, hasTaskEnv, isPrepared, readDraftSet, readLog, setInfo, type ScriptSet } from './store.js';
 
 class Refused extends Error {
   constructor(message: string, readonly status = 400) {
@@ -166,9 +166,10 @@ export function envHook(core: EnvCore, gen: EnvGenerator): KanbanHookHandler {
         const script = scriptOf(use ?? set, b.script);
         const ws = b.in === undefined ? target(who, task) : inWorktree(target(who, task), b.in);
         const have = core.runner.state(task.id, script.id);
-        // The same folders: the workspace, and (a workspace of several repositories has one folder for all of them) each repository's.
-        const params = readTaskState(ctx.filesDir, task.id)?.params;
-        const own = have.workspace === ws.dir && (!params || (runDirs(ws.dir, params).length === wsDirs(ws).length && runDirs(ws.dir, params).every((d) => wsDirs(ws).includes(d))));
+        // The same folders as the run that is there: its workspace AND each repository's (a workspace of several repositories has one
+        // folder whichever worktrees are in it), by that run's own record, not the environment's shared variables.
+        const at = core.runner.lastRun(task.id, script.id)?.dirs ?? (have.workspace ? [have.workspace] : []);
+        const own = have.workspace === ws.dir && at.length === wsDirs(ws).length && at.every((d) => wsDirs(ws).includes(d));
         // A setup that ran for this worktree (with the task's current snapshot) is not run again by every call: the agent says so with force.
         // The answer is this worktree's own and final: `have` may be another worktree's setup, which the caller must not follow.
         if (!use && script.kind === 'setup' && b.force !== true && !(have.status === 'running' && own) && isPrepared(ctx.filesDir, task.id, ws.dir, wsDirs(ws))) {

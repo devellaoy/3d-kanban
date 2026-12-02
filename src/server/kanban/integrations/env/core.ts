@@ -98,7 +98,7 @@ export class EnvCore {
     const latest = project ? projectScripts(fd, project) : undefined;
     // What a run would use now (see scripts()); the snapshot of a task that is gone.
     const cur = task ? this.scripts(task) : undefined;
-    const set = cur?.set ?? snap ?? latest;
+    const set = task ? cur?.set : snap;
     if (!set || (!st && !task)) return undefined;
     const scripts = set.manifest.scripts.map((s) => ({ ...s, run: this.runner.state(taskId, s.id) }));
     const cleanup = scripts.find((s) => s.kind === 'cleanup')?.run ?? { status: 'idle' as const };
@@ -194,15 +194,19 @@ export class EnvCore {
    * version that made it. While the environment is clean (and nothing of it runs) every run takes the newest scripts: the project's
    * published ones, or `draft` (the generation task's). A draft that differs from the frozen snapshot is `foreign`: nothing of it
    * runs but its cleanup, which is how a broken cleanup is fixed (it is tried on the environment as it is; once it passes the
-   * environment is clean and the draft is taken). Reads only; prepare() makes `newest` the snapshot.
+   * environment is clean and the draft is taken). Undefined: there are none (the project has none, and the task no environment
+   * that its old ones are still for). Reads only; prepare() makes `newest` the snapshot.
    */
   scripts(task: Pick<KanbanTask, 'id' | 'project'>, draft?: ScriptSet): TaskScripts | undefined {
     const fd = this.ctx.filesDir;
     const have = taskScripts(fd, task.id);
     const newest = draft ?? projectScripts(fd, task.project);
-    if (!newest || (have && contentHash(have) === contentHash(newest))) return have && { set: have, from: 'snapshot' };
-    if (!have || !(readTaskState(fd, task.id)?.dirty || this.runner.busy(task.id))) return { set: newest, from: 'newest' };
-    return draft ? { set: draft, from: 'foreign' } : { set: have, from: 'snapshot' };
+    const frozen = !!have && (!!readTaskState(fd, task.id)?.dirty || this.runner.busy(task.id));
+    // The project's scripts were taken away: what is left is only for the environment that still exists (its apps, its cleanup).
+    if (!newest) return frozen ? { set: have!, from: 'snapshot' } : undefined;
+    if (have && contentHash(have) === contentHash(newest)) return { set: have, from: 'snapshot' };
+    if (!frozen) return { set: newest, from: 'newest' };
+    return draft ? { set: draft, from: 'foreign' } : { set: have!, from: 'snapshot' };
   }
 
   /** The task's slot, its scripts (see scripts(); the newest become its snapshot here) and variables for a run in `ws`. */
@@ -254,7 +258,7 @@ export class EnvCore {
       const cleanup = p.set.manifest.scripts.find((s) => s.kind === 'cleanup')?.id ?? 'cleanup';
       return `Task #${task.id}'s environment was made with another version of the scripts, which are kept until a cleanup has succeeded: run the cleanup first (office-tasks env run --draft ${p.set.dir} ${cleanup}; your draft's cleanup is tried on the environment as it is), then ${script.id}`;
     }
-    const req: EnvRunRequest = { taskId: task.id, script: scriptId, set: p.set, workspace: ws.dir, params: p.params };
+    const req: EnvRunRequest = { taskId: task.id, script: scriptId, set: p.set, workspace: ws.dir, params: p.params, dirs: wsDirs(ws) };
     if (script.kind === 'start') req.before = () => this.setupFirst(task.id, req, ws);
     return this.runner.run(req);
   }
@@ -265,7 +269,7 @@ export class EnvCore {
     if (prepared()) return undefined;
     const setup = app.set.manifest.scripts.find((s) => s.kind === 'setup');
     if (!setup) return 'The scripts have no setup';
-    const r = this.runner.run({ taskId, script: setup.id, set: app.set, workspace: app.workspace, params: app.params });
+    const r = this.runner.run({ taskId, script: setup.id, set: app.set, workspace: app.workspace, params: app.params, dirs: app.dirs });
     if (typeof r === 'string') return r;
     const got = await this.runner.waitRun(taskId, r.runId, SETUP_WAIT_MS);
     if (got.status !== 'ok') return `The setup ${got.status === 'failed' ? `failed${got.exitCode === undefined ? '' : ` (exit ${got.exitCode})`}` : 'did not finish'}: see its log (office-tasks env logs ${setup.id})`;

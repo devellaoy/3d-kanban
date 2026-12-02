@@ -30,7 +30,8 @@ function rig(t: { after(fn: () => void): void }, scripts: Record<string, [Omit<E
     runner.stopEverything();
     rmSync(root, { recursive: true, force: true });
   });
-  const run = (script: string, params: Record<string, string> = {}, workspace = work) => runner.run({ taskId: 1, script, set, workspace, params });
+  /** `dirs`: the repositories' folders of the run (see EnvRunRequest.dirs). */
+  const run = (script: string, params: Record<string, string> = {}, workspace = work, dirs?: string[]) => runner.run({ taskId: 1, script, set, workspace, params, ...(dirs ? { dirs } : {}) });
   const log = (script: string) => readLog(filesDir, 1, script, 0).text;
   return { runner, run, log, set, filesDir, work, root, changes, wait: (script: string, st: Parameters<EnvRunner['waitFor']>[2], ms = 5000) => runner.waitFor(1, script, st, ms) };
 }
@@ -205,17 +206,17 @@ test('what a start needs must run from the same folders: an API of another workt
   }, { killGraceMs: 200 });
   const target = { OFFICE_REPO_API_DIR: path.join(r.root, 'api-target') };
   const pr = { OFFICE_REPO_API_DIR: path.join(r.root, 'api-pr') };
-  r.run('web', target);
+  r.run('web', target, r.work, [target.OFFICE_REPO_API_DIR]);
   assert.equal((await r.wait('web', ['ready', 'failed'], 30_000)).status, 'ready');
   r.runner.stop(1, 'web');
   await r.wait('web', ['stopped', 'failed'], 30_000);
   // The front end of the pull request, while the target branch's API is still up.
-  r.run('web', pr);
+  r.run('web', pr, r.work, [pr.OFFICE_REPO_API_DIR]);
   assert.equal((await r.wait('web', ['ready', 'failed'], 30_000)).status, 'failed');
-  assert.match(r.log('web'), /api is running from other folders \(.*api-target\): stop it \(office-tasks env stop api\) and run web again/);
+  assert.match(r.log('web'), /api is running from other folders \(.*api-target.*\): stop it \(office-tasks env stop api\) and run web again/);
   r.runner.stop(1, 'api');
   await r.wait('api', ['stopped', 'failed'], 30_000);
-  r.run('web', pr);
+  r.run('web', pr, r.work, [pr.OFFICE_REPO_API_DIR]);
   assert.equal((await r.wait('web', ['ready', 'failed'], 30_000)).status, 'ready');
   assert.match(r.log('api'), /api up from .*api-pr/);
 });
@@ -223,10 +224,11 @@ test('what a start needs must run from the same folders: an API of another workt
 test('setups of one workspace folder with different repository worktrees are two runs, one after the other', async (t) => {
   const r = rig(t, { setup: [{ kind: 'setup' }, 'echo "set up $OFFICE_REPO_APP_DIR" >> "$OFFICE_ENV_DIR/marks"; sleep 0.3'] });
   const OFFICE_ENV_DIR = path.join(r.filesDir, 'env', 'tasks', 'task-1');
-  const a = r.run('setup', { OFFICE_ENV_DIR, OFFICE_REPO_APP_DIR: path.join(r.root, 'app-target') }) as { runId: string };
-  const b = r.run('setup', { OFFICE_ENV_DIR, OFFICE_REPO_APP_DIR: path.join(r.root, 'app-pr') }) as { runId: string };
+  const at = (name: string) => [{ OFFICE_ENV_DIR, OFFICE_REPO_APP_DIR: path.join(r.root, name) }, r.work, [path.join(r.root, name)]] as const;
+  const a = r.run('setup', ...at('app-target')) as { runId: string };
+  const b = r.run('setup', ...at('app-pr')) as { runId: string };
   assert.notEqual(b.runId, a.runId, 'not joined: the other worktree would never be set up');
-  assert.equal((r.run('setup', { OFFICE_ENV_DIR, OFFICE_REPO_APP_DIR: path.join(r.root, 'app-pr') }) as { runId: string }).runId, b.runId, 'the same folders asking again keep their place');
+  assert.equal((r.run('setup', ...at('app-pr')) as { runId: string }).runId, b.runId, 'the same folders asking again keep their place');
   assert.equal((await r.runner.waitRun(1, a.runId, 30_000)).status, 'ok');
   assert.equal((await r.runner.waitRun(1, b.runId, 30_000)).status, 'ok');
   assert.deepEqual(readFileSync(path.join(OFFICE_ENV_DIR, 'marks'), 'utf8').trim().split('\n').map((l) => path.basename(l)), ['app-target', 'app-pr']);

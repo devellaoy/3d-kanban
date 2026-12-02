@@ -5,12 +5,13 @@
 //     the prepared mark of its own folder away until it has succeeded;
 //   - a cleanup that is about to start takes every prepared mark away (it may undo something however it ends);
 //   - only a cleanup that SUCCEEDS makes the environment clean again;
-//   - the environment's variables and folder are those of the last script that was really started.
+//   - the environment's variables and folder are those of the script whose process was started last, taken at that
+//     moment (a run that only waited, was refused or could not be started has made nothing; one that ends claims nothing).
 //
 // While the environment is dirty the task's scripts are frozen (see EnvCore.scripts).
 
 import type { EnvScript } from '../../../../shared/kanban/env.js';
-import { dirsId, runDirs, type StoredRun, type TaskEnvState } from './store.js';
+import { dirsId, type StoredRun, type TaskEnvState } from './store.js';
 
 /** Takes the prepared mark of `workspace` away, or of every workspace. */
 function unprepare(s: TaskEnvState, workspace?: string): void {
@@ -34,13 +35,18 @@ export function runStarting(s: TaskEnvState, kind: EnvScript['kind'], workspace:
   }
 }
 
+/** A script's process was started in `workspace` with the variables `params`: they are the environment's now, what its cleanup gets. */
+export function runStarted(s: TaskEnvState, workspace: string, params: Record<string, string>): void {
+  s.params = params;
+  s.workspace = workspace;
+  s.project ??= params.OFFICE_PROJECT_ID;
+}
+
 export interface RunRecord {
   script: Pick<EnvScript, 'id' | 'kind'>;
+  /** With `dirs`: the folders it works in. */
   state: StoredRun;
   workspace: string;
-  params: Record<string, string>;
-  /** Its process was really started: a run that only waited, was refused or could not be started has made nothing. */
-  started: boolean;
   /** The ids of the setup scripts of the set it ran from. */
   setupIds: string[];
 }
@@ -50,15 +56,10 @@ export function runChanged(s: TaskEnvState, r: RunRecord): void {
   const { kind } = r.script;
   const { status } = r.state;
   s.runs[r.script.id] = { ...r.state };
-  if (r.started) {
-    s.params = r.params;
-    s.workspace = r.workspace;
-  }
-  s.project ??= r.params.OFFICE_PROJECT_ID;
   if (kind === 'setup' && status === 'ok') {
     if (!s.prepared.includes(r.workspace)) s.prepared.push(r.workspace);
     (s.preparedHash ??= {})[r.workspace] = r.state.hash ?? '';
-    const dirs = runDirs(r.workspace, r.params);
+    const dirs = r.state.dirs ?? [r.workspace];
     (s.preparedDirs ??= {})[r.workspace] = { dirs, id: dirsId(dirs) };
   }
   if (kind === 'cleanup' && status === 'ok') {

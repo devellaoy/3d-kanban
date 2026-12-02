@@ -27,6 +27,8 @@ export interface StoredRun extends EnvRunState {
   pid?: number;
   /** contentHash of the script set it ran from. */
   hash?: string;
+  /** The folders it works (worked) in: its workspace and each repository's (a workspace of several repositories has one folder whichever worktrees are in it). */
+  dirs?: string[];
   /** A cleanup ended ok after this setup: the setup's state reads idle, the run stays as the publish gate's evidence. */
   cleaned?: boolean;
   /** A start script that got ready (its status turns `stopped` once it is stopped): what the publish gate asks of it. */
@@ -312,9 +314,6 @@ export function dirsId(dirs: string[]): string {
     }),
   );
 }
-
-/** The folders a run with the variables `params` in `workspace` works in: the workspace and each repository's worktree. */
-export const runDirs = (workspace: string, params: Record<string, string>): string[] => [...new Set([workspace, ...Object.entries(params).filter(([k]) => /^OFFICE_REPO_.+_DIR$/.test(k) && !k.endsWith('_MAIN_DIR')).map(([, v]) => v)])];
 
 /** Whether setup has succeeded in `dir` with the task's CURRENT snapshot, and the folders it was set up in are still the same ones (and, with `dirs`, the ones asked about). */
 export function isPrepared(filesDir: string, taskId: number, dir: string, dirs?: string[]): boolean {

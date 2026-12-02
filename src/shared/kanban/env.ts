@@ -180,7 +180,7 @@ export type EnvClientMsg =
   /** A task's environment; answered with kanban.env. */
   | Req<{ t: 'kanban.env.get'; task: number }>
   /**
-   * Starts a script (async; answered with kanban.env at once). Running the setup is the explicit way to switch to newer project scripts.
+   * Starts a script (async; answered with kanban.env at once).
    * A task whose row is gone can't run anything here (its kept environment's cleanup is `kanban.env.cleanup`).
    */
   | Req<{ t: 'kanban.env.run'; task: number; script: string }>
