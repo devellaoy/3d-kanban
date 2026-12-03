@@ -1,5 +1,5 @@
 // The test before a pull-request review (the request's `uiTest`, which tests a UI, an API or anything else): the pr-review phase's first run, by an implementer-role agent in
-// a fresh worktree of the involved repositories on the target branch of the first pull request tested in each (else the configured base branch; only a starting point: nothing is run there), who tests what the pull requests change (a UI with real browser actions, an API by its endpoints, anything else through its entry point), takes pictures of a UI change at the head into the task's images folder and writes a test report in the task's grant folder (ui-test-report.md; the reply is the
+// a fresh worktree of every git repository of the project (not only those the pull requests are in, so a UI that uses a backend change can be run) on the target branch of the first pull request tested in each (else the configured base branch; only a starting point: nothing is run there), who tests what the pull requests change (a UI with real browser actions, an API by its endpoints and through the project's UIs that use what it changes, anything else through its entry point), takes pictures of a UI change at the head into the task's images folder and writes a test report in the task's grant folder (ui-test-report.md; the reply is the
 // fallback when it left none). The pictures stay with the task (a posted review attaches the ones a finding shows in, postreview.ts); the reviewers read the report.
 // When its turn ends the tester goes home with its worktree, and the review starts by itself (machine event `prUiTested`). Split out of prreview-launch.ts; PrReviews hands it the request and the engine's deps.
 
@@ -8,7 +8,7 @@ import type { FloorDef } from '../../building.js';
 import type { Floor } from '../../floor.js';
 import { nextFreeSeat } from '../../../shared/layout.js';
 import type { DepartureIntent, KanbanPrReviewRequest, KanbanTask } from '../../../shared/kanban/types.js';
-import { repoSources } from '../projects.js';
+import { projectRepos, repoSources } from '../projects.js';
 import { reposText, skillPhase, type ComposeExtra } from './compose.js';
 import type { Live, Via } from './live.js';
 import { queuedOf, type RunEffect } from './machine.js';
@@ -17,7 +17,7 @@ import type { PrReviewDeps } from './prreview-launch.js';
 import { slot, slotPatch } from './slot.js';
 import { typeable } from './turnhold.js';
 import { ensureUiImagesDir, keepUiTestReport, ownUiTestReport, resetUiTestReport, uiImagesDir } from './uitesting.js';
-import { instructionReadDirs, prReviewRepoIds } from './launchdirs.js';
+import { instructionReadDirs } from './launchdirs.js';
 import { grantDir } from '../uploads.js';
 
 const ENGINE: DepartureIntent = { by: 'Kanban', reason: 'engine' };
@@ -33,7 +33,8 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
   const defaults = d.ctx.settings.get().defaults;
   const tool = defaults.tool, model = defaults.model, effort = defaults.effort;
   const adapter = d.adapters[tool];
-  const involved = prReviewRepoIds(def, req.prs);
+  // Every git repository of the project besides the primary, not only those the pull requests are in: the UI that uses a backend change is run from its own worktree.
+  const involved = projectRepos(def).filter((r) => !r.primary && r.kind === 'git').map((r) => r.id);
 
   const prev = slot(task, 'implementer').workerId ? floor.workers.get(slot(task, 'implementer').workerId!) : undefined;
   if (prev) await floor.sendHome(prev.id, 'all', ENGINE);
