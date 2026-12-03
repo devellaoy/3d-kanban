@@ -584,6 +584,8 @@ test('UI testing: the prompts are optional, carry the placeholder where they sho
     assert.ok(placeholders(KANBAN_PROMPT_DEFS[id].text).includes('imagesDir'), id);
   }
   assert.ok(placeholders(KANBAN_PROMPT_DEFS['kanban.uiTesting.review'].text).includes('imageList'));
+  assert.match(KANBAN_PROMPT_DEFS['kanban.uiTesting'].text, /not in the UI's own code but changes what a view of one of the project's UIs shows or does \(a backend, an API/, 'the implementer tests a backend or API change that alters a view');
+  assert.match(KANBAN_PROMPT_DEFS['kanban.pr.uiTest'].text, /test it through that UI too, in a real browser[\s\S]*mark the path NOT TESTED with the reason, not FAILED/, 'the tester tests an API change through the UI that uses it');
   const withIt = ['kanban.implement', 'kanban.review', 'kanban.rereview', 'kanban.fix', 'kanban.resume', 'kanban.pr.fix'] as const;
   for (const id of withIt) assert.ok(placeholders(KANBAN_PROMPT_DEFS[id].text).includes('uiTesting'), id);
   for (const id of ['kanban.plan', 'kanban.replan', 'kanban.investigate', 'kanban.pr.create', 'kanban.implement.folder', 'kanban.pr.conflicts'] as const) assert.ok(!placeholders(KANBAN_PROMPT_DEFS[id].text).includes('uiTesting'), id);

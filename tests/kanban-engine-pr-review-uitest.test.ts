@@ -18,7 +18,7 @@ import { dropUiTestReport, readUiTestReport, storeUiTestReport, uiTestReportPath
 import { uiTestReport } from '../src/server/kanban/engine/prreview-ui.js';
 import { grantDir } from '../src/server/kanban/uploads.js';
 import type { KanbanTask } from '../src/shared/kanban/types.js';
-import { ADA, engineFixture, type EngineFixture, type Rule } from './kanban-engine-fixture.js';
+import { ADA, engineFixture, makeRepo, type EngineFixture, type Rule } from './kanban-engine-fixture.js';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd, stdio: 'pipe' }).toString().trim();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -165,6 +165,19 @@ test('uiTest: a task of its own, the tester first (an implementer in a fresh wor
   checkScreenshots(fx.ctx, 'proj', marks, io);
   await closingsIdle();
   assert.deepEqual(calls, [], 'still nothing: the review request’s uiTest is what keeps them out');
+});
+
+test('uiTest: in a project of two git repositories with a pull request in only one, the tester gets a worktree of both', async (t) => {
+  const api = path.join(mkdtempSync(path.join(tmpdir(), 'kanban-uiapi-')), 'api');
+  makeRepo(api);
+  const fx = await engineFixture({ engine: { prGit: noFetch, restartStaggerMs: 50 }, repos: [{ id: 'api', name: 'api', kind: 'git', dir: api, remote: 'acme/api', primary: false }] });
+  t.after(() => fx.close());
+  fx.setRules([TESTER('Nothing to run.'), MAIN(APPROVED)]);
+  const { id } = await uiReview(fx);
+  await until('the tester to start', () => prompts(fx, /Test what these pull requests change/).length > 0);
+  const prompt = prompts(fx, /Test what these pull requests change/)[0].prompt!;
+  assert.match(prompt, /- `\.\/proj\/`: Proj[^\n]*\n- `\.\/api\/`: api \(acme\/api\)/, 'the workspace has a worktree of each repository, the one with no pull request too');
+  await fx.waitTask(id, inReview, 'the review column', 40_000);
 });
 
 test('uiTest: without a named task it is a review task of its own as any review is, and the review keeps `post`', async (t) => {
