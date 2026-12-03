@@ -348,7 +348,7 @@ export class PrReviews {
   /** An additional reviewer's prompt takes the pull requests' lines the main reviewer's got (kept when it was hired), else works them out again (an office restart in between). */
   private async coExtra(floor: Floor, def: FloorDef, task: KanbanTask, req: KanbanPrReviewRequest, involved: string[]): Promise<ComposeExtra> {
     const kept = this.lines.get(task.id);
-    const heads = kept ? { bases: {}, uiBases: {}, targets: new Set<string>(), fetched: new Map(), checkedOut: new Set<string>() } : await fetchPrHeads(def, req.prs as ReviewedPr[], this.d.git, false, this.d.headsMs);
+    const heads = kept ? { bases: {}, uiBases: {}, fetched: new Map(), checkedOut: new Set<string>() } : await fetchPrHeads(def, req.prs as ReviewedPr[], this.d.git, false, this.d.headsMs);
     const x = this.described(floor, def, req, involved, heads);
     return kept ? { ...x, prs: kept } : x;
   }

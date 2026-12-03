@@ -114,6 +114,8 @@ test('uiTest: a task of its own, the tester first (an implementer in a fresh wor
   assert.ok(prompt.includes(`Save the pictures in ${dir()}`));
   assert.match(prompt, /the pictures that show a fault are attached to its comment there/);
   assert.match(prompt, /git worktree add --detach/);
+  assert.doesNotMatch(prompt, /base-\d|-before\.png|before \(on its target/, 'the tester is not told to take before pictures or to make a worktree of a target');
+  assert.ok(prompt.includes('Take no "before" pictures'));
   const adds = prompt.split('\n').filter((l) => /git worktree add/.test(l));
   assert.ok(adds.length > 0 && adds.every((l) => /git worktree add --detach/.test(l)), 'every worktree it adds is detached');
   assert.doesNotMatch(prompt, /git (checkout|switch) (?!--detach)[\w./-]*(feat|pr-)/, 'it is never told to check a pull request branch out');
@@ -338,14 +340,9 @@ test('uiTest: the tester’s worktree is cut from the target of the first pull r
     throw new Error('the tester never started');
   })();
   assert.match(start.prompt!, /#3 .* it targets release, which your workspace starts from \(origin\/release\)/);
-  // The other pull request targets main: its "before" pictures come from a worktree of main, by the command its line gives.
-  const cmd = /#4 .* it targets main, not release that your workspace starts from: take its "before" pictures in a worktree of its own target, (git worktree add --detach \.\/base-4 origin\/main)/.exec(start.prompt!)?.[1];
-  assert.ok(cmd, start.prompt!);
-  assert.match(start.prompt!, /When its line names another target, put that target in a worktree of its own/);
-  git(wt, ...cmd!.split(' ').slice(1));
-  assert.equal(git(path.join(wt, 'base-4'), 'rev-parse', 'HEAD'), mainTip, 'the second pull request’s pictures start from its own target');
-  assert.ok(!existsSync(path.join(wt, 'base-4', 'release.txt')));
-  git(wt, 'worktree', 'remove', '--force', 'base-4');
+  // The other pull request targets main: its line names the target as information only, with no command to make a worktree of it.
+  assert.match(start.prompt!, /#4 .* it targets main, not release that your workspace starts from/);
+  assert.doesNotMatch(start.prompt!, /base-\d/);
   await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
 });
 

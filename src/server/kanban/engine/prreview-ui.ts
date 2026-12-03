@@ -1,7 +1,5 @@
 // The test before a pull-request review (the request's `uiTest`, which tests a UI, an API or anything else): the pr-review phase's first run, by an implementer-role agent in
-// a fresh worktree of the involved repositories on their configured base branches (so the app starts as it is before the pull
-// requests), who tests what the pull requests change (a UI with real browser actions, an API by its endpoints, anything else through its entry point), takes before and after
-// pictures of a UI into the task's images folder and writes a test report in the task's grant folder (ui-test-report.md; the reply is the
+// a fresh worktree of the involved repositories on the target branch of the first pull request tested in each (else the configured base branch; only a starting point: nothing is run there), who tests what the pull requests change (a UI with real browser actions, an API by its endpoints, anything else through its entry point), takes pictures of a UI change at the head into the task's images folder and writes a test report in the task's grant folder (ui-test-report.md; the reply is the
 // fallback when it left none). The pictures stay with the task (a posted review attaches the ones a finding shows in, postreview.ts); the reviewers read the report.
 // When its turn ends the tester goes home with its worktree, and the review starts by itself (machine event `prUiTested`). Split out of prreview-launch.ts; PrReviews hands it the request and the engine's deps.
 
@@ -76,9 +74,10 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
     const head = got ? `its head is fetched as origin/${got.ref}${byHand ? ` (if that ref is missing: ${byHand})` : ''}`
       : byHand ? `its head is not fetched: ${byHand}`
       : 'its head is not fetched, and the office has no command to give for it: fetch its head branch from origin yourself (git fetch origin <its branch>), then FETCH_HEAD is its head';
-    const target = !p.base ? 'its target branch is not known, so your workspace is on the configured base branch'
+    // The target is information only: the tester tests and photographs the head, never the target.
+    const target = !p.base ? 'its target branch is not known, and your workspace is on the configured base branch'
       : p.base === start ? `it targets ${p.base}, which your workspace starts from (origin/${p.base})`
-      : `it targets ${p.base}, ${start ? `not ${start} that your workspace starts from` : 'and your workspace is on the configured base branch'}: ${start ? '' : 'unless that is the same branch, '}take its "before" pictures in a worktree of its own target, ${heads.targets.has(prKey(p)) ? '' : `git fetch origin ${p.base}, then `}git worktree add --detach ./base-${p.number} origin/${p.base}`;
+      : `it targets ${p.base}${start ? `, not ${start} that your workspace starts from` : ', and your workspace is on the configured base branch'}`;
     return `${prLine(p)} — ${head}; ${target}`;
   };
   const prs = [
