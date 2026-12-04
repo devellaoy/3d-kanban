@@ -418,10 +418,18 @@ test('migration 12 lists each task’s ticket as its primary issue and keeps the
   add.run('UYT-1', 'jira.example.com/browse/UYT-1');
   add.run('ab:contoso/Web#42', null);
   add.run('ab:contoso/Web#43', null);
+  add.run('ab:orgB/Web#42', null);
+  add.run('ab:orgB/Web#42', null);
   const event = db.prepare("INSERT INTO task_events (task_id, at, kind, data) VALUES (?, 1, 'workitem.completed', ?)");
   event.run(7, '{"id":42,"state":"Closed"}');
   event.run(8, '{"id":42,"state":"Closed"}');
   event.run(7, '{"id":42,"org":"x","project":"y","state":"Closed"}');
+  // Tasks 9 and 10: completed as an item of another ticket, which was changed before the upgrade (to orgB's item of the same number).
+  const edited = db.prepare("INSERT INTO task_events (task_id, at, kind, data) VALUES (?, 1, 'edited', ?)");
+  event.run(9, '{"id":42,"state":"Closed"}');
+  edited.run(9, '{"by":"Ada","fields":["ticket"],"ticketWas":"ab:orgA/Web#42"}');
+  event.run(10, '{"id":42,"state":"Closed"}');
+  edited.run(10, '{"by":"Ada","fields":["ticket"],"ticketWas":"UYT-9"}');
   db.prepare("INSERT INTO ticket_bindings (task_id, ticket, site, source, verified_at) VALUES (1, 'UYT-1', 'x.atlassian.net', 's1', 5)").run();
   assert.deepEqual(migrate(db), [12]);
   assert.deepEqual(db.prepare('SELECT task_id, pos, ticket, ticket_url FROM task_tickets').all(), [
@@ -430,6 +438,8 @@ test('migration 12 lists each task’s ticket as its primary issue and keeps the
     { task_id: 6, pos: 0, ticket: 'UYT-1', ticket_url: null },
     { task_id: 7, pos: 0, ticket: 'ab:contoso/Web#42', ticket_url: null },
     { task_id: 8, pos: 0, ticket: 'ab:contoso/Web#43', ticket_url: null },
+    { task_id: 9, pos: 0, ticket: 'ab:orgB/Web#42', ticket_url: null },
+    { task_id: 10, pos: 0, ticket: 'ab:orgB/Web#42', ticket_url: null },
   ]);
   assert.deepEqual(db.prepare('SELECT id, ticket, ticket_url FROM tasks WHERE id > 2').all(), [
     { id: 3, ticket: null, ticket_url: null },
@@ -438,13 +448,19 @@ test('migration 12 lists each task’s ticket as its primary issue and keeps the
     { id: 6, ticket: 'UYT-1', ticket_url: null },
     { id: 7, ticket: 'ab:contoso/Web#42', ticket_url: null },
     { id: 8, ticket: 'ab:contoso/Web#43', ticket_url: null },
+    { id: 9, ticket: 'ab:orgB/Web#42', ticket_url: null },
+    { id: 10, ticket: 'ab:orgB/Web#42', ticket_url: null },
   ]);
   assert.deepEqual(getTicketBinding(db, 1, 'uyt-1'), { ticket: 'UYT-1', site: 'x.atlassian.net', source: 's1' });
-  // An old completion event gets the organization and project of the task's ticket when that is the work item of its number; others stay as they were.
+  // An old completion event gets the organization and project of the ticket the task had then (the first later ticket change's `ticketWas`, else the current one) when that is the work item of its number; others stay as they were.
   assert.deepEqual(db.prepare('SELECT task_id, data FROM task_events ORDER BY id').all().map((e: { task_id: number; data: string }) => [e.task_id, JSON.parse(e.data)]), [
     [7, { id: 42, state: 'Closed', org: 'contoso', project: 'Web' }],
     [8, { id: 42, state: 'Closed' }],
     [7, { id: 42, org: 'x', project: 'y', state: 'Closed' }],
+    [9, { id: 42, state: 'Closed', org: 'orgA', project: 'Web' }],
+    [9, { by: 'Ada', fields: ['ticket'], ticketWas: 'ab:orgA/Web#42' }],
+    [10, { id: 42, state: 'Closed' }],
+    [10, { by: 'Ada', fields: ['ticket'], ticketWas: 'UYT-9' }],
   ]);
   const repo = new KanbanRepository(db);
   assert.deepEqual(repo.getTask(1)!.tickets, [{ key: 'UYT-1', url: 'https://x.test/UYT-1' }]);

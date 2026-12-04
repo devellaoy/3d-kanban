@@ -274,11 +274,14 @@ CREATE INDEX task_tickets_ticket ON task_tickets(ticket);
 INSERT INTO task_tickets (task_id, pos, ticket, ticket_url) SELECT id, 0, trim(ticket), CASE WHEN ticket_url LIKE 'http://%' OR ticket_url LIKE 'https://%' THEN ticket_url END FROM tasks WHERE trim(ticket) <> '';
 -- The mirror columns say what the list says (a blank ticket becomes NULL, a link that is none is dropped).
 UPDATE tasks SET ticket = (SELECT ticket FROM task_tickets WHERE task_id = tasks.id), ticket_url = (SELECT ticket_url FROM task_tickets WHERE task_id = tasks.id) WHERE ticket IS NOT NULL OR ticket_url IS NOT NULL;
--- A completion event from before items were told apart (only \`id\`) gets the organization and project of the task's one ticket, when that was the Azure Boards item of that number.
-UPDATE task_events SET data = json_set(data, '$.org', substr(t.ticket, 4, instr(t.ticket, '/') - 4), '$.project', substr(t.ticket, instr(t.ticket, '/') + 1, instr(t.ticket, '#') - instr(t.ticket, '/') - 1))
-  FROM task_tickets t
-  WHERE t.task_id = task_events.task_id AND task_events.kind = 'workitem.completed' AND json_valid(task_events.data) AND json_extract(task_events.data, '$.org') IS NULL
-    AND t.ticket LIKE 'ab:%/%#%' AND CAST(substr(t.ticket, instr(t.ticket, '#') + 1) AS INTEGER) = json_extract(task_events.data, '$.id');
+-- A completion event from before items were told apart (only \`id\`) gets the organization and project of the ticket the task had when it happened: the \`ticketWas\` of the first later \`edited\` event, else the current primary ticket.
+-- It is stamped only when that ticket is the Azure Boards item of that number. The event history is capped per task, so a trimmed ticket change is not seen: that completion is then judged by the current ticket.
+UPDATE task_events SET data = json_set(data, '$.org', substr(s.ticket, 4, instr(s.ticket, '/') - 4), '$.project', substr(s.ticket, instr(s.ticket, '/') + 1, instr(s.ticket, '#') - instr(s.ticket, '/') - 1))
+  FROM (SELECT e.id AS event_id, COALESCE(
+      (SELECT json_extract(l.data, '$.ticketWas') FROM task_events l WHERE l.task_id = e.task_id AND l.kind = 'edited' AND l.id > e.id AND json_valid(l.data) AND json_extract(l.data, '$.ticketWas') IS NOT NULL ORDER BY l.id LIMIT 1),
+      (SELECT ticket FROM task_tickets WHERE task_id = e.task_id AND pos = 0)) AS ticket
+    FROM task_events e WHERE e.kind = 'workitem.completed' AND json_valid(e.data) AND json_extract(e.data, '$.org') IS NULL) s
+  WHERE s.event_id = task_events.id AND s.ticket LIKE 'ab:%/%#%' AND CAST(substr(s.ticket, instr(s.ticket, '#') + 1) AS INTEGER) = json_extract(task_events.data, '$.id');
 CREATE TABLE ticket_bindings_new (
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   ticket TEXT NOT NULL COLLATE NOCASE,
