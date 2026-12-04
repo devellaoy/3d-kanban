@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BASE_CHOICES_MAX, LatestReads, baseChoice, baseKey, baseQuery, branchLine, branchMoved, liveFits, repoBlocked, withBaseChoice, changesModes, floorOfRepo, httpNeeds, liveFloor, liveRow, prOfRepo, uncommittedNow, repoOfFloor, sortRepos, stepRow, taskRow } from '../src/client/kanban/changesmodel.js';
+import { BASE_CHOICES_MAX, LatestReads, PendingChecks, baseChoice, baseKey, baseQuery, branchLine, branchMoved, liveFits, repoBlocked, withBaseChoice, changesModes, floorOfRepo, httpNeeds, liveFloor, liveRow, prOfRepo, uncommittedNow, repoOfFloor, sortRepos, stepRow, taskRow } from '../src/client/kanban/changesmodel.js';
 import { buildTree, treeOrder } from '../src/client/ui/filetree.js';
 import { FileListState } from '../src/client/kanban/changeslistmodel.js';
 import { parseRepoFloorId, repoFloorId } from '../src/shared/kanban/repofloor.js';
@@ -245,6 +245,19 @@ test('the live view stands in for All changes only when it measures from the def
   assert.equal(liveFits({ head }, info), 'differs');
   // The list was read for another HEAD (a commit or a rebase since): its fork commit says nothing of this one yet.
   assert.equal(liveFits({ head: 'd'.repeat(40), baseCommit: fork }, info), 'unknown');
+  // Two branches on one commit: the same files, but the header would name main and Open PR… would target it under Default (origin/release).
+  const release = { base: 'origin/release', headCommit: head, forkCommit: fork };
+  assert.equal(liveFits({ head, baseCommit: fork, base: 'main', prBase: 'main' }, release), 'differs');
+  assert.equal(liveFits({ head, baseCommit: fork, base: 'a1b2c3d', prBase: 'main' }, release), 'differs');
+  assert.equal(liveFits({ head, baseCommit: fork, base: 'origin/main' }, release), 'differs');
+  assert.equal(liveFits({ head, baseCommit: fork, base: 'release', prBase: 'release' }, release), 'fits');
+  // Said before the list is read again for a moved HEAD: no read would change it.
+  assert.equal(liveFits({ head: 'd'.repeat(40), baseCommit: fork, base: 'main', prBase: 'main' }, release), 'differs');
+  // No branch named on the live side (a worktree measured from its cut commit, or HEAD itself): the commit decides.
+  assert.equal(liveFits({ head, baseCommit: fork, base: 'a1b2c3d' }, release), 'fits');
+  assert.equal(liveFits({ head: fork, baseCommit: fork, base: 'HEAD' }, { base: 'origin/release', headCommit: fork, forkCommit: fork }), 'fits');
+  // A named live branch against a default that is only a commit: not shown to be the same.
+  assert.equal(liveFits({ head, baseCommit: fork, base: 'main', prBase: 'main' }, { base: 'a1b2c3d4e5f6', headCommit: head, forkCommit: fork }), 'differs');
   // Nothing to disagree with: a default the office couldn't work out, no state yet, or a checkout git can't read.
   assert.equal(liveFits({ head, baseCommit: head }, {}), 'fits');
   assert.equal(liveFits({ head, baseCommit: head }, undefined), 'fits');
@@ -267,4 +280,66 @@ test('a read still on its way when everything is forgotten never comes back as t
   const b = r.start('api');
   assert.equal(r.take('api', a), false);
   assert.equal(r.take('api', b), true);
+});
+
+test('a state waiting on its read is served even when the read in flight was another repository’s', async () => {
+  type Watch = { name: string; pending?: string };
+  const a: Watch = { name: 'a', pending: 'a1' };
+  const b: Watch = { name: 'b' };
+  let current: Watch | null = a;
+  let fresh = true;
+  const reads: (() => void)[] = [];
+  const taken: string[] = [];
+  const checks = new PendingChecks<Watch, string>(
+    () => current,
+    () => new Promise<boolean>((done) => reads.push(() => done(fresh))),
+    (w, s) => void taken.push(`${w.name}:${s}`),
+  );
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const answer = async () => {
+    reads.shift()!();
+    await tick();
+  };
+  // A's read starts; the view switches to B; B's state arrives while A's read is still on its way (no second read starts).
+  void checks.run();
+  current = b;
+  b.pending = 'b1';
+  void checks.run();
+  assert.equal(reads.length, 1);
+  // A's answer: nothing of A is taken, and B's waiting state gets a read of its own, then is taken.
+  await answer();
+  assert.deepEqual(taken, []);
+  assert.equal(reads.length, 1);
+  await answer();
+  assert.deepEqual(taken, ['b:b1']);
+  assert.equal(b.pending, undefined);
+  assert.equal(a.pending, 'a1');
+  // A newer state while its read is on its way: read again for that one, the older never taken.
+  b.pending = 'b2';
+  void checks.run();
+  b.pending = 'b3';
+  await answer();
+  assert.deepEqual(taken, ['b:b1']);
+  await answer();
+  assert.deepEqual(taken, ['b:b1', 'b:b3']);
+  // A newer state was taken directly meanwhile (it clears the waiting one): the read's answer brings nothing back.
+  b.pending = 'b4';
+  void checks.run();
+  b.pending = undefined;
+  await answer();
+  assert.deepEqual(taken, ['b:b1', 'b:b3']);
+  assert.equal(reads.length, 0);
+  // A superseded read (a Refresh meanwhile) is read again; and nothing runs once the view is gone.
+  b.pending = 'b5';
+  fresh = false;
+  void checks.run();
+  await answer();
+  assert.deepEqual(taken, ['b:b1', 'b:b3']);
+  fresh = true;
+  await answer();
+  assert.deepEqual(taken, ['b:b1', 'b:b3', 'b:b5']);
+  b.pending = 'b6';
+  current = null;
+  await checks.run();
+  assert.equal(reads.length, 0);
 });

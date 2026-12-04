@@ -234,12 +234,55 @@ export function repoBlocked(info: Pick<KanbanRepoChangesInfo, 'error' | 'headCom
  * origin's, or the branch was rebased since. So it goes by the commits, not the names: 'fits' when
  * the live state measures from the list's fork commit; 'differs' when it doesn't, or that can't be
  * shown (the view then shows the HTTP answer); 'unknown' when the list was read for another HEAD
- * than the live one (a commit or a rebase since): it has to be read again first. A default the office
- * couldn't work out has nothing to disagree with, nor has no live state or one with an error.
+ * than the live one (a commit or a rebase since): it has to be read again first. The same commit is
+ * not enough when the live state names a branch (the one its header shows and Open PR… targets, or
+ * the upstream it is measured against): two branches can sit on one commit, so that branch has to be
+ * the default base too. A default the office couldn't work out has nothing to disagree with, nor has
+ * no live state or one with an error.
  */
-export function liveFits(state: Pick<ChangesState, 'head' | 'baseCommit' | 'error'> | null, info: Pick<KanbanRepoChangesInfo, 'base' | 'headCommit' | 'forkCommit'> | undefined): 'fits' | 'differs' | 'unknown' {
+export function liveFits(state: Pick<ChangesState, 'base' | 'prBase' | 'head' | 'baseCommit' | 'error'> | null, info: Pick<KanbanRepoChangesInfo, 'base' | 'headCommit' | 'forkCommit'> | undefined): 'fits' | 'differs' | 'unknown' {
   if (!state || state.error || !info?.base) return 'fits';
   if (!state.head || !state.baseCommit) return 'differs';
+  const named = state.prBase ?? (state.base && state.base !== 'HEAD' && !isCommit(state.base) ? state.base : undefined);
+  if (named && (isCommit(info.base) || bareBranch(named) !== bareBranch(info.base))) return 'differs';
   if (state.head !== info.headCommit) return 'unknown';
   return info.forkCommit === state.baseCommit ? 'fits' : 'differs';
+}
+
+const bareBranch = (b: string) => b.replace(/^origin\//, '');
+const isCommit = (b: string) => /^[0-9a-f]{7,40}$/.test(b);
+
+/**
+ * The states waiting on a fresh read before they can be taken (liveFits' 'unknown'), one read at a
+ * time: `run()` reads for the watch that is current now and hands its waiting state to `take`, and
+ * starts over when the watch changed meanwhile (the other one's waiting state is then the one to
+ * serve: nothing sends it again), when a newer state came in, or when `read` says its answer was
+ * superseded (false).
+ */
+export class PendingChecks<W extends { pending?: S }, S> {
+  private busy = false;
+
+  constructor(
+    private watch: () => W | null,
+    private read: () => Promise<boolean>,
+    private take: (watch: W, state: S) => void,
+  ) {}
+
+  async run() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      for (;;) {
+        const w = this.watch();
+        const state = w?.pending;
+        if (!w || state === undefined) return;
+        const fresh = await this.read();
+        if (!fresh || this.watch() !== w || w.pending !== state) continue;
+        w.pending = undefined;
+        this.take(w, state);
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
 }

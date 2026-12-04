@@ -377,3 +377,21 @@ test('a rebase while the view is open: the list read before it says nothing, the
   assert.equal(liveFits(rebased, fresh), 'differs');
   assert.ok(!(await get<KanbanRepoChanges>(plugin, `/api/kanban/tasks/${task.id}/changes?repo=proj`)).body.files.some((f) => f.path === 'm.txt'));
 });
+
+test('two branches on one commit: the live list has Default’s files but another branch’s name and pull-request target', async () => {
+  const { ctx, dir, plugin } = setup();
+  const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T', branch: 'feature' });
+  // The base branch is release, which sits on main's commit; the office was opened on main.
+  git(dir, 'branch', 'release', 'main');
+  ctx.repos = (id: string) => (id === 'proj' ? [{ id: 'proj', name: 'proj', kind: 'git' as const, dir, primary: true, baseBranch: 'release' }] : []);
+  git(dir, 'checkout', '-q', 'feature');
+  const listed = (await get<KanbanChangesList>(plugin, `/api/kanban/tasks/${task.id}/changes`)).body.repos[0];
+  const live = await liveState(dir, 'main', { cwd: dir, rel: '' });
+  assert.equal(listed.base, 'release');
+  assert.equal(live.baseCommit, listed.forkCommit);
+  assert.equal(live.base, 'main');
+  assert.equal(live.prBase, 'main');
+  assert.equal(liveFits(live, listed), 'differs');
+  // Measured against release itself, it is Default's.
+  assert.equal(liveFits(await liveState(dir, 'release', { cwd: dir, rel: '' }), listed), 'fits');
+});

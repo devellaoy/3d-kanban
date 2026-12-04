@@ -26,7 +26,7 @@ import { onChangesMessage, plusMinus, renderDiff, renderPreview } from '../ui/ch
 import { getJson } from './api';
 import { BasePicker, saveBase, storedBase } from './changesbase';
 import { httpFooter, liveFooter, paintCommitList, type CommitsDrawn } from './changesfoot';
-import { LatestReads, baseQuery, branchLine, branchMoved, changesModes, httpNeeds, liveFits, liveFloor, liveRow, partsOf, prOfRepo, repoBlocked, repoOfFloor, sortRepos, stepRow, taskRow, uncommittedNow, type ChangeRow, type ChangesMode } from './changesmodel';
+import { LatestReads, PendingChecks, baseQuery, branchLine, branchMoved, changesModes, httpNeeds, liveFits, liveFloor, liveRow, partsOf, prOfRepo, repoBlocked, repoOfFloor, sortRepos, stepRow, taskRow, uncommittedNow, type ChangeRow, type ChangesMode } from './changesmodel';
 import { ChangesFileList } from './changeslist';
 import { holdChangesWatch } from './changeswatch';
 import { kstore } from './store';
@@ -81,7 +81,19 @@ export class ChangesView {
   private repoId = '';
   private mode: ChangesMode = 'all';
   private live: { workerId: string; floor: string | undefined; state: ChangesState | null; pending?: ChangesState; release: () => void } | null = null;
-  private rechecking = false;
+  /** Reads the repository list again for a live state waiting on it (its HEAD isn't the list's), then takes or drops that state by it. */
+  private checks = new PendingChecks(
+    () => (this.destroyed ? null : this.live),
+    async () => {
+      const seq = this.seq;
+      const list = await getJson<KanbanChangesList>(`${this.base()}/changes`).catch(() => null);
+      // A Refresh meanwhile: the list has to be one read after it.
+      if (seq !== this.seq) return false;
+      if (list) this.changes = { ...list, repos: sortRepos(list.repos) };
+      return true;
+    },
+    (_live, state: ChangesState) => this.onMsg({ t: 'changes', state }, true),
+  );
   private whole = new Map<string, KanbanRepoChanges | string>();
   private commits = new Map<string, KanbanCommitList | string>();
   /** Live: how many files the worktree has uncommitted against HEAD (git status only). */
@@ -525,29 +537,6 @@ export class ChangesView {
     this.o.net.send({ t: 'changes.diff', workerId: live.workerId, path: row.path, repo: live.floor });
   }
 
-  /** Reads the repository list again for the live state waiting on it, and takes or drops that state by it. */
-  private async recheck() {
-    if (this.rechecking) return;
-    this.rechecking = true;
-    try {
-      for (;;) {
-        const live = this.live;
-        const state = live?.pending;
-        const seq = this.seq;
-        if (this.destroyed || !live || !state) return;
-        const list = await getJson<KanbanChangesList>(`${this.base()}/changes`).catch(() => null);
-        if (this.destroyed || this.live !== live) return;
-        // A Refresh, or a newer state, meanwhile: the list has to be the one read after them.
-        if (seq !== this.seq || live.pending !== state) continue;
-        if (list) this.changes = { ...list, repos: sortRepos(list.repos) };
-        live.pending = undefined;
-        return this.onMsg({ t: 'changes', state }, true);
-      }
-    } finally {
-      this.rechecking = false;
-    }
-  }
-
   private onMsg(msg: ServerMsg, checked = false) {
     const live = this.live;
     if (this.destroyed || !live) return;
@@ -558,7 +547,7 @@ export class ChangesView {
       const fit = liveFits(msg.state, this.info());
       if (fit === 'unknown' && !checked) {
         live.pending = msg.state;
-        return void this.recheck();
+        return void this.checks.run();
       }
       if (fit !== 'fits') {
         this.unfit.add(this.repoId);
@@ -566,6 +555,8 @@ export class ChangesView {
       }
       const moved = branchMoved(live.state, msg.state);
       live.state = msg.state;
+      // An older state still waiting on its read is no news any more.
+      live.pending = undefined;
       // The checkout changed: what was read over HTTP for this repository is old now. It stays on screen
       // until the fresh answer is in (the commit picked, too, is checked against the new list); the
       // count goes by the live flags meanwhile. The commits only when the branch moved.
