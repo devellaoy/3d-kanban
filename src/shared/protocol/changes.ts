@@ -57,6 +57,8 @@ export interface ChangesState {
   subject?: string;
   /** The checkout's HEAD commit, so the task's Changes view notices an amend or a rebase. */
   head?: string;
+  /** The commit the files are measured from (the merge base with `base`, or HEAD itself): the task's Changes view checks it against its own base. */
+  baseCommit?: string;
   files: ChangedFile[];
   /** Files left out because there were more than the office lists. */
   more: number;
