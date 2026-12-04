@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { keptHolds, keptTaskOf } from './kept-worktrees.js';
 import { WORKSPACE_FILES, Worktrees, describeWork, gitError } from './worktrees.js';
 import { LEGACY_WORKTREES_DIR, officeOfWorktree, realish, worktreeDir, worktreeHomes } from './worktree-home.js';
 
@@ -97,6 +98,9 @@ export async function prune(argv: string[]): Promise<number> {
     if (w.repos?.length) ownerOfPath.set(path.normalize(path.dirname(w.worktree.path)), w.name ?? 'a worker');
   }
 
+  // A pull-request review's task keeps its worktrees for its Environment tab: the task, not a worker, holds them.
+  const holds = keptHolds(dir);
+  const heldWhy = (taskId: number) => `kept for task #${taskId}'s environment: finish or archive the task to remove it`;
   const trees = new Worktrees(dir);
   const { worktrees, branches, strays, elsewhere } = await trees.list();
   /** Workspaces a worktree was just taken out of: gone too once nothing but the brief is left. */
@@ -128,6 +132,11 @@ export async function prune(argv: string[]): Promise<number> {
     if (wt.office) withWorktree.add(wt.office);
     const ref = { path: wt.path, branch: wt.branch ?? wt.head };
     const label = wt.branch ?? `${wt.path} (detached)`;
+    const holder = keptTaskOf(holds, worktreeDir(dir, wt.path));
+    if (holder !== undefined) {
+      keep(label, heldWhy(holder));
+      continue;
+    }
     const owner = (wt.branch && ownerOfBranch.get(wt.branch)) || ownerOfPath.get(path.normalize(wt.path));
     if (owner) {
       keep(label, `${owner}'s — send ${owner} home from the office to clean it up`);
@@ -150,6 +159,11 @@ export async function prune(argv: string[]): Promise<number> {
       keep(branch, `checked out at ${abs}`);
       continue;
     }
+    const holder = keptTaskOf(keptHolds(office), abs);
+    if (holder !== undefined) {
+      keep(branch, `${heldWhy(holder)}, in ${abs}`);
+      continue;
+    }
     const owner = savedWorkers(office).find((w) => w.worktree?.branch === branch || w.repos?.some((r) => r.branch === branch));
     if (owner) {
       const name = owner.name ?? 'a worker';
@@ -166,6 +180,11 @@ export async function prune(argv: string[]): Promise<number> {
   }
   for (const branch of branches) {
     if (withWorktree.has(branch)) continue;
+    const heldBranch = holds.find((h) => h.branches.includes(branch));
+    if (heldBranch) {
+      keep(branch, heldWhy(heldBranch.taskId));
+      continue;
+    }
     const owner = ownerOfBranch.get(branch);
     if (owner) {
       keep(branch, `${owner}'s — its worktree is gone, but the office still lists the worker`);
@@ -179,6 +198,11 @@ export async function prune(argv: string[]): Promise<number> {
     await drop(branch, work ? `${work} (forced); its worktree was already gone` : 'branch only, its worktree was already gone', () => trees.remove({ branch }, 'all'));
   }
   for (const rel of [...strays, ...[...emptied].filter((e) => !strays.includes(e) && workspaceLeft(worktreeDir(dir, e)) === 'empty')]) {
+    const holder = keptTaskOf(holds, worktreeDir(dir, rel));
+    if (holder !== undefined) {
+      keep(rel, heldWhy(holder));
+      continue;
+    }
     const owner = ownerOfPath.get(path.normalize(rel));
     if (owner) {
       keep(rel, `${owner}'s folder`);

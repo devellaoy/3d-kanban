@@ -638,3 +638,22 @@ test('unbuiltWorkspaces names the linked workspace packages whose main is not ma
   assert.doesNotMatch(workerReposText(info, dir, 'proj'), /build its workspace/);
   assert.deepEqual(unbuiltWorkspaces(path.join(dir, 'nowhere')), []);
 });
+
+test('prune keeps a worktree a task keeps for its environment (a pull-request review), and says which task, even with --force', async (t) => {
+  const { dir } = fixture(t);
+  const made = new Worktrees(dir).create('pip-11');
+  if (typeof made === 'string') return assert.fail(made);
+  const kept = path.join(dir, '.agent-office', 'kanban', 'env', 'kept');
+  mkdirSync(kept, { recursive: true });
+  writeFileSync(path.join(kept, '77.json'), JSON.stringify({ kind: 'reviewer', project: 'proj', dir, worktree: { path: made.path, branch: made.branch } }));
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => void lines.push(a.join(' '));
+  try {
+    assert.equal(await prune([dir, '--force']), 0);
+  } finally {
+    console.log = log;
+  }
+  assert.ok(existsSync(path.join(dir, made.path, 'a.txt')));
+  assert.match(lines.join('\n'), /kept\s+office\/pip-11\s+kept for task #77's environment/);
+});
