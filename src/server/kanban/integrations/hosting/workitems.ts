@@ -92,15 +92,10 @@ function once(marks: WorkItemMarks, key: string, job: () => Promise<Outcome>, ga
 /** A work item's identity: its number alone is not unique across organizations and projects. */
 const itemId = (w: WorkItemRef) => `${w.org}/${w.project}#${w.id}`.toLowerCase();
 
-/**
- * Whether a stored completion is this item's. An old event has only `id`: it counts when no other item of the task
- * has that number (so tasks completed before the upgrade are not completed again), and for none of them otherwise.
- */
-function completedBy(data: unknown, item: WorkItemRef, items: WorkItemRef[]): boolean {
+/** Whether a stored completion is this item's: it carries the whole identity (migration 12 stamped the old ones). */
+function completedBy(data: unknown, item: WorkItemRef): boolean {
   const d = data as { id?: unknown; org?: unknown; project?: unknown } | null;
-  if (d?.id !== item.id) return false;
-  if (typeof d.org !== 'string') return items.filter((w) => w.id === item.id).length === 1;
-  return itemId({ org: d.org, project: String(d.project), id: item.id }) === itemId(item);
+  return d?.id === item.id && typeof d.org === 'string' && typeof d.project === 'string' && itemId({ org: d.org, project: d.project, id: item.id }) === itemId(item);
 }
 
 /** The tasks of `project` with a work item for a ticket, against the pull requests the board lists now. */
@@ -122,7 +117,7 @@ export function checkWorkItems(ctx: KanbanContext, project: string, pulls: Pick<
         // Per work item: the completion is recorded with the item's organization, project and id.
         const key = `${task.id}:complete:${itemId(item)}`;
         if (marks.done.has(key)) continue;
-        if (ctx.repo.listEvents(task.id).some((e) => e.kind === COMPLETED_EVENT && completedBy(e.data, item, items))) {
+        if (ctx.repo.listEvents(task.id).some((e) => e.kind === COMPLETED_EVENT && completedBy(e.data, item))) {
           marks.done.add(key);
           continue;
         }

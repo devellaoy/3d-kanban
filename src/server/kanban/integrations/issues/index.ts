@@ -322,10 +322,10 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
     if (tooManyTickets([{ key }, ...more.map((k) => ({ key: k }))])) return TOO_MANY_TICKETS;
     // Any of the request's issues may have its task already (the primary looked up first); only a hit on the primary may start it.
     // Not async: the lookup and what follows it must not give another request a turn in between.
-    const answerExisting = (): { result: IssueTaskResult } | Promise<{ result: IssueTaskResult }> | undefined => {
+    const answerExisting = (primary: string): { result: IssueTaskResult } | Promise<{ result: IssueTaskResult }> | undefined => {
       let existing: KanbanTask | undefined;
       let onPrimary = true;
-      for (const [i, k] of [key, ...more].entries()) {
+      for (const [i, k] of [primary, ...more].entries()) {
         existing = ctx.repo.findTaskByTicket(project, k);
         if (existing) { onPrimary = i === 0; break; }
       }
@@ -341,13 +341,14 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
         return { result: { taskId: id, existed: true, ...(failed ? { startError: failed } : { started: true }) } };
       });
     };
-    const found = answerExisting();
+    const found = answerExisting(key);
     if (found) return found;
     let issue = find(project, key) ?? (await browsing.load(project, key));
     if (!issue && opts.refresh !== false) issue = (await refresh(project)).items.find((i) => i.key === key);
     if (!issue) return `${key} isn't among the project's issues (any more)`;
     // The lookup above awaited: someone may have made one of the issues' tasks meanwhile (createBoardTask is synchronous up to creating it).
-    const raced = answerExisting();
+    // The task is made with the key the source answered with, which may differ from the one asked for.
+    const raced = answerExisting(issue.key);
     if (raced) return raced;
     if (opts.task) {
       const form = opts.task;

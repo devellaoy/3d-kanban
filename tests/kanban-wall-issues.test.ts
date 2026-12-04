@@ -399,6 +399,22 @@ test('a request that awaits the issue answers the task another request made for 
   assert.equal(ctx.repo.listTasks('app').length, 1, 'no second task for the issue');
 });
 
+test('a key the source answers with instead of the requested one: the task of the answered key is the one answered', async () => {
+  const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
+  ctx.settings.setProject('app', { issueSources: [{ id: 's', kind: 'github-repo', repos: ['o/app'], filters: {} }] as IssueSourceConfig[] });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  // Asked for #1, the source answers with #2 (a moved issue).
+  const issues = createIssues(ctx, { gh: async () => (await gate, ghList('o/app', 2).slice(1, -1)) });
+  const c = client();
+  const first = issues.plugin.ws!['kanban.issues.createTask']!(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: 'gh:o/app#1', task: { title: 'A' } } as never);
+  const other = await createIntegrationTask(ctx, { project: 'app', title: 'B', description: '', ticket: 'gh:o/app#2' }, WHO);
+  release();
+  await first;
+  assert.deepEqual(c.got.at(-1), { t: 'kanban.ok', taskId: other.task.id, existed: true });
+  assert.equal(ctx.repo.listTasks('app').length, 1, 'no second task for the answered key');
+});
+
 test('the board is built once until its cards may change, and follows tasks made, retitled or deleted', async (t) => {
   const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
   ctx.settings.setProject('app', { issueSources: [{ id: 's', kind: 'github-repo', repos: ['o/app'], filters: {} }] as IssueSourceConfig[] });

@@ -274,6 +274,11 @@ CREATE INDEX task_tickets_ticket ON task_tickets(ticket);
 INSERT INTO task_tickets (task_id, pos, ticket, ticket_url) SELECT id, 0, trim(ticket), CASE WHEN ticket_url LIKE 'http://%' OR ticket_url LIKE 'https://%' THEN ticket_url END FROM tasks WHERE trim(ticket) <> '';
 -- The mirror columns say what the list says (a blank ticket becomes NULL, a link that is none is dropped).
 UPDATE tasks SET ticket = (SELECT ticket FROM task_tickets WHERE task_id = tasks.id), ticket_url = (SELECT ticket_url FROM task_tickets WHERE task_id = tasks.id) WHERE ticket IS NOT NULL OR ticket_url IS NOT NULL;
+-- A completion event from before items were told apart (only \`id\`) gets the organization and project of the task's one ticket, when that was the Azure Boards item of that number.
+UPDATE task_events SET data = json_set(data, '$.org', substr(t.ticket, 4, instr(t.ticket, '/') - 4), '$.project', substr(t.ticket, instr(t.ticket, '/') + 1, instr(t.ticket, '#') - instr(t.ticket, '/') - 1))
+  FROM task_tickets t
+  WHERE t.task_id = task_events.task_id AND task_events.kind = 'workitem.completed' AND json_valid(task_events.data) AND json_extract(task_events.data, '$.org') IS NULL
+    AND t.ticket LIKE 'ab:%/%#%' AND CAST(substr(t.ticket, instr(t.ticket, '#') + 1) AS INTEGER) = json_extract(task_events.data, '$.id');
 CREATE TABLE ticket_bindings_new (
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   ticket TEXT NOT NULL COLLATE NOCASE,
