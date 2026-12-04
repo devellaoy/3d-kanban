@@ -46,9 +46,8 @@ export class EnvLifecycle {
   release(taskId: number): Promise<string | undefined> {
     return this.core.release(taskId, async () => {
       while (this.chains.has(taskId)) await this.chains.get(taskId);
-    }).then(async (project) => {
+      // Still inside the release: no run may start in a kept worktree that is going, and the view pushed after it has no folder to run in.
       await this.core.kept.dropKept(taskId);
-      return project;
     });
   }
 

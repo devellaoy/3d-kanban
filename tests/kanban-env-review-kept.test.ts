@@ -403,3 +403,33 @@ test('a leftover\'s removal that a succeeding cleanup starts in the background e
   await kept.dropKept(task.id);
   assert.equal(readKept(fx.ctx.filesDir, task.id), undefined);
 });
+
+test('a release removes the kept worktree while runs are still refused, and the view after it has no folder to run in', { skip }, async (t) => {
+  const { fx, env } = await office(t, fetched);
+  prBranch(fx.dir, 3);
+  fx.setRules([MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude' }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  const id = got.taskId;
+  const task = await fx.waitTask(id, inReview, 'the review column', 40_000);
+  await until('the reviewer\'s worktree to be kept', () => readKept(fx.ctx.filesDir, id)?.kind === 'reviewer');
+  const ws = env.core.browserWorkspace(task);
+  assert.ok(typeof ws === 'object');
+  const dir = (ws as { dir: string }).dir;
+  // What a Run from another window gets while the worktree is being removed.
+  const drop = env.core.kept.dropKept.bind(env.core.kept);
+  let during: unknown;
+  env.core.kept.dropKept = async (taskId, kind) => {
+    during = { releasing: env.core.runner.isReleasing(taskId), run: env.core.run(task, 'setup', ws as never) };
+    await drop(taskId, kind);
+  };
+  await env.lifecycle.release(id);
+  assert.deepEqual([(during as { releasing: boolean }).releasing, typeof (during as { run: unknown }).run], [true, 'string'], JSON.stringify(during));
+  assert.ok(!existsSync(dir), 'the worktree is gone');
+  assert.equal(readKept(fx.ctx.filesDir, id), undefined);
+  assert.ok(!existsSync(path.join(fx.ctx.filesDir, 'env', 'tasks', `task-${id}`)), 'no run took the slot again');
+  const view = env.core.view(id);
+  assert.equal(view?.runsIn, undefined);
+  assert.ok(!view?.runnable);
+});
