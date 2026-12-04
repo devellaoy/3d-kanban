@@ -9,11 +9,13 @@ import { openReviewPicker } from '../../kanban/prpicker';
 import { openClose } from './close';
 import { labelButton, labelChip } from './labels';
 import { nodes, railButton, railStack, REVIEW_BADGE } from './pieces';
+import { openSubmitReview, ownPull } from './review';
 import { pullContext, pullVars, reviewPrompt, type BoardActions } from './prompts';
 import { unresolvedCount } from './timeline-model';
 
 // The PR window's rail and footer: what is known of the pull request (its worker, review, size, labels)
-// and the ways to hand it to a worker; closing and merging it stand in the footer.
+// and the ways to hand it to a worker; closing it, submitting your
+// own GitHub review of it and merging it stand in the footer.
 
 export interface PullSide {
   it: GhPull;
@@ -88,12 +90,15 @@ export function pullRail(s: PullSide): Node[] {
   ];
 }
 
-/** The footer's right side: closing it (quiet) and the one primary, Merge (plain while conflicts stand: fixing them comes first). */
+/** The footer's right side: closing it (quiet), your own GitHub review of it ("Submit review": the rail's "Review" is a worker's) and the one primary, Merge (plain while conflicts stand: fixing them comes first). */
 export function pullFooter(s: PullSide): Node[] {
   if (s.it.state !== 'OPEN' || !s.onGitHub) return [];
-  const { it, net } = s;
+  const { it, net, detail } = s;
+  const as = detail?.viewer ? ` as @${detail.viewer}` : '';
+  const reviewTitle = !detail ? 'Loading…' : ownPull(it, detail) ? `Comment on this pull request with a GitHub review${as}; this is your own pull request, so GitHub takes only a comment review` : `Review this pull request on GitHub${as}: approve it, request changes or comment`;
   return [
     btn('Close pull request', { kind: 'quiet-danger', icon: 'git-pull-request-closed', attrs: { title: 'Close this pull request on GitHub without merging it; it asks first', onclick: () => openClose('pull', it, net, s.reload) } }),
+    btn('Submit review', { kind: 'secondary', icon: 'circle-check', attrs: { disabled: !detail, title: reviewTitle, onclick: () => detail && openSubmitReview(it, detail, net, s.reload) } }),
     btn('Merge', { kind: s.conflicts ? 'secondary' : 'primary', icon: 'git-merge', attrs: { disabled: !s.detail, title: s.detail ? 'Open the merge dialog: pick how to merge, see what stands in the way, then merge' : 'Loading…', onclick: s.merge } }),
   ];
 }

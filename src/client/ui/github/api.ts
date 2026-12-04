@@ -4,7 +4,7 @@ import { store } from '../../state';
 import { ghUrl, ghWaiter, namedRepo } from './ghrepo';
 
 // Talking to the office about GitHub: the reads (over HTTP, for the floor you're on), and the
-// answers to what the dialogs asked for over the socket (merged, commented, replied, resolved, closed, labeled).
+// answers to what the dialogs asked for over the socket (merged, reviewed, commented, replied, resolved, closed, labeled).
 
 /** The board windows ask about the floor you're on. */
 function onFloor(url: string): string {
@@ -30,6 +30,8 @@ export async function getText(url: string): Promise<string> {
 
 // Keyed by ghKey (kind, number and repository), not the number alone.
 export const mergeWaiters = new Map<string, (msg: Extract<ServerMsg, { t: 'gh.merged' }>) => void>();
+/** Open submit-review dialogs. */
+export const reviewWaiters = new Map<string, (msg: Extract<ServerMsg, { t: 'gh.reviewed' }>) => void>();
 export const commentWaiters = new Map<string, (msg: Extract<ServerMsg, { t: 'gh.commented' }>) => void>();
 /** Open close dialogs, by "issue:N" or "pull:N". */
 export const closeWaiters = new Map<string, (msg: Extract<ServerMsg, { t: 'gh.closed' }>) => void>();
@@ -40,10 +42,11 @@ export const replyWaiters = new Map<number, (msg: Extract<ServerMsg, { t: 'gh.re
 /** Threads being resolved or reopened, by the thread's id (GhThread.id). */
 export const resolveWaiters = new Map<string, (msg: Extract<ServerMsg, { t: 'gh.resolved' }>) => void>();
 
-/** Main feeds server messages through here so an open merge, close or label dialog or comment box hears back. */
+/** Main feeds server messages through here so an open merge, review, close or label dialog or comment box hears back. */
 export function routePullMessage(msg: ServerMsg) {
   // By repository too, when the reply names one (see ghWaiter).
   if (msg.t === 'gh.merged') ghWaiter(mergeWaiters, 'pull', msg.number, namedRepo(msg))?.(msg);
+  if (msg.t === 'gh.reviewed') ghWaiter(reviewWaiters, 'pull', msg.number, namedRepo(msg))?.(msg);
   if (msg.t === 'gh.commented') ghWaiter(commentWaiters, msg.kind, msg.number, namedRepo(msg))?.(msg);
   if (msg.t === 'gh.closed') ghWaiter(closeWaiters, msg.kind, msg.number, namedRepo(msg))?.(msg);
   if (msg.t === 'gh.labeled') ghWaiter(labelWaiters, msg.kind, msg.number, namedRepo(msg))?.(msg);
