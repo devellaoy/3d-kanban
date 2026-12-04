@@ -40,6 +40,7 @@ test('migration 4 adds tasks.hold, a build that knows 3 refuses the database, an
   assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 4)), [4]);
   assert.equal(db.pragma('user_version', { simple: true }), 4);
   assert.throws(() => migrate(db, MIGRATIONS.slice(0, 3)), /newer than this build/);
+  migrate(db); // the repository reads tables of the later migrations too
   const repo = new KanbanRepository(db);
   const t = repo.createTask({ project: 'web', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'Ada' });
   assert.equal(repo.getTask(t.id)?.hold, undefined);

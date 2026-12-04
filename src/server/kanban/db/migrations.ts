@@ -258,6 +258,32 @@ ALTER TABLE pr_links ADD COLUMN unresolved INTEGER;`),
 ALTER TABLE runs ADD COLUMN panel TEXT;
 ALTER TABLE tasks ADD COLUMN co_reviewers TEXT;`),
   },
+  {
+    version: 12,
+    name: 'task tickets',
+    // The issues a task links to (db/tasktickets.ts): pos 0 is the primary one, mirrored in tasks.ticket / ticket_url, which only tasktickets.ts writes.
+    // ticket_bindings gets one row per (task, ticket) instead of one per task; keys compare without regard to letter case.
+    up: (db) => db.exec(`CREATE TABLE task_tickets (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL,
+  ticket TEXT NOT NULL COLLATE NOCASE,
+  ticket_url TEXT,
+  PRIMARY KEY(task_id, ticket)
+);
+CREATE INDEX task_tickets_ticket ON task_tickets(ticket);
+INSERT INTO task_tickets (task_id, pos, ticket, ticket_url) SELECT id, 0, ticket, ticket_url FROM tasks WHERE ticket IS NOT NULL AND ticket <> '';
+CREATE TABLE ticket_bindings_new (
+  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  ticket TEXT NOT NULL COLLATE NOCASE,
+  site TEXT NOT NULL,
+  source TEXT,
+  verified_at INTEGER NOT NULL,
+  PRIMARY KEY(task_id, ticket)
+);
+INSERT INTO ticket_bindings_new (task_id, ticket, site, source, verified_at) SELECT task_id, ticket, site, source, verified_at FROM ticket_bindings;
+DROP TABLE ticket_bindings;
+ALTER TABLE ticket_bindings_new RENAME TO ticket_bindings;`),
+  },
 ];
 
 /** The schema version this build expects. */

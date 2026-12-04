@@ -317,6 +317,35 @@ test('refreshWall waits a moment, so a run of claims fetches once; a project wit
   assert.equal(calls, 1);
 });
 
+test('an issue that is a task’s second issue already has that task, and a new task may link several', async () => {
+  const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
+  const made = await createIntegrationTask(ctx, { project: 'app', title: 'Two', description: '', ticket: 'gh:o/app#1', tickets: [{ key: 'gh:o/app#2' }] }, WHO);
+  assert.deepEqual(made.task.tickets, [{ key: 'gh:o/app#1' }, { key: 'gh:o/app#2' }]);
+  assert.deepEqual(ctx.repo.ticketTaskIds('app'), new Map([['gh:o/app#1', made.task.id], ['gh:o/app#2', made.task.id]]));
+  const again = await createIntegrationTask(ctx, { project: 'app', title: 'Other', description: '', ticket: 'GH:O/APP#2' }, WHO);
+  assert.equal(again.existed, true);
+  assert.equal(again.task.id, made.task.id);
+  const either = await createIntegrationTask(ctx, { project: 'app', title: 'Other', description: '', ticket: 'gh:o/app#9', tickets: [{ key: 'gh:o/app#2' }] }, WHO);
+  assert.equal(either.task.id, made.task.id, 'any of the keys finds it');
+  assert.equal(ctx.repo.findTaskByTicket('app', 'gh:o/app#9'), undefined);
+});
+
+test('creating a task from an issue answers the task that has it as its second issue, and links the extra issues of a new task', async () => {
+  const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
+  ctx.settings.setProject('app', { issueSources: [{ id: 's', kind: 'github-repo', repos: ['o/app'], filters: {} }] as IssueSourceConfig[] });
+  const issues = createIssues(ctx, { gh: async () => ghList('o/app', 1) });
+  await issues.refresh('app');
+  const c = client();
+  const create = issues.plugin.ws!['kanban.issues.createTask']!;
+  await create(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: 'gh:o/app#1', task: { tickets: [{ key: 'gh:o/app#2' }, { key: 'gh:o/app#1' }] } } as never);
+  const id = (c.got.at(-1) as { taskId: number }).taskId;
+  assert.deepEqual(ctx.repo.getTask(id)!.tickets!.map((x) => x.key), ['gh:o/app#1', 'gh:o/app#2']);
+  // #2 is not among the listed issues, yet it has a task.
+  await create(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: 'gh:o/app#2' } as never);
+  assert.deepEqual(c.got.at(-1), { t: 'kanban.ok', taskId: id, existed: true });
+  assert.equal(ctx.repo.listTasks('app').length, 1);
+});
+
 test('the board is built once until its cards may change, and follows tasks made, retitled or deleted', async (t) => {
   const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
   ctx.settings.setProject('app', { issueSources: [{ id: 's', kind: 'github-repo', repos: ['o/app'], filters: {} }] as IssueSourceConfig[] });

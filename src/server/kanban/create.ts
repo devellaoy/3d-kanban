@@ -2,6 +2,7 @@
 // issue board and agents (POST /office/tasks/create), so the defaults and the bookkeeping can't drift.
 
 import type { KanbanTaskInput } from '../../shared/kanban/protocol.js';
+import { normalizeTickets } from '../../shared/kanban/tickets.js';
 import type { KanbanTask, TaskOverrides } from '../../shared/kanban/types.js';
 import type { KanbanCaller, KanbanContext } from './registry.js';
 import { wallChanged } from './integrations/issues/wall.js';
@@ -53,8 +54,8 @@ export async function createBoardTask(
     title: input.title,
     description: input.description ?? '',
     type: input.type ?? 'implement',
-    ticket: input.ticket,
-    ticketUrl: input.ticketUrl,
+    // The issue the task is made from first, then the ones linked besides it.
+    tickets: normalizeTickets([...(input.ticket ? [{ key: input.ticket, ...(input.ticketUrl ? { url: input.ticketUrl } : {}) }] : []), ...(input.tickets ?? [])]),
     repoIds: input.repoIds ?? null,
     ...taskDefaults(ctx, input.project, input),
     goal: input.goal,

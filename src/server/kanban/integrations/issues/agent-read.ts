@@ -98,7 +98,7 @@ export async function readIssueFor(ctx: KanbanContext, deps: AgentReadDeps, who:
   const bound: Bound = (s, k) => {
     const t = ownTask;
     if (!t?.ticket || t.ticket.toUpperCase() !== k.toUpperCase()) return false;
-    return bindingCovers(getTicketBinding(ctx.repo.db, t.id), t.ticket, s.site);
+    return bindingCovers(getTicketBinding(ctx.repo.db, t.id, t.ticket), t.ticket, s.site);
   };
   /** A task's own ticket is classified as it is, never read as a reference again. */
   const ticketOf = (t: KanbanTask): { key: string; url?: string } | Answer =>

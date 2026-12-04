@@ -551,7 +551,7 @@ test('children and parent of an allowed issue: an open source covers all of them
   assert.deepEqual(rb.issue.parent, { key: 'ZZ-1' });
 });
 
-const binding = (ctx: ReturnType<typeof setup>['ctx'], id: number) => getTicketBinding(ctx.repo.db, id);
+const binding = (ctx: ReturnType<typeof setup>['ctx'], id: number) => { const t = ctx.repo.getTask(id)?.ticket; return t ? getTicketBinding(ctx.repo.db, id, t) : undefined; };
 const bind = (ctx: ReturnType<typeof setup>['ctx'], id: number, ticket: string, site: string) => setTicketBinding(ctx.repo.db, id, { ticket, site, source: 's1' });
 
 test('a task made from a Jira issue stays readable on an open source after the issue leaves the cache, and shows the new status', async () => {

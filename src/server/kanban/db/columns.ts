@@ -1,15 +1,13 @@
 // How a task's fields map to the kanban database's columns, and how values go in and come out:
 // JSON columns are parsed defensively, so a hand-edited row can't take the board down.
 
-/** Each KanbanTask field that has a column of its own in `tasks`, by field name. */
+/** Each KanbanTask field that has a column of its own in `tasks`, by field name. (`ticket` / `ticketUrl` are left out: db/tasktickets.ts writes them with the list.) */
 export const TASK_COLUMNS: Record<string, string> = {
   project: 'project',
   title: 'title',
   description: 'description',
   type: 'type',
   status: 'status',
-  ticket: 'ticket',
-  ticketUrl: 'ticket_url',
   phase: 'phase',
   runState: 'run_state',
   waitingReason: 'waiting_reason',

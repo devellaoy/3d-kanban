@@ -34,6 +34,7 @@ import { KANBAN_EFFORTS, KANBAN_TOOLS, TASK_STATUSES, TASK_TYPES } from './types
 import { Bad, KANBAN_LIMITS, MODEL_RE, PROJECT_ID_RE, bad, bool, deskId, id, isObj, onceKey, list, model, nullableText, oneOf, optInt, optOneOf, optText, project, text, workerId, type Obj, type Req } from './validate.js';
 import { IMPLEMENT_PERMISSIONS, PLAN_PERMISSIONS } from './permissions.js';
 import { PLAN_APPROVALS, REPO_ID_RE, attachmentIds, repoIds, review, tags, taskInput, url, type KanbanTaskInput } from './taskinput.js';
+import { parseTickets, type TaskTicket } from './tickets.js';
 import { moveExtras } from './hold.js';
 import { PR_MODES, type PrMode } from './prs.js';
 import type { LoungeServerMsg } from './lounge.js';
@@ -63,6 +64,8 @@ export interface KanbanTaskPatch {
   description?: string;
   ticket?: string | null;
   ticketUrl?: string | null;
+  /** Replaces the whole list of linked issues (`[]` clears it); the legacy `ticket` / `ticketUrl` change only the primary one. */
+  tickets?: TaskTicket[];
   repoIds?: string[] | null;
   type?: TaskType;
   tool?: KanbanTool;
@@ -224,6 +227,7 @@ function taskPatch(v: unknown): KanbanTaskPatch {
   const ticket = nullableText(r.ticket, 'The ticket', KANBAN_LIMITS.ticket);
   assign('ticket', ticket === null ? null : ticket?.trim() || (ticket === undefined ? undefined : null));
   assign('ticketUrl', r.ticketUrl === null ? null : url(r.ticketUrl));
+  assign('tickets', r.tickets === undefined ? undefined : parseTickets(r.tickets));
   assign('repoIds', repoIds(r.repoIds));
   assign('type', optOneOf(r.type, 'type', TASK_TYPES));
   assign('tool', optOneOf(r.tool, 'tool', KANBAN_TOOLS));

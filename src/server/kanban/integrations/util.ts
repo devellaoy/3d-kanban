@@ -3,6 +3,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { KanbanCaller, KanbanClient, KanbanContext } from '../registry.js';
+import { normalizeTickets, type TaskTicket } from '../../../shared/kanban/tickets.js';
 import type { KanbanEffort, KanbanTask, KanbanTool, TaskType } from '../../../shared/kanban/types.js';
 import { taskDefaults } from '../create.js';
 import { wallChanged } from './issues/wall.js';
@@ -118,6 +119,8 @@ export interface IntegrationTaskInput {
   description: string;
   ticket?: string;
   ticketUrl?: string;
+  /** More issues to link besides `ticket` (the primary one). */
+  tickets?: TaskTicket[];
   type?: TaskType;
   usePlan?: boolean;
   /** The executor, when the asker chose one (else the office's defaults, see taskDefaults). */
@@ -148,9 +151,12 @@ export async function createIntegrationTask(
   startOpts?: { deskId?: string },
 ): Promise<{ task: KanbanTask; existed: boolean; startError?: string; started?: boolean }> {
   const ticket = input.ticket?.trim() || undefined;
+  const tickets = normalizeTickets([...(ticket ? [{ key: ticket, ...(input.ticketUrl ? { url: input.ticketUrl } : {}) }] : []), ...(input.tickets ?? [])]);
   let existed = true;
   const task = ctx.repo.transaction(() => {
-    const had = ticket ? ctx.repo.findTaskByTicket(input.project, ticket) : undefined;
+    // Any of the issues having a task already answers with it.
+    let had: KanbanTask | undefined;
+    for (const t of tickets) if ((had = ctx.repo.findTaskByTicket(input.project, t.key))) break;
     if (had) return had;
     existed = false;
     return ctx.repo.createTask({
@@ -158,8 +164,7 @@ export async function createIntegrationTask(
       title: taskTitle(input.title),
       description: input.description.slice(0, 100_000),
       type: input.type ?? 'implement',
-      ...(ticket ? { ticket } : {}),
-      ...(input.ticketUrl ? { ticketUrl: input.ticketUrl } : {}),
+      tickets,
       repoIds: input.repoIds ?? null,
       ...taskDefaults(ctx, input.project, input),
       createdBy: who.name,
@@ -167,11 +172,11 @@ export async function createIntegrationTask(
     });
   });
   if (!existed) {
-    ctx.repo.appendEvent(task.id, 'created', { by: who.name, ...(ticket ? { ticket } : {}), ...input.event });
+    ctx.repo.appendEvent(task.id, 'created', { by: who.name, ...(tickets[0] ? { ticket: tickets[0].key } : {}), ...input.event });
     ctx.taskChanged(task.id);
   }
   // A new task with a ticket: the 3D issues board's card says which task it became.
-  if (!existed && ticket) wallChanged(input.project);
+  if (!existed && tickets.length) wallChanged(input.project);
   let startError: string | undefined;
   let started = false;
   if (start && task.status === 'todo') {

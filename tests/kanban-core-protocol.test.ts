@@ -93,6 +93,14 @@ test('good messages come through rebuilt, without anything the validator did not
     task: { project: 'web', title: 'Fix it', description: 'a\nb', ticket: 'UYT-1', ticketUrl: 'https://x.atlassian.net/browse/UYT-1', repoIds: ['web', 'api'], tool: 'codex', model: 'gpt-5.1-codex', effort: 'high', usePlan: false, review: { rounds: 3, tool: 'claude' }, tags: ['a', 'b'], attachmentIds: ['a'.repeat(32)] },
   });
   assert.deepEqual(good({ t: 'kanban.task.update', id: 1, patch: { ticket: '', model: null, goal: '  ', review: null } }), { t: 'kanban.task.update', id: 1, patch: { ticket: null, model: null, goal: null, review: null } });
+  // The list of issues: on create and as a patch that replaces it; too many or a bad link is refused.
+  const issues = [{ key: ' UYT-1 ', url: 'https://x.test/1' }, { key: 'gh:o/r#2' }];
+  assert.deepEqual(good({ t: 'kanban.task.create', task: { project: 'web', title: 'x', tickets: issues } }), { t: 'kanban.task.create', task: { project: 'web', title: 'x', tickets: [{ key: 'UYT-1', url: 'https://x.test/1' }, { key: 'gh:o/r#2' }] } });
+  assert.deepEqual(good({ t: 'kanban.task.update', id: 1, patch: { tickets: issues } }), { t: 'kanban.task.update', id: 1, patch: { tickets: [{ key: 'UYT-1', url: 'https://x.test/1' }, { key: 'gh:o/r#2' }] } });
+  assert.deepEqual(good({ t: 'kanban.task.update', id: 1, patch: { tickets: [] } }), { t: 'kanban.task.update', id: 1, patch: { tickets: [] } });
+  refused({ t: 'kanban.task.update', id: 1, patch: { tickets: Array.from({ length: 21 }, (_, i) => ({ key: `K-${i}` })) } }, /at most 20/);
+  refused({ t: 'kanban.task.update', id: 1, patch: { tickets: [{ key: 'A-1', url: 'javascript:alert(1)' }] } }, /http\(s\) URL/);
+  refused({ t: 'kanban.task.create', task: { project: 'web', title: 'x', tickets: 'A-1' } }, /must be a list/);
   assert.deepEqual(good({ t: 'kanban.task.update', id: 1, patch: { uiTesting: null } }), { t: 'kanban.task.update', id: 1, patch: { uiTesting: null } });
   assert.deepEqual(good({ t: 'kanban.task.update', id: 1, patch: { uiTesting: false } }), { t: 'kanban.task.update', id: 1, patch: { uiTesting: false } });
   refused({ t: 'kanban.task.update', id: 1, patch: { uiTesting: 'yes' } }, /uiTesting must be true or false/);

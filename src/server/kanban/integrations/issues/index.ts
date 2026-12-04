@@ -73,7 +73,7 @@ export interface IssueTaskResult {
 export interface IssueTaskOptions {
   start?: boolean;
   deskId?: string;
-  input?: Partial<Pick<IntegrationTaskInput, 'title' | 'description' | 'tool' | 'model' | 'effort' | 'repoIds' | 'type' | 'event'>>;
+  input?: Partial<Pick<IntegrationTaskInput, 'title' | 'description' | 'tool' | 'model' | 'effort' | 'repoIds' | 'type' | 'event' | 'tickets'>>;
   /**
    * The create form's fields (the browser's path; agents use `input`). The task is then made with all of them, and an issue
    * that already has a task is only named, never started: the form's content must not be dropped while an old task starts with old settings.
