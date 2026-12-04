@@ -2,6 +2,7 @@
 // issue board and agents (POST /office/tasks/create), so the defaults and the bookkeeping can't drift.
 
 import type { KanbanTaskInput } from '../../shared/kanban/protocol.js';
+import { TOO_MANY_TICKETS, normalizeTickets, tooManyTickets } from '../../shared/kanban/tickets.js';
 import type { KanbanTask, TaskOverrides } from '../../shared/kanban/types.js';
 import type { KanbanCaller, KanbanContext } from './registry.js';
 import { wallChanged } from './integrations/issues/wall.js';
@@ -43,6 +44,8 @@ export async function createBoardTask(
   if (!ctx.project(input.project)) return `There's no project ${input.project}`;
   const why = checkRepoIds(ctx, input.project, input.repoIds);
   if (why) return why;
+  const linked = [...(input.ticket ? [{ key: input.ticket, ...(input.ticketUrl ? { url: input.ticketUrl } : {}) }] : []), ...(input.tickets ?? [])];
+  if (tooManyTickets(linked)) return TOO_MANY_TICKETS;
   const overrides: TaskOverrides = {};
   if (input.review && Object.keys(input.review).length) overrides.review = input.review;
   if (input.implementPermission) overrides.implementPermission = input.implementPermission;
@@ -53,8 +56,8 @@ export async function createBoardTask(
     title: input.title,
     description: input.description ?? '',
     type: input.type ?? 'implement',
-    ticket: input.ticket,
-    ticketUrl: input.ticketUrl,
+    // The issue the task is made from first, then the ones linked besides it.
+    tickets: normalizeTickets(linked),
     repoIds: input.repoIds ?? null,
     ...taskDefaults(ctx, input.project, input),
     goal: input.goal,

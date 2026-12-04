@@ -7,8 +7,7 @@ import path from 'node:path';
 import type { FloorDef } from '../../building.js';
 import type { Floor } from '../../floor.js';
 import { checkoutRemote, checkoutRepo } from '../../ghrepo.js';
-import { hostLabel, hostOf, hostOfUrl, remoteLabel, repoRefOf } from '../../../shared/hosting/remote.js';
-import { parseAbKey, workItemUrl } from '../../../shared/hosting/workitems.js';
+import { hostLabel, hostOf, hostOfUrl, remoteLabel } from '../../../shared/hosting/remote.js';
 import { workspaceNames } from '../../workers.js';
 import { Worktrees } from '../../worktrees.js';
 import type { KanbanContext } from '../registry.js';
@@ -16,7 +15,6 @@ import { projectRepos, parseRepoFloorId } from '../projects.js';
 import { grantFiles } from '../uploads.js';
 import { inlineFiles, unlinkedFiles } from './inlinefiles.js';
 import { prPosted, kanbanPromptText, resolveKanbanPrompt, withContract, type KanbanContractId, type KanbanPromptId } from '../../../shared/kanban/prompts.js';
-import { closingPr, closingRef, parseGhKey } from '../../../shared/kanban/issuecard.js';
 import { isPrPhase, openPrs } from '../../../shared/kanban/prs.js';
 import { isKanbanTool, type KanbanPrLink, type KanbanTask, type KanbanTool, type ProjectRepo, type RunPhase, type SkillPhase, type TaskWorkspace } from '../../../shared/kanban/types.js';
 import type { WorkerInfo } from '../../../shared/protocol.js';
@@ -26,7 +24,8 @@ import { renderAnswers, type PrCommentAnswer, type PrCommentItem } from '../../.
 import { resolveLanguages, type LanguageSettings } from '../../../shared/language.js';
 import { placeholders, type PromptId } from '../../../shared/prompts.js';
 import { languageRules } from '../../language.js';
-import { jiraReadAdvertised } from '../integrations/issues/agent-read-scope.js';
+import { closesText as closesLines, ticketText } from './ticket-text.js';
+import { ticketKeys } from '../../../shared/kanban/tickets.js';
 import { skillHint } from '../integrations/skills/index.js';
 import { workerIssueKey } from './worker-issue.js';
 import { ensureUiImagesDir, imageListText, listUiImages, uiBlockId, uiImagesDir, uiTestReportLine, type UiBlockKind } from './uitesting.js';
@@ -198,23 +197,9 @@ export class Composer {
     return resolveKanbanPrompt(id, this.layers(project), vars);
   }
 
-  /**
-   * The {{closes}} of the pull-request prompt: which of these repositories' pull requests closes the
-   * GitHub issue `ticket` (the issue's own, else the primary's), and the line it is to carry. Empty
-   * for any other ticket.
-   */
-  closesText(project: string, ticket: string | undefined, repos: (string | undefined)[], primary: string | undefined): string {
-    // An Azure Boards work item, when one of the repositories is on Azure DevOps.
-    // Only the repositories on Azure DevOps in the work item's own organization: AB#n names organization's own item n.
-    const ab = parseAbKey(ticket);
-    if (ab) {
-      const same = repos.map((r) => repoRefOf(r)).filter((r) => r?.host === 'azure' && r.owner.toLowerCase() === ab.org.toLowerCase());
-      return same.length ? this.text('kanban.pr.workitem', project, { id: ab.id, url: workItemUrl(ab), repos: [...new Set(same.map((r) => `${r!.project}/${r!.name}`))].join(', ') }) : '';
-    }
-    const gh = parseGhKey(ticket);
-    if (!gh) return '';
-    const repo = closingPr(ticket, repos.map((repo) => ({ repo })), primary)?.repo;
-    return this.text('kanban.pr.closes', project, { ref: `${gh.repo}#${gh.number}`, repo: repo ?? gh.repo, line: closingRef(ticket, repo) ?? '' });
+  /** The {{closes}} of the pull-request prompt for each of `ticket` (see ticket-text.ts). */
+  closesText(project: string, ticket: string | readonly (string | undefined)[] | undefined, repos: (string | undefined)[], primary: string | undefined): string {
+    return closesLines((id, p, v) => this.text(id, p, v), project, typeof ticket === 'string' || !ticket ? [ticket] : ticket, repos, primary);
   }
 
   /**
@@ -348,23 +333,16 @@ export class Composer {
     return block && !placeholders(kanbanPromptText(id, this.layers(project))).includes(name) ? `${text.trimEnd()}\n\n${block}` : text;
   }
 
-  /** The ticket line, and for a Jira ticket the office can read for the worker, the line that says how. */
-  private ticketText(task: KanbanTask): string {
-    const line = this.text('kanban.ticket', task.project, { ticket: task.ticket!, url: task.ticketUrl ? ` (${task.ticketUrl})` : '' });
-    const connections = this.ctx.secrets?.jiraConnections() ?? [];
-    return jiraReadAdvertised(this.ctx.settings.project(task.project).issueSources, connections, task.ticket, task.ticketUrl) ? `${line}\n${this.text('kanban.ticket.read', task.project, {})}` : line;
-  }
-
   /** Every placeholder the task prompts share. */
   taskVars(def: FloorDef, task: KanbanTask, tool: KanbanTool, floorDir: string, x: ComposeExtra): Vars {
-    const ticketId = task.ticket ?? 'none';
+    const ticketId = ticketKeys(task).join(', ') || 'none';
     const langs = this.languages(task.project);
     return {
       taskId: task.id,
       title: task.title,
       description: this.inline(task.id, task.description.trim()) || task.title,
       project: def.name,
-      ticket: task.ticket ? this.ticketText(task) : '',
+      ticket: ticketText(this.ctx, (id, p, v) => this.text(id, p, v), task),
       attachments: this.attachments(task),
       repos: reposText(def, task, floorDir) + this.hostingNote(task.project, taskRepos(def, task)),
       instructions: instructionsBlock(this.ctx, (id, p, v) => this.text(id, p, v), task, x.prRepoIds ? taskRepos(def, { repoIds: x.prRepoIds }) : taskRepos(def, task)),
@@ -451,7 +429,7 @@ export class Composer {
             taskId: task.id,
             title: task.title,
             ticket: v.ticket,
-            closes: this.closesText(p, task.ticket, taskRepos(def, task).map((r) => r.remote), projectRepos(def).find((r) => r.primary)?.remote),
+            closes: this.closesText(p, ticketKeys(task), taskRepos(def, task).map((r) => r.remote), projectRepos(def).find((r) => r.primary)?.remote),
             ticketId: v.ticketId,
             repos: v.repos,
             summary: task.summary?.trim() ? this.text('kanban.prSummary', p, { summary: task.summary.trim() }) : '',

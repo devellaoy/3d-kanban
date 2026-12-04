@@ -1,8 +1,10 @@
 // A new task, or changes to one that hasn't started: what it's about, where (the project and which of
 // its repositories), how (implement or investigate, a plan first or not, how many review rounds and by
 // whom, acceptance criteria) and by which agent. Unset fields take the project's and the office's defaults.
-// A new task has no title box: its title is the description's first line, or, with an issue picked by
-// Select issue, the issue's (createmsg.ts works out which message that makes).
+// A new task has no title box: its title is the description's first line, or, when one of its issues
+// was picked by Select issue, the first picked one's (createmsg.ts works out which message that makes).
+// Its issues are a list (the first is the primary one): typed by key, or picked from the project's;
+// the first picked one is kept at the front, as the task is made from it.
 //
 // The window is the shared shell (ui/shell.ts): the sections What / Where / How / Who, each a heading
 // with its hint beside its fields, and a footer of Cancel, Create and the one primary Create and start.
@@ -16,7 +18,9 @@ import type { KanbanApi, KanbanOk } from './api';
 import { attachBox } from './attachbox';
 import { codexLimitsChip, recheckCodexChips } from './codexlimits';
 import { newOnceKey } from './office';
-import { newTaskMsg, reviewOverride as reviewOf, reviewStart, type NewTaskFields } from './createmsg';
+import { newTaskMsg, pickedFirst, reviewOverride as reviewOf, reviewStart, withTyped, type FormTicket, type NewTaskFields } from './createmsg';
+import { added, removed, sameTickets, ticketsPatch } from './issuelinkmodel';
+import { normalizeTickets, ticketsOf } from '../../shared/kanban/tickets.js';
 import { KANBAN_DEFAULTS, REVIEW_DEFAULTS } from './defaults';
 import { draftApplies, draftFailure, requestIssueDraft } from './issuedraft';
 import { openIssuePicker } from './issues';
@@ -64,8 +68,12 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
   });
   const descBox = h('div.composite.kb-nt-desc', {}, desc);
   const attach = attachBox({ target: desc, dropZone: descBox, insertLinks: true });
-  const ticket = textInput(editing?.ticket ?? pre.ticket ?? '', { class: 'inp', maxlength: KANBAN_LIMITS.ticket, placeholder: 'UYT-1415 or gh:owner/repo#12' });
-  const ticketUrl = textInput(editing?.ticketUrl ?? pre.ticketUrl ?? '', { class: 'inp', maxlength: KANBAN_LIMITS.url, placeholder: 'https://', type: 'url' });
+  // Its issues, the primary first: chips over a row that adds one by its key and link.
+  let tickets: FormTicket[] = editing ? [...ticketsOf(editing)] : normalizeTickets([...(pre.ticket ? [{ key: pre.ticket, url: pre.ticketUrl }] : []), ...(pre.tickets ?? [])]);
+  const ticketKey = textInput('', { class: 'inp', maxlength: KANBAN_LIMITS.ticket, placeholder: 'UYT-1415 or gh:owner/repo#12', 'aria-label': 'Issue key' });
+  const ticketLink = textInput('', { class: 'inp', maxlength: KANBAN_LIMITS.url, placeholder: 'https://', type: 'url', 'aria-label': 'Issue link' });
+  const addBtn = btn('Add', { icon: 'plus', attrs: { title: 'Add the issue with this key to the task’s issues' } });
+  const ticketList = h('div.kb-nt-tickets', { role: 'list', 'aria-label': 'The task’s issues' });
   const projectSel = projectSelect(projects, editing?.project ?? pre.project ?? o.project ?? kstore.project ?? orderedProjects(projects)[0].id, { class: 'inp', disabled: !!editing });
   const repoBox = h('div.kb-nt-repos', { role: 'group', 'aria-label': 'Repositories' });
   let repoChecks: { id: string; box: HTMLInputElement; el: HTMLElement }[] = [];
@@ -85,9 +93,9 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
   paintRepos(editing ? editing.repoIds : pre.repoIds);
 
   // --- The issue it is made from (a new task only: an edit wouldn't bring the issue's text or check for its task)
-  let picked: NormalizedIssue | null = null;
-  const pickBtn = btn('Select issue', { kind: 'quiet', size: 'sm', icon: 'link', attrs: { title: 'Make the task from one of the project’s issues: its key, link and text go on the task, and the issue’s title is the task’s' } });
-  const pickedChip = h('div.kb-nt-picked.hidden');
+  const pickBtn = btn('Select issue', { kind: 'quiet', size: 'sm', icon: 'link', attrs: { title: 'Add one of the project’s issues. The task is made from the first one picked, which becomes its primary issue: its text goes on the task, and the issue’s title is the task’s' } });
+  /** The first issue that came from Select issue: the one a drafted prompt is about. */
+  const pickedKey = () => tickets.find((x) => x.picked)?.key;
   // A picked issue with the description still empty: the default agent drafts a prompt into it (issuedraft.ts).
   // The box stays the person's meanwhile, and whatever they write, pick or close first drops the answer.
   let draftSeq = 0;
@@ -102,7 +110,7 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
   const draftFor = (issue: NormalizedIssue) => {
     if (desc.value.trim()) return;
     const asked = { seq: ++draftSeq, issueKey: issue.key };
-    const applies = () => draftApplies(asked, { seq: draftSeq, open, pickedKey: picked?.key, description: desc.value });
+    const applies = () => draftApplies(asked, { seq: draftSeq, open, pickedKey: pickedKey(), description: desc.value });
     drafting.replaceChildren(icon('loader', { size: 14 }), h('span', {}, 'Drafting a prompt from the issue…'));
     descBox.classList.add('drafting');
     /** The answer, or why there is none: dropped when the form has moved on (issuedraft.ts says when). */
@@ -117,23 +125,68 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
     requestIssueDraft(api, projectSel.value, issue).then(done, (err) => done('', draftFailure(err)));
   };
   desc.addEventListener('input', () => desc.value.trim() && descBox.classList.contains('drafting') && dropDraft());
-  const setPicked = (issue: NormalizedIssue | null, keepFields = false) => {
-    dropDraft();
-    if (!keepFields && (issue || picked)) {
-      ticket.value = issue?.key ?? '';
-      ticketUrl.value = issue?.url ?? '';
-    }
-    picked = issue;
-    // The link of a picked issue is the issue's own: the office takes it from there, so it isn't to edit.
-    ticketUrl.readOnly = !!issue;
-    pickedChip.classList.toggle('hidden', !issue);
-    if (!issue) return;
-    const clear = iconButton('x', `Unlink ${issue.key}`, { class: 'xs', onclick: () => setPicked(null) }, 14);
-    pickedChip.replaceChildren(icon('link', { size: 14 }), h('span', { title: `${issue.key} · ${issue.title}` }, h('b', {}, issue.key), ` ${issue.title}`), clear);
+  const paintTickets = () => {
+    ticketList.replaceChildren(
+      ...tickets.map((x, i) =>
+        h(
+          'span.kb-nt-ticket',
+          { role: 'listitem', class: x.picked ? 'picked' : '', title: `${x.key}${x.title ? ` · ${x.title}` : ''}${x.picked ? ' (one of the project’s issues)' : ''}` },
+          icon(x.picked ? 'link' : 'ticket', { size: 14 }),
+          h('span.kb-nt-ticket-key', {}, x.key),
+          i === 0 ? h('span.check-chip-tag', { title: 'The task’s primary issue' }, 'Primary') : null,
+          x.url ? h('a.kb-nt-ticket-url', { href: x.url, target: '_blank', rel: 'noopener noreferrer', title: `Open ${x.key}`, 'aria-label': `Open ${x.key}` }, icon('external-link', { size: 12 })) : null,
+          iconButton('x', `Remove ${x.key}`, { class: 'xs', onclick: () => (setTickets(removed(tickets, x.key)), ticketKey.focus()) }, 14),
+        ),
+      ),
+    );
+    ticketList.classList.toggle('hidden', !tickets.length);
   };
-  pickBtn.addEventListener('click', () => openIssuePicker(api, projectSel.value, (issue) => (setPicked(issue), draftFor(issue)), () => desc.focus()));
-  // A ticket typed over the picked one is a plain ticket again: the chip would say otherwise.
-  ticket.addEventListener('input', () => picked && ticket.value.trim() !== picked.key && setPicked(null, true));
+  /**
+   * The list as it is from now on, its first picked issue at the front (the task is made from it, so it is the primary);
+   * a draft for a picked issue that is no longer the first picked one is dropped.
+   */
+  const setTickets = (next: FormTicket[]) => {
+    if (pickedKey() !== next.find((x) => x.picked)?.key) dropDraft();
+    tickets = pickedFirst(next);
+    paintTickets();
+  };
+  /** Adds what stands in the add row (nothing there is fine); false when it can't be added, which a toast says. */
+  const addTyped = (): boolean => {
+    const next = withTyped(tickets, ticketKey.value, ticketLink.value);
+    if (typeof next === 'string') {
+      toast(next, 'warn');
+      (/link/i.test(next) ? ticketLink : ticketKey).focus();
+      return false;
+    }
+    ticketKey.value = ticketLink.value = '';
+    setTickets(next);
+    return true;
+  };
+  addBtn.addEventListener('click', () => addTyped() && ticketKey.focus());
+  for (const el of [ticketKey, ticketLink]) {
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || isSendKey(e)) return;
+      e.preventDefault();
+      addTyped();
+    });
+  }
+  pickBtn.addEventListener('click', () =>
+    openIssuePicker(
+      api,
+      projectSel.value,
+      (issue) => {
+        const next = added(tickets, issue);
+        if (typeof next === 'string') return toast(next, 'warn');
+        const first = !pickedKey();
+        setTickets([...next.slice(0, -1), { ...next[next.length - 1], picked: true, title: issue.title }]);
+        // Only the first picked issue drafts the description: the task is about that one.
+        if (first) draftFor(issue);
+      },
+      () => desc.focus(),
+      tickets.map((x) => x.key),
+    ),
+  );
+  paintTickets();
   descBox.append(h('div.composite-bar', {}, attach.el, editing ? null : pickBtn, editing ? null : drafting, h('span.composite-note', { title: 'Files pasted, dropped or attached go in where the cursor is.' }, 'Markdown supported')));
 
   // --- How
@@ -210,8 +263,8 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
   };
   for (const el of [usePlan.box, useReview.box, reviewOverride.box]) el.addEventListener('change', paintDefaults);
   projectSel.addEventListener('change', () => {
-    // The picked issue is the other project's.
-    setPicked(null);
+    // The picked issues are the other project's.
+    setTickets(tickets.filter((x) => !x.picked));
     paintRepos();
     paintDefaults();
   });
@@ -221,7 +274,7 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
   const body = h(
     'form.kb-nt-form',
     { novalidate: true },
-    section('What', editing ? 'A task can be edited until it starts.' : 'The first line becomes the title.', editing ? formField('Title', title) : null, descBox, pickedChip, h('div.kb-nt-cols', {}, formField('Ticket', ticket), formField('Ticket link', ticketUrl))),
+    section('What', editing ? 'A task can be edited until it starts.' : 'The first line becomes the title.', editing ? formField('Title', title) : null, descBox, formField('Issues', h('div.kb-nt-issues', { role: 'group' }, ticketList, h('div.kb-nt-add', {}, ticketKey, ticketLink, addBtn)), { hint: 'The first is the primary issue.' })),
     section('Where', 'All repositories unless you pick some.', h('div.kb-nt-cols', {}, formField('Project', projectSel, { hint: editing ? 'A task stays in its project' : undefined }), formField('Repositories', repoBox))),
     section(
       'How',
@@ -239,7 +292,7 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
   const createBtn = btn(editing ? 'Save' : 'Create', { kind: editing ? 'primary' : 'secondary' });
   const startBtn = btn('Create and start', { kind: 'primary', icon: 'play' });
   const hint = sendKeyHint(editing ? 'saves' : 'creates the task');
-  hint.title = editing ? 'A task can be edited until it starts; its issue also later, in its Issue tab.' : 'Unset fields take the project’s and the office’s defaults.';
+  hint.title = editing ? 'A task can be edited until it starts; its issues also later, in its Issue tab.' : 'Unset fields take the project’s and the office’s defaults.';
   const shell = modalShell({
     cls: 'kb-newtask w840',
     title: editing ? 'Edit task' : 'New task',
@@ -280,12 +333,13 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
     const repos = repoIds();
     if (repos && !repos.length) return toast('Pick at least one repository', 'warn');
     if (attach.busy()) return toast('Wait for the files to finish uploading', 'warn');
+    // A key typed but not added yet counts: typing one key and sending is enough.
+    if (!addTyped()) return;
     if (editing) {
       const patch: KanbanTaskPatch = {};
       if (name !== editing.title) patch.title = name;
       if (desc.value !== editing.description) patch.description = desc.value;
-      if (ticket.value.trim() !== (editing.ticket ?? '')) patch.ticket = ticket.value.trim() || null;
-      if (ticketUrl.value.trim() !== (editing.ticketUrl ?? '')) patch.ticketUrl = ticketUrl.value.trim() || null;
+      if (!sameTickets(tickets, ticketsOf(editing))) patch.tickets = ticketsPatch(tickets).tickets;
       // The same repositories picked another way (the primary one, always in, left out of an old pick) is no change.
       if (!sameRepoPick(repos, editing.repoIds, kstore.projectOf(editing.project))) patch.repoIds = repos;
       if (type.value() !== editing.type) patch.type = type.value();
@@ -319,8 +373,8 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
     if (pre.tags?.length) rest.tags = pre.tags;
     const ids = attach.ids();
     if (ids.length) rest.attachmentIds = ids;
-    const issue = picked;
-    const made = newTaskMsg({ project: projectSel.value, description: desc.value, ticket: ticket.value, ticketUrl: ticketUrl.value, rest, start, once }, issue);
+    const issue = tickets.find((x) => x.picked) ?? null;
+    const made = newTaskMsg({ project: projectSel.value, description: desc.value, tickets, rest, start, once });
     if ('error' in made) {
       desc.focus();
       return toast(made.error, 'warn');
@@ -335,12 +389,11 @@ export function openCreate(api: KanbanApi, o: CreateOptions = {}) {
       once = newOnceKey();
       return toast(`Your earlier send had already made task #${ok.taskId ?? ''}, without what you changed since: nothing was made now. Create again to make another`, 'warn');
     }
-    // The issue got its task meanwhile: nothing was made or started, and what was written stays here.
+    // One of the issues (any of them, not only the first) has its task already: nothing was made or started, and what was written stays here.
     if (ok.existed) {
-      setPicked(null);
       // Nothing was made, and the next attempt is another message: it can't share this key's answer.
       once = newOnceKey();
-      return toast(`${issue?.key ?? 'The issue'} is already task #${ok.taskId ?? ''}`, 'warn');
+      return toast(`Task #${ok.taskId ?? ''} already has one of these issues: nothing was made`, 'warn');
     }
     modal.close();
     if (ok.startError) toast(`Created #${ok.taskId ?? ''}, but it couldn’t start: ${ok.startError}`, 'warn');

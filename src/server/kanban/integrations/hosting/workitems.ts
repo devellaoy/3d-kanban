@@ -12,6 +12,7 @@
 import type { KanbanContext } from '../../registry.js';
 import type { GhPull } from '../../../../shared/protocol.js';
 import { sameRepo } from '../../../../shared/floors.js';
+import { ticketKeys } from '../../../../shared/kanban/tickets.js';
 import { parseAbKey, workItemUrl, type WorkItemRef } from '../../../../shared/hosting/workitems.js';
 import { hostedRepoOf, type HostedRepo } from '../../../hosting/board.js';
 import { completeWorkItem, linkWorkItemToPr } from '../../../hosting/azure-workitems.js';
@@ -88,50 +89,61 @@ function once(marks: WorkItemMarks, key: string, job: () => Promise<Outcome>, ga
   });
 }
 
+/** A work item's identity: its number alone is not unique across organizations and projects. */
+const itemId = (w: WorkItemRef) => `${w.org}/${w.project}#${w.id}`.toLowerCase();
+
+/** Whether a stored completion is this item's: it carries the whole identity (migration 12 stamped the old ones). */
+function completedBy(data: unknown, item: WorkItemRef): boolean {
+  const d = data as { id?: unknown; org?: unknown; project?: unknown } | null;
+  return d?.id === item.id && typeof d.org === 'string' && typeof d.project === 'string' && itemId({ org: d.org, project: d.project, id: item.id }) === itemId(item);
+}
+
 /** The tasks of `project` with a work item for a ticket, against the pull requests the board lists now. */
 export function checkWorkItems(ctx: KanbanContext, project: string, pulls: Pick<GhPull, 'number' | 'url' | 'state' | 'repo'>[], marks: WorkItemMarks, deps: WorkItemDeps): Promise<void> {
   const repos = ctx.repos(project);
   const home = repos.find((r) => r.primary)?.remote;
   const jobs: Promise<void>[] = [];
   for (const task of ctx.repo.listTasks(project)) {
-    const item = parseAbKey(task.ticket ?? undefined);
-    if (!item) continue;
-    const prs = task.prs
-      .map((l) => ({ ...l, repo: l.repo ?? repos.find((r) => r.id === l.repoId)?.remote }))
-      .map((l) => ({ link: l, hosted: hostedRepoOf(l.repo), pull: pulls.find((p) => (p.number === l.number && sameRepo(p.repo ?? home, l.repo)) || (!!l.url && p.url === l.url)) }))
-      .filter((x): x is typeof x & { hosted: HostedRepo } => x.hosted?.host === 'azure' && x.hosted.owner.toLowerCase() === item.org.toLowerCase());
-    if (!prs.length) continue;
-    const merged = prs.some((x) => (x.pull?.state ?? x.link.state) === 'MERGED');
-    const account = task.createdByAccount ?? undefined;
-    if (merged) {
-      const key = `${task.id}:complete`;
-      if (marks.done.has(key)) continue;
-      if (ctx.repo.listEvents(task.id).some((e) => e.kind === COMPLETED_EVENT)) {
-        marks.done.add(key);
+    const items = ticketKeys(task).flatMap((k) => parseAbKey(k) ?? []);
+    for (const item of items) {
+      const prs = task.prs
+        .map((l) => ({ ...l, repo: l.repo ?? repos.find((r) => r.id === l.repoId)?.remote }))
+        .map((l) => ({ link: l, hosted: hostedRepoOf(l.repo), pull: pulls.find((p) => (p.number === l.number && sameRepo(p.repo ?? home, l.repo)) || (!!l.url && p.url === l.url)) }))
+        .filter((x): x is typeof x & { hosted: HostedRepo } => x.hosted?.host === 'azure' && x.hosted.owner.toLowerCase() === item.org.toLowerCase());
+      if (!prs.length) continue;
+      const merged = prs.some((x) => (x.pull?.state ?? x.link.state) === 'MERGED');
+      const account = task.createdByAccount ?? undefined;
+      if (merged) {
+        // Per work item: the completion is recorded with the item's organization, project and id.
+        const key = `${task.id}:complete:${itemId(item)}`;
+        if (marks.done.has(key)) continue;
+        if (ctx.repo.listEvents(task.id).some((e) => e.kind === COMPLETED_EVENT && completedBy(e.data, item))) {
+          marks.done.add(key);
+          continue;
+        }
+        const job = once(
+          marks,
+          key,
+          () => complete(ctx, task.id, account, item, deps),
+          (error) => say(ctx, task.id, `Its pull request merged, but work item #${item.id} couldn't be completed: ${error}`),
+          (why) => say(ctx, task.id, `Its pull request merged; work item #${item.id} is completed once there's a token to do it with: ${why}`),
+        );
+        if (job) jobs.push(job);
         continue;
       }
-      const job = once(
-        marks,
-        key,
-        () => complete(ctx, task.id, account, item, deps),
-        (error) => say(ctx, task.id, `Its pull request merged, but work item #${item.id} couldn't be completed: ${error}`),
-        (why) => say(ctx, task.id, `Its pull request merged; work item #${item.id} is completed once there's a token to do it with: ${why}`),
-      );
-      if (job) jobs.push(job);
-      continue;
-    }
-    for (const x of prs) {
-      const state = x.pull?.state ?? x.link.state;
-      if (state !== 'OPEN' && state !== 'DRAFT') continue;
-      const job = once(
-        marks,
-        `${task.id}:link:${x.link.url}`,
-        () => link(ctx, task.id, account, item, x.hosted, x.link.number, deps),
-        (error) => say(ctx, task.id, `Couldn't link work item #${item.id} to pull request #${x.link.number}: ${error}`),
-        // Quietly: office-pr links what it opens itself, so a missing token here is no news.
-        () => undefined,
-      );
-      if (job) jobs.push(job);
+      for (const x of prs) {
+        const state = x.pull?.state ?? x.link.state;
+        if (state !== 'OPEN' && state !== 'DRAFT') continue;
+        const job = once(
+          marks,
+          `${task.id}:link:${itemId(item)}:${x.link.url}`,
+          () => link(ctx, task.id, account, item, x.hosted, x.link.number, deps),
+          (error) => say(ctx, task.id, `Couldn't link work item #${item.id} to pull request #${x.link.number}: ${error}`),
+          // Quietly: office-pr links what it opens itself, so a missing token here is no news.
+          () => undefined,
+        );
+        if (job) jobs.push(job);
+      }
     }
   }
   return Promise.all(jobs).then(() => undefined);
@@ -161,7 +173,7 @@ async function complete(ctx: KanbanContext, taskId: number, account: string | un
   if (typeof as === 'string') return { wait: as };
   try {
     const state = await (deps.complete ?? completeWorkItem)(item.org, item.project, item.id, as, deps.fetch());
-    ctx.repo.appendEvent(taskId, COMPLETED_EVENT, { id: item.id, state });
+    ctx.repo.appendEvent(taskId, COMPLETED_EVENT, { id: item.id, org: item.org, project: item.project, state });
     if (state !== 'already') say(ctx, taskId, `Its pull request merged: moved work item #${item.id} to ${state} (${workItemUrl(item)})`);
     return undefined;
   } catch (err) {

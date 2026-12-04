@@ -130,3 +130,11 @@ export function list<T>(v: unknown, name: string, max: number, item: (x: unknown
   if (arr.length > max) bad(`${name} can have at most ${max} entries`);
   return [...new Set(arr.map(item))];
 }
+
+/** An optional http(s) link (undefined when absent or blank). */
+export function url(v: unknown): string | undefined {
+  const s = optText(v, 'The link', KANBAN_LIMITS.url)?.trim();
+  if (!s) return undefined;
+  if (!/^https?:\/\/\S+$/.test(s)) bad('The link must be an http(s) URL');
+  return s;
+}

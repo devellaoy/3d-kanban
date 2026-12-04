@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { KanbanContext, KanbanHookCaller, KanbanHookHandler } from '../../registry.js';
 import { hostLabel, orgOf, type OtherHost, type RepoRef } from '../../../../shared/hosting/remote.js';
+import { ticketKeys } from '../../../../shared/kanban/tickets.js';
 import { parseAbKey, workItemMentions } from '../../../../shared/hosting/workitems.js';
 import type { HostCredentials } from '../../../hosting/credentials.js';
 import type { Fetch, HostAs, HostingProvider } from '../../../hosting/provider.js';
@@ -35,19 +36,18 @@ export interface OfficePrDeps {
 type Ask = { dir?: unknown; number?: unknown; head?: unknown; base?: unknown; title?: unknown; body?: unknown; draft?: unknown; comments?: unknown; state?: unknown };
 
 /**
- * The work items a pull request on Azure DevOps is linked to: its task's ticket when that is an Azure
+ * The work items a pull request on Azure DevOps is linked to: each of its task's tickets that is an Azure
  * Boards work item of the repository's own organization, and every AB#n its text names (as Azure
  * DevOps reads them: items of the repository's organization). An AB#n that repeats the number of a
  * ticket in another organization is that ticket written in the wrong place, and is left out: here it
  * would name somebody else's work item.
  */
-export function workItemsFor(repo: RepoRef, ticket: string | undefined, text: string): number[] {
+export function workItemsFor(repo: RepoRef, tickets: string | readonly (string | undefined)[] | undefined, text: string): number[] {
   if (repo.host !== 'azure') return [];
-  const ab = parseAbKey(ticket);
-  const own = !!ab && ab.org.toLowerCase() === repo.owner.toLowerCase();
-  const ids = new Set(workItemMentions(text).filter((id) => !ab || own || id !== ab.id));
-  if (ab && own) ids.add(ab.id);
-  return [...ids];
+  const abs = [tickets].flat().flatMap((t) => parseAbKey(t ?? undefined) ?? []);
+  const own = abs.filter((ab) => ab.org.toLowerCase() === repo.owner.toLowerCase()).map((ab) => ab.id);
+  const foreign = abs.filter((ab) => !own.includes(ab.id)).map((ab) => ab.id);
+  return [...new Set([...workItemMentions(text).filter((id) => !foreign.includes(id)), ...own])];
 }
 
 export function officePrHook(ctx: KanbanContext, deps: OfficePrDeps = {}): KanbanHookHandler {
@@ -122,8 +122,8 @@ export function officePrHook(ctx: KanbanContext, deps: OfficePrDeps = {}): Kanba
         await p.updatePr(repo, open.number, { title, body }, as, f);
         return { ...open, updated: true };
       }
-      const ticket = who.taskId !== undefined ? ctx.repo.getTask(who.taskId)?.ticket : undefined;
-      const workItems = workItemsFor(repo, ticket ?? undefined, `${title}\n${body}`);
+      const task = who.taskId !== undefined ? ctx.repo.getTask(who.taskId) : undefined;
+      const workItems = workItemsFor(repo, ticketKeys(task), `${title}\n${body}`);
       const made = await p.createPr(repo, { head, ...(base ? { base } : {}), title, body, draft: ask.draft === true, ...(workItems.length ? { workItems } : {}) }, as, f);
       return { ...made, updated: false, ...(workItems.length ? { workItems } : {}) };
     }

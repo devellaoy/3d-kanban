@@ -3,6 +3,7 @@
 // option, and the queue board's kanban toggle and section. The pure parts are in office.ts.
 
 import type { KanbanServerMsg } from '../../shared/kanban/protocol.js';
+import { ticketKeys } from '../../shared/kanban/tickets.js';
 import type { KanbanTaskCard } from '../../shared/kanban/types.js';
 import type { CarriedIssue, WorkerInfo } from '../../shared/protocol';
 import { cardLabel } from '../../shared/kanban/issuecard.js';
@@ -75,7 +76,7 @@ export function cardToTaskWorker(net: Net, w: WorkerInfo, card: CarriedIssue, pr
   kanbanApi(net)
     .request<Detail>({ t: 'kanban.task.get', id: k.taskId, comments: 0 })
     .then((d) => {
-      if (!cardIsTasks(d.task.ticket, store.currentFloor()?.repo, card.issue, card.key)) return void toast(`${w.name} is on task #${k.taskId}, not ${name}: take the card to an empty desk (P makes it a kanban task)`, 'warn');
+      if (!cardIsTasks(ticketKeys(d.task), store.currentFloor()?.repo, card.issue, card.key)) return void toast(`${w.name} is on task #${k.taskId}, not ${name}: take the card to an empty desk (P makes it a kanban task)`, 'warn');
       // A message on the task while the engine carries it; out of the process, upstream's prompt.
       promptWorker(net, w.id, prompt, takesMessage(d.task.status), card.issue, card.key);
       done();

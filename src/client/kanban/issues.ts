@@ -16,6 +16,7 @@ import { icon, iconButton } from '../ui/icons';
 import { btn } from '../ui/kit';
 import { modalShell, openShell } from '../ui/shell';
 import type { KanbanServerMsg } from '../../shared/kanban/protocol.js';
+import { sameTicket } from '../../shared/kanban/tickets.js';
 import type { IssueParent, NormalizedIssue } from '../../shared/kanban/types.js';
 import type { KanbanApi, KanbanOk } from './api';
 import { filterIssues } from './model';
@@ -34,17 +35,20 @@ export interface IssuesOpts {
   pick?(issue: NormalizedIssue): void;
   /** The window closed, picked or not. */
   onClose?(): void;
+  /** Picking: the keys already linked to the task being written or changed, shown "Linked" and not to pick. */
+  linked?: readonly string[];
 }
 
-/** The picker: `pick` gets the chosen issue once the window has closed, `onClose` hears every close. */
-export function openIssuePicker(api: KanbanApi, projectId: string, pick: (issue: NormalizedIssue) => void, onClose?: () => void) {
-  openIssues(api, projectId, () => {}, { pick, onClose });
+/** The picker: `pick` gets the chosen issue once the window has closed, `onClose` hears every close; `linked` are the keys the task has already. */
+export function openIssuePicker(api: KanbanApi, projectId: string, pick: (issue: NormalizedIssue) => void, onClose?: () => void, linked?: readonly string[]) {
+  openIssues(api, projectId, () => {}, { pick, onClose, linked });
 }
 
 export function openIssues(api: KanbanApi, projectId: string, openTask: (id: number) => void, opts: IssuesOpts = {}) {
   // Empty in the 3D office and /lite, where nothing fills the kanban page's store: the id stands in.
   const project = kstore.projectOf(projectId);
   const picking = opts.pick;
+  const isLinked = (key: string) => !!opts.linked?.some((k) => sameTicket(k, key));
   let state: IssuesMsg | null = null;
   let error = '';
   const f = { q: '', source: '', status: '', label: '', assignee: '' };
@@ -135,7 +139,7 @@ export function openIssues(api: KanbanApi, projectId: string, openTask: (id: num
   const issueRow = (i: NormalizedIssue, sub: boolean) => {
     let make: HTMLElement;
     if (picking) {
-      make = i.taskId ? h('span.kb-issue-taken', { title: 'One task per issue' }, `Already task #${i.taskId}`) : btn('Select', { size: 'sm', attrs: { onclick: () => choose(i) } });
+      make = isLinked(i.key) ? h('span.kb-issue-taken', { title: 'Already one of this task’s issues' }, 'Linked') : i.taskId ? h('span.kb-issue-taken', { title: 'One task per issue' }, `Already task #${i.taskId}`) : btn('Select', { size: 'sm', attrs: { onclick: () => choose(i) } });
     } else if (i.taskId) {
       const id = i.taskId;
       make = h('button.link-btn.kb-issue-task', { type: 'button', title: 'Open the kanban task made from it', onclick: () => (modal.close(), openTask(id)) }, `Task #${id}`, icon('chevron-right', { size: 14 }));
@@ -152,7 +156,7 @@ export function openIssues(api: KanbanApi, projectId: string, openTask: (id: num
     // Picking, the title is only text: the issue's own window makes tasks, which isn't what is asked here.
     const title = picking ? h('span.kb-issue-title', {}, i.title) : h('button.kb-issue-title.kb-issue-open', { type: 'button', title: 'Open it: status, assignee and comments', onclick: () => openIssueWindow(api, projectId, i, (id) => (modal.close(), openTask(id))) }, i.title);
     return h(
-      `div.kb-issue-row${sub ? '.sub' : ''}${picking && i.taskId ? '.taken' : ''}`,
+      `div.kb-issue-row${sub ? '.sub' : ''}${picking && (i.taskId || isLinked(i.key)) ? '.taken' : ''}`,
       {},
       h(
         'div.kb-issue-main',
@@ -207,6 +211,7 @@ export function openIssues(api: KanbanApi, projectId: string, openTask: (id: num
       (full) => {
         if (stale()) return;
         if (!picking) return openIssueWindow(api, projectId, full, openTaskClosing, { reload: () => load().catch(() => undefined) });
+        if (isLinked(full.key)) return void toast(`${full.key} is already linked to this task`, 'warn');
         if (full.taskId) return void toast(`${full.key} is already task #${full.taskId}`, 'warn');
         browsing?.close();
         choose({ ...full, sourceId: full.sourceId ?? scope.id });

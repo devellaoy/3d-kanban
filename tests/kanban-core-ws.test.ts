@@ -12,6 +12,7 @@ import { installKanban, type Kanban } from '../src/server/kanban/index.js';
 import type { KanbanCaller, KanbanClient, KanbanContext, KanbanPluginFactory } from '../src/server/kanban/registry.js';
 import type { KanbanEngine } from '../src/server/kanban/engine/index.js';
 import { archiveOldTasks } from '../src/server/kanban/ws.js';
+import { getTicketBinding, setTicketBinding } from '../src/server/kanban/db/ticketbindings.js';
 import type { KanbanServerMsg } from '../src/shared/kanban/protocol.js';
 
 type Ctx = { after(fn: () => void): void };
@@ -322,6 +323,29 @@ test('the issue of a task that has started can be linked, changed and unlinked, 
   okOf(await ada.ask({ t: 'kanban.task.move', id: 1, to: 'archived' }));
   errorOf(await ada.ask({ t: 'kanban.task.update', id: 1, patch: { ticket: 'UYT-9' } }), /Bring it back from the archive first/);
   assert.equal(kanban.ctx.repo.getTask(1)!.ticket, 'UYT-8');
+});
+
+test('changing a task’s issues logs what was added and removed, a reorder logs nothing, and a removed issue loses its binding', async (t) => {
+  const { client, kanban } = office(t);
+  const ada = client('Ada', false);
+  await ada.ask({ t: 'kanban.subscribe', project: 'web' });
+  await ada.ask({ t: 'kanban.task.create', task: { project: 'web', title: 'x', ticket: 'A-1' } });
+  const edits = () => kanban.ctx.repo.listEvents(1).filter((e) => e.kind === 'edited').map((e) => e.data as Record<string, unknown>);
+  okOf(await ada.ask({ t: 'kanban.task.update', id: 1, patch: { tickets: [{ key: 'A-1' }, { key: 'B-2' }] } }));
+  assert.deepEqual(kanban.ctx.repo.getTask(1)!.tickets, [{ key: 'A-1' }, { key: 'B-2' }]);
+  assert.deepEqual(edits().at(-1)!.ticketsAdded, ['B-2']);
+  assert.ok(!('ticketsRemoved' in edits().at(-1)!) && !('ticketWas' in edits().at(-1)!));
+  setTicketBinding(kanban.ctx.repo.db, 1, { ticket: 'B-2', site: 'x.atlassian.net' });
+  const n = edits().length;
+  okOf(await ada.ask({ t: 'kanban.task.update', id: 1, patch: { tickets: [{ key: 'b-2' }, { key: 'A-1' }] } }));
+  assert.equal(kanban.ctx.repo.getTask(1)!.ticket, 'b-2', 'the new first is the primary');
+  assert.ok(!('ticketsAdded' in edits()[n]!) && !('ticketsRemoved' in edits()[n]!), 'a reorder is neither');
+  // The legacy field replaces the primary only; the one it replaced is logged as removed and loses its binding.
+  okOf(await ada.ask({ t: 'kanban.task.update', id: 1, patch: { ticket: 'C-3' } }));
+  assert.deepEqual(kanban.ctx.repo.getTask(1)!.tickets, [{ key: 'C-3' }, { key: 'A-1' }]);
+  assert.deepEqual(edits().at(-1)!.ticketsRemoved, ['b-2']);
+  assert.deepEqual(edits().at(-1)!.ticketsAdded, ['C-3']);
+  assert.equal(getTicketBinding(kanban.ctx.repo.db, 1, 'B-2'), undefined);
 });
 
 test('moves are the server’s to allow: start, reset, done, archive and back', async (t) => {

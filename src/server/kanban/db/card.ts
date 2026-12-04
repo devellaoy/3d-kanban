@@ -16,6 +16,7 @@ export function toCard(t: KanbanTask, commentCount: number, review?: CardReview)
     status: t.status,
     ticket: t.ticket,
     ticketUrl: t.ticketUrl,
+    tickets: t.tickets,
     repoIds: t.repoIds,
     phase: t.phase,
     runState: t.runState,

@@ -249,7 +249,7 @@ export function issueActionHandlers(ctx: KanbanContext, deps: ActionDeps): NonNu
         const tasks = ctx.repo.ticketTaskIds(m.project);
         items = read.items
           .filter((i) => covering.some((s) => jiraCovers(s, i.key)))
-          .map((i) => (tasks.has(i.key) ? { ...i, taskId: tasks.get(i.key)! } : i));
+          .map((i) => (tasks.has(i.key.toUpperCase()) ? { ...i, taskId: tasks.get(i.key.toUpperCase())! } : i));
         more = read.more;
       }
       c.send({ t: 'kanban.issueChildren', ...(m.rid ? { rid: m.rid } : {}), project: m.project, issueKey: m.issueKey, items, ...(more ? { more } : {}) });

@@ -1242,3 +1242,15 @@ test('a rewritten kanban.pr.uiTest without {{instructions}} still gets the pull-
   assert.ok(text.includes(`Test P1 only.`));
   assert.ok(text.includes(path.join(ctx.filesDir, 'instructions', 'proj', 'pr-review.md')));
 });
+
+test('a task with several issues: a Ticket line and a closes line each, all ids in commits, the primary in the branch', (t) => {
+  const { def, dir, repo, compose } = setup(t);
+  const task = repo.createTask({ project: 'proj', title: 'Fix the login redirect', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'Ada', tickets: [{ key: 'gh:acme/api#7' }, { key: 'gh:acme/web#9', url: 'https://github.com/acme/web/issues/9' }], repoIds: ['api'] } as never);
+  const impl = compose.build('implement', def, task, 'claude', dir, { phase: 'implement' });
+  assert.match(impl, /Ticket: gh:acme\/api#7\nTicket: gh:acme\/web#9 \(https:\/\/github\.com\/acme\/web\/issues\/9\)/);
+  assert.match(impl, /ticket: gh:acme\/api#7, gh:acme\/web#9/);
+  assert.match(impl, /Name it kanban\/acme-api-7-/);
+  const pr = compose.build('pr.create', def, task, 'claude', dir, { phase: 'pr' });
+  assert.match(pr, /resolves GitHub issue acme\/api#7/);
+  assert.match(pr, /resolves GitHub issue acme\/web#9/);
+});

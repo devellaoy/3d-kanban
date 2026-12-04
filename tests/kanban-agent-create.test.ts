@@ -461,3 +461,64 @@ test('an agent’s AB#n of a work item the issue lists don’t have yet is read 
   assert.ok(asked.length === 1 && asked[0].startsWith('https://dev.azure.com/contoso/_apis/wit/workitems?ids=42&'), `one read of that work item, no list: ${asked.join(', ')}`);
   rmSync(data, { recursive: true, force: true });
 });
+
+test('any requested issue finds its task, but only a hit on the primary one starts it', async () => {
+  const { ctx, call } = setup({ issues: [{ number: 12 }, { number: 13 }] });
+  const old = ctx.repo.createTask({ project: 'app', title: 'Old', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', tickets: [{ key: 'X-0' }, { key: 'gh:o/app#13' }, { key: 'X-1' }] });
+  // Issue 13 (an additional key) has a task: that one is answered, not started, nothing is made.
+  const r = await call({ issues: [12, 13], start: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.existed, true);
+  assert.equal(r.body.task.id, old.id);
+  assert.equal(r.body.started, false);
+  assert.match(r.body.note, /Task #1 already has gh:o\/app#13: nothing was made/);
+  assert.equal(ctx.repo.getTask(old.id)!.status, 'todo');
+  assert.deepEqual(ctx.started, []);
+  assert.equal(ctx.repo.listTasks('app').length, 1);
+  // A typed ticket beside an issue, or without one, is looked up too.
+  const s = await call({ issue: 12, tickets: [{ key: 'x-1' }] });
+  assert.equal(s.body.task.id, old.id);
+  const u = await call({ title: 'T', description: 'd', ticket: 'Y-1', tickets: [{ key: 'X-1' }], start: true });
+  assert.equal(u.body.existed, true);
+  assert.equal(u.body.task.id, old.id);
+  assert.equal(u.body.started, false);
+  assert.match(u.body.note, /already has X-1/);
+  assert.equal(ctx.repo.getTask(old.id)!.status, 'todo');
+  assert.equal(ctx.repo.listTasks('app').length, 1);
+  // A primary that sits second on an existing task answers that task, and starts it.
+  const v = await call({ title: 'T', description: 'd', ticket: 'X-1', start: true });
+  assert.equal(v.body.existed, true);
+  assert.equal(v.body.started, true);
+  assert.deepEqual(ctx.started, [old.id]);
+});
+
+test('an agent request that links more than 20 distinct issues is refused', async () => {
+  const { ctx, call } = setup();
+  const many = Array.from({ length: 20 }, (_, i) => ({ key: `K-${i}` }));
+  const r = await call({ issue: 12, tickets: many });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /A task links to 20 issues at most/);
+  const s = await call({ title: 'T', description: 'd', ticket: 'A-1', tickets: many });
+  assert.equal(s.status, 400);
+  assert.equal(ctx.repo.listTasks('app').length, 0);
+  // The same key in another letter case is the same issue: 20 distinct are fine.
+  assert.equal((await call({ title: 'T', description: 'd', ticket: 'k-0', tickets: many })).status, 200);
+});
+
+test('issues and tickets link several issues: the first issue makes the task, the others (and typed tickets) are linked', async () => {
+  const { ctx, call } = setup({ issues: [{ number: 12 }, { number: 13 }, { number: 14 }] });
+  const r = await call({ issues: [12, 'o/app#13'], tickets: [{ key: 'UYT-5', url: 'https://x.example/UYT-5' }] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const t = ctx.repo.getTask(r.body.task.id)!;
+  assert.deepEqual(t.tickets?.map((x) => x.key), ['gh:o/app#12', 'gh:o/app#13', 'UYT-5']);
+  assert.equal(t.ticket, 'gh:o/app#12');
+  assert.deepEqual(r.body.task.tickets, ['gh:o/app#12', 'gh:o/app#13', 'UYT-5']);
+  // Without an issue: `ticket` is the primary and `tickets` follow; the same key asked again is the task it has.
+  const s = await call({ title: 'T', description: 'd', ticket: 'X-1', tickets: [{ key: 'X-2' }] });
+  assert.deepEqual(ctx.repo.getTask(s.body.task.id)!.tickets?.map((x) => x.key), ['X-1', 'X-2']);
+  assert.equal((await call({ title: 'T', description: 'd', ticket: 'X-1' })).body.existed, true);
+  // A typed ticket beside an issue is linked after it, never the primary.
+  const u = await call({ issue: 14, ticket: 'X-9' });
+  assert.deepEqual(ctx.repo.getTask(u.body.task.id)!.tickets?.map((x) => x.key), ['gh:o/app#14', 'X-9']);
+  assert.match((await call({ issues: 'nope' }) as { body: Json }).body.error, /issues must be a list/);
+});

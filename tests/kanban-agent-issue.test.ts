@@ -551,7 +551,7 @@ test('children and parent of an allowed issue: an open source covers all of them
   assert.deepEqual(rb.issue.parent, { key: 'ZZ-1' });
 });
 
-const binding = (ctx: ReturnType<typeof setup>['ctx'], id: number) => getTicketBinding(ctx.repo.db, id);
+const binding = (ctx: ReturnType<typeof setup>['ctx'], id: number) => { const t = ctx.repo.getTask(id)?.ticket; return t ? getTicketBinding(ctx.repo.db, id, t) : undefined; };
 const bind = (ctx: ReturnType<typeof setup>['ctx'], id: number, ticket: string, site: string) => setTicketBinding(ctx.repo.db, id, { ticket, site, source: 's1' });
 
 test('a task made from a Jira issue stays readable on an open source after the issue leaves the cache, and shows the new status', async () => {
@@ -592,12 +592,13 @@ test('a task whose ticket was only typed has no binding: refused, Jira not asked
   bind(a.ctx, o.id, 'HR-3', OTHER);
   assert.equal((await a.call(undefined, a.worker({ taskId: o.id }))).status, 403);
   assert.equal(a.calls.length, 0);
-  // A bare key given as ref never uses a binding: another task's bound ticket is not readable by key.
+  // A bare key given as ref uses a binding only for a key of the asking task itself: another task's bound ticket is not readable by key.
   const b = a.task({ ticket: 'HR-9' });
   bind(a.ctx, b.id, 'HR-9', SITE);
-  assert.equal((await a.call('HR-9', a.worker({ taskId: b.id }))).status, 403);
+  assert.equal((await a.call('HR-9', a.worker({ taskId: t.id }))).status, 403);
   assert.equal((await a.call('HR-9')).status, 403);
   assert.equal(a.calls.length, 0);
+  assert.equal((await a.call('HR-9', a.worker({ taskId: b.id }))).status, 200);
 });
 
 test('the first successful own-ticket read through the cache binds it, and a later read works with an empty cache', async () => {
@@ -672,4 +673,29 @@ test('the binding outlives the event history: more than the trim cap of later ev
   // Rows go with the task.
   a.ctx.repo.deleteTask(made.taskId);
   assert.equal(binding(a.ctx, made.taskId), undefined);
+});
+
+test('several tickets: bound per key, the first Jira key is read without ref and names the others, an own key as ref uses its own link and binding, a typed key stays refused', async () => {
+  const a = setup({ sources: [jira([])], listed: { [SITE]: ['HR-1', 'HR-2'] } });
+  const t = a.task({ tickets: [{ key: 'gh:o/r#4' }, { key: 'HR-1', url: `https://${SITE}/browse/HR-1` }, { key: 'HR-2', url: `https://${SITE}/browse/HR-2` }, { key: 'HR-3', url: `https://${SITE}/browse/HR-3` }] });
+  await a.prime();
+  const get = (k: string) => getTicketBinding(a.ctx.repo.db, t.id, k);
+  // The list refresh bound each listed key on its own: the second does not erase the first.
+  assert.equal(get('HR-1')?.site, SITE);
+  assert.equal(get('HR-2')?.site, SITE);
+  assert.equal(get('HR-3'), undefined);
+  a.restart();
+  a.calls.length = 0;
+  const first = await a.call(undefined, worker(a, t.id));
+  assert.equal(first.status, 200, first.text);
+  assert.equal(first.body.issue.key, 'HR-1');
+  assert.match(first.body.notes.join(' '), /HR-2, HR-3[\s\S]*ref/);
+  const second = await a.call('hr-2', worker(a, t.id));
+  assert.equal(second.status, 200, second.text);
+  assert.equal(second.body.issue.key, 'HR-2');
+  assert.ok(a.calls.every((c) => c.url.startsWith(`https://${SITE}/`)));
+  // A typed key nobody verified is not readable through the open source, with or without the task.
+  const before = a.calls.length;
+  assert.equal((await a.call('HR-3', worker(a, t.id))).status, 403);
+  assert.equal(a.calls.length, before);
 });

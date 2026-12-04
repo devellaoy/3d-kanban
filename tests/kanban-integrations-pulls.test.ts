@@ -29,6 +29,12 @@ test('a bundle: the same branch, or the same ticket, across the repositories', (
   assert.equal(prState({ state: 'OPEN', isDraft: true }), 'DRAFT');
 });
 
+test("a PR naming any of a task's Jira keys is offered", () => {
+  const task = { id: 7, ticket: 'UYT-1', tickets: [{ key: 'UYT-1' }, { key: 'gh:o/web#5' }, { key: 'UYT-14150' }], branches: {}, prs: [] };
+  assert.deepEqual(findBundle(LISTS, { taskId: 7 }, task).map((p) => `${p.repo}#${p.number}`), ['o/web#12']);
+  assert.deepEqual(findBundle(LISTS, { taskId: 7 }, { ...task, tickets: [{ key: 'UYT-1' }, { key: 'UYT-1415' }] }).map((p) => `${p.repo}#${p.number}`), ['o/api#10', 'o/web#10']);
+});
+
 test("a task's bundle: its linked PRs, its branches in any repository, its ticket", () => {
   const task = {
     id: 7,

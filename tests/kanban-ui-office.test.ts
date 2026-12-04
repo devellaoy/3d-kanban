@@ -46,6 +46,10 @@ test('the desk card: task, title, phase and round, what it waits on', () => {
     name: '🗂️ #14',
     summary: 'waiting · ✅ the plan waits for your approval',
   });
+  // The primary issue, and how many more the task links to.
+  assert.equal(kanbanCard(k({ title: 'Fix', ticket: 'gh:acme/api#12' }), NOW)!.name, '🗂️ #14 · api#12 · Fix');
+  assert.equal(kanbanCard(k({ title: 'Fix', ticket: 'UYT-9', ticketCount: 3 }), NOW)!.name, '🗂️ #14 · UYT-9 +2 · Fix');
+  assert.equal(kanbanCard(k({ ticket: 'UYT-9', ticketCount: 1 }), NOW)!.name, '🗂️ #14 · UYT-9');
   // The last phase isn't shown once its run is over: the column is.
   assert.equal(kanbanCard(k({ status: 'review', phase: 'review', runState: 'idle', round: 3, rounds: 3 }), NOW)!.summary, 'in review 3/3 · 👀 ready for your review');
   assert.equal(kanbanCard(k({ status: 'waiting', runState: 'idle', waitingReason: 'usage_limit', retryAt: NOW + 65_000 }), NOW)!.summary, 'waiting · ⏳ retries in 1 min 05 s');
@@ -266,9 +270,14 @@ test('an issue as a task: ticket, description and a card that is the task’s ow
   assert.ok('msg' in made);
   assert.equal(made.msg.task.title, 'Login loops');
   assert.equal(made.msg.task.ticket, 'gh:acme/api#12');
-  assert.equal(cardIsTasks('gh:acme/api#12', 'acme/api', 12), true);
-  assert.equal(cardIsTasks('gh:acme/api#12', 'acme/api', 13), false);
-  assert.equal(cardIsTasks(undefined, 'acme/api', 12), false);
+  assert.equal(cardIsTasks(['gh:acme/api#12'], 'acme/api', 12), true);
+  assert.equal(cardIsTasks(['gh:acme/api#12'], 'acme/api', 13), false);
+  assert.equal(cardIsTasks([], 'acme/api', 12), false);
+  // Any of the task's issues makes the card its own, a card from the issue sources by its key.
+  assert.equal(cardIsTasks(['UYT-1', 'gh:acme/api#12'], 'acme/api', 12), true);
+  assert.equal(cardIsTasks(['UYT-1', 'UYT-2'], 'acme/api', 12, 'UYT-2'), true);
+  assert.equal(cardIsTasks(['UYT-1', 'gh:acme/api#12'], 'acme/api', 12, 'UYT-3'), false);
+  assert.equal(cardIsTasks(['UYT-1'], undefined, 12), false);
 });
 
 test('the worker window’s tabs: only a task worker has them, and each worker keeps its own', () => {

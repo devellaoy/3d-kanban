@@ -7,6 +7,7 @@ import type { IssueSourceConfig, IssueSourceKind } from './issue-sources.js';
 import type { JiraConnectionStatus } from './jira-connections.js';
 import type { StatusCategory } from './browse.js';
 import type { PrReview } from './prs.js';
+import type { TicketFields } from './tickets.js';
 import type { CoReviewer, ReviewPanelPart, ReviewSettings } from './review.js'; export { MAX_EXTRA_REVIEWERS } from './review.js'; export type { CoReviewer, ReviewPanelPart, ReviewSettings, ReviewerSpec } from './review.js';
 import type { ImplementPermission, PlanPermission } from './permissions.js'; export type { ImplementPermission, PlanPermission };
 
@@ -135,7 +136,7 @@ export interface LegacyRef {
 }
 
 /** A task as the server keeps it, in full (the detail view). */
-export interface KanbanTask {
+export interface KanbanTask extends TicketFields {
   /** Integer, global across projects: #123. Migrated tasks keep their old id. */
   id: number;
   /** The floor id of its project. */
@@ -144,9 +145,6 @@ export interface KanbanTask {
   description: string;
   type: TaskType;
   status: TaskStatus;
-  /** An issue key: `UYT-1415` (Jira), `gh:owner/repo#12`, `ghp:owner/3#PVTI_…`. */
-  ticket?: string;
-  ticketUrl?: string;
   /** The ProjectRepo ids it works in; null = all of the project's repositories. */
   repoIds: string[] | null;
   /** The phase it's in, or last ran. */
@@ -223,14 +221,12 @@ export interface QueuedRun {
 }
 
 /** A task as the board shows it: no description body, just what the card's badges need. */
-export interface KanbanTaskCard {
+export interface KanbanTaskCard extends TicketFields {
   id: number;
   project: string;
   title: string;
   type: TaskType;
   status: TaskStatus;
-  ticket?: string;
-  ticketUrl?: string;
   /** null = all of the project's repositories; the UI names them from KanbanProjectInfo.repos. */
   repoIds: string[] | null;
   phase?: RunPhase;
@@ -493,12 +489,10 @@ export interface SkillInfo {
 // --- What agents get about other tasks ------------------------------------------------------------
 
 /** Another task, as `office-tasks get`, MCP get_task and /api/tasks/reference hand it to an agent. */
-export interface TaskRefBundle {
+export interface TaskRefBundle extends TicketFields {
   id: number;
   title: string;
   description: string;
-  ticket?: string;
-  ticketUrl?: string;
   project: { id: string; name: string };
   repos: { id: string; name: string; branch?: string; remote?: string }[];
   status: TaskStatus;
@@ -568,7 +562,7 @@ export type { KanbanChangedFile, KanbanDiff, KanbanCommit, KanbanRepoChangesInfo
 export interface KanbanWorkerSummary {
   taskId: number;
   role: KanbanRole;
-  title?: string; ticket?: string; // ticket: the task's issue key (UYT-12, gh:owner/repo#5), for the card over its head
+  title?: string; ticket?: string; ticketCount?: number; // ticket: the task's issue key (UYT-12, gh:owner/repo#5), for the card over its head
   status?: TaskStatus;
   phase?: RunPhase;
   /** A plan phase that does not run in Claude's auto mode (Claude's plan mode, or Codex): its exit prompt is the engine's to answer, so the worker is not waiting on anyone at it. */

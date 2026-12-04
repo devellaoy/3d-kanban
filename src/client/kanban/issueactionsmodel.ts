@@ -17,6 +17,22 @@ export interface ActionIssue {
 /** The name the issue's comment box keeps across redraws (its data-focus): the issue's own, so the box of another issue the task is linked to next is another box (the large editor follows a field by this name, ui/textexpand.ts). */
 export const commentFocus = (issue: Pick<ActionIssue, 'key' | 'sourceId'>) => `issue-comment:${issue.sourceId ?? ''}:${issue.key}`;
 
+/**
+ * The comments being written in a task's Issue tab, by task and issue (`id`): the tab shows one issue
+ * at a time and builds its comment box again when another is selected, so what was typed under an
+ * issue is kept here and put back when that issue is shown again. An empty box (a sent comment
+ * empties it) keeps nothing. They live as long as the task's window.
+ */
+export function commentDrafts() {
+  const held = new Map<string, string>();
+  return {
+    keep: (id: string, text: string) => void (text.trim() ? held.set(id, text) : held.delete(id)),
+    of: (id: string) => held.get(id) ?? '',
+    /** A comment was posted: its draft goes, unless a newer one was typed meanwhile. */
+    sent: (id: string, text: string) => void (held.get(id)?.trim() === text.trim() && held.delete(id)),
+  };
+}
+
 /** A link from a source, only when it's http(s): nothing else goes into an href. */
 export function safeUrl(url: string | undefined): string {
   return url && /^https?:\/\//i.test(url) ? url : '';

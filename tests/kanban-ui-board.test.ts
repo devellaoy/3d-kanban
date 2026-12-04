@@ -74,6 +74,11 @@ test('the search matches #id exactly, and words anywhere in title, ticket, tags 
   assert.equal(matchesFilter(c, f({ q: 'login uyt-1415' }), project), true);
   assert.equal(matchesFilter(c, f({ q: 'auth api' }), project), true);
   assert.equal(matchesFilter(c, f({ q: 'login logout' }), project), false, 'every word has to match');
+  // A task with several issues is found by any of their keys.
+  const two = card(13, { title: 'Two issues', ticket: 'UYT-1', tickets: [{ key: 'UYT-1' }, { key: 'gh:acme/api#77' }] });
+  assert.equal(matchesFilter(two, f({ q: 'api#77' }), project), true);
+  assert.equal(matchesFilter(two, f({ q: 'uyt-1' }), project), true);
+  assert.equal(matchesFilter(two, f({ q: 'uyt-2' }), project), false);
 });
 
 test('the repository filter: a task with no subset works in all of its project’s repositories', () => {
@@ -96,6 +101,11 @@ test('state, tool and ticket filters', () => {
   assert.deepEqual(ids(f({ tools: ['codex'] })), [3]);
   assert.deepEqual(ids(f({ ticket: 'with' })), [4]);
   assert.deepEqual(ids(f({ ticket: 'without' })), [1, 2, 3]);
+  // The list decides, whatever the legacy field says.
+  const listed = card(5, { tickets: [{ key: 'X-2' }, { key: 'X-3' }] });
+  assert.equal(matchesFilter(listed, f({ ticket: 'with' }), project), true);
+  assert.equal(matchesFilter(listed, f({ ticket: 'without' }), project), false);
+  assert.equal(matchesFilter(card(6, { tickets: [] }), f({ ticket: 'without' }), project), true);
   assert.equal(filterActive(f()), false);
   assert.equal(filterActive(f({ q: '  ' })), false);
   assert.equal(filterActive(f({ ticket: 'with' })), true);

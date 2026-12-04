@@ -329,7 +329,7 @@ const BASE_INSTRUCTIONS =
 /** The one place the kanban guidance is said, so "get an agent to do this" lands on the board. */
 const KANBAN_NOTE =
   'This office runs a kanban: when you are asked to create a task, or to get an agent or worker to do some piece of work, use create_task (the task goes on the board and through plan, runs and review); ' +
-  'use hire_worker only when explicitly asked for a plain one-off worker outside the kanban. get_task and search_tasks read tasks, and get_issue reads the Jira ticket linked to one.';
+  'use hire_worker only when explicitly asked for a plain one-off worker outside the kanban. get_task and search_tasks read tasks, and get_issue reads the Jira tickets linked to one (by key when it has several).';
 
 /** The server's instructions; the kanban sentence only for the workers the office tells about tasks. */
 export function instructions(env) {

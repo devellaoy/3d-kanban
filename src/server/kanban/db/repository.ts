@@ -31,6 +31,8 @@ import type { PrReview } from '../../../shared/kanban/prs.js';
 import { TASK_COLUMNS, clean, json, opt, toDb } from './columns.js';
 import { toCard, type CardReview } from './card.js';
 import { prLink, setPrLinkMarks } from './prlinks.js';
+import { listTaskTickets, setTaskTickets, tasksOfTicket, ticketTaskIds, ticketsByTask } from './tasktickets.js';
+import { withPrimary, type TaskTicket } from '../../../shared/kanban/tickets.js';
 
 export { toCard, type CardReview };
 
@@ -48,6 +50,8 @@ export interface NewTask {
   status?: KanbanTask['status'];
   ticket?: string;
   ticketUrl?: string;
+  /** Every linked issue, the primary first; wins over `ticket` / `ticketUrl`, which then only name the primary one. */
+  tickets?: TaskTicket[];
   repoIds?: string[] | null;
   tool: KanbanTool;
   model?: string;
@@ -174,10 +178,10 @@ export class KanbanRepository {
     const created = t.createdAt ?? now;
     this.db
       .prepare(
-        `INSERT INTO tasks (id, project, title, description, type, status, ticket, ticket_url, tool, model, effort, use_plan, plan_approval, use_review, goal,
+        `INSERT INTO tasks (id, project, title, description, type, status, tool, model, effort, use_plan, plan_approval, use_review, goal,
           overrides, tags, flags, summary, branch, worktree, created_by, created_at, updated_at, started_at, finished_at, done_at, archived_at,
           legacy_source, legacy_id, migrated_at, created_by_account, desk_id)
-         VALUES (@id, @project, @title, @description, @type, @status, @ticket, @ticketUrl, @tool, @model, @effort, @usePlan, @planApproval, @useReview, @goal,
+         VALUES (@id, @project, @title, @description, @type, @status, @tool, @model, @effort, @usePlan, @planApproval, @useReview, @goal,
           @overrides, @tags, @flags, @summary, @branch, @worktree, @createdBy, @createdAt, @updatedAt, @startedAt, @finishedAt, @doneAt, @archivedAt,
           @legacySource, @legacyId, @migratedAt, @createdByAccount, @deskId)`,
       )
@@ -188,8 +192,6 @@ export class KanbanRepository {
         description: t.description ?? '',
         type: t.type ?? 'implement',
         status: t.status ?? 'todo',
-        ticket: t.ticket ?? null,
-        ticketUrl: t.ticketUrl ?? null,
         tool: t.tool,
         model: t.model ?? null,
         effort: t.effort ?? null,
@@ -217,6 +219,8 @@ export class KanbanRepository {
         deskId: t.deskId ?? null,
       });
     if (t.repoIds?.length) this.setTaskRepos(id, t.repoIds);
+    const tickets = t.tickets ?? withPrimary([], t.ticket ?? null, t.ticketUrl);
+    if (tickets.length) setTaskTickets(this.db, id, tickets);
     this.db.prepare(`INSERT INTO meta (key, value) VALUES ('next_task_id', ?) ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))`).run(String(id + 1));
     return this.getTask(id)!;
   }
@@ -228,14 +232,17 @@ export class KanbanRepository {
 
   /** Full tasks of a project (or every project), archived ones only when asked. */
   listTasks(project: string | null, opts: { includeArchived?: boolean } = {}): KanbanTask[] {
-    return (this.selectTasks(project, opts, '*') as Row[]).map((r) => this.task(r));
+    const rows = this.selectTasks(project, opts, '*') as Row[];
+    const tickets = ticketsByTask(this.db, rows.map((r) => r.id as number));
+    return rows.map((r) => this.task(r, tickets));
   }
 
   /** The board's cards (no descriptions), newest change first. */
   listCards(project: string | null, opts: { includeArchived?: boolean } = {}, review?: CardReview): KanbanTaskCard[] {
     const rows = this.selectTasks(project, opts, `*, '' AS description`) as Row[];
     const counts = this.commentCounts(rows.map((r) => r.id as number));
-    return rows.map((r) => toCard(this.task(r), counts.get(r.id as number) ?? 0, review));
+    const tickets = ticketsByTask(this.db, rows.map((r) => r.id as number));
+    return rows.map((r) => toCard(this.task(r, tickets), counts.get(r.id as number) ?? 0, review));
   }
 
   /** One task's card. */
@@ -276,21 +283,19 @@ export class KanbanRepository {
       args.push(filter.retryDue);
     }
     const rows = this.db.prepare(`SELECT * FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`).all(...args) as Row[];
-    return rows.map((r) => this.task(r));
+    const tickets = ticketsByTask(this.db, rows.map((r) => r.id as number));
+    return rows.map((r) => this.task(r, tickets));
   }
 
-  /** The task a ticket already has in a project (issues → tasks is idempotent by ticket). */
+  /** The first task (by id) that links an issue, in any position and any letter case; archived ones too (issues → tasks is idempotent by ticket). */
   findTaskByTicket(project: string, ticket: string): KanbanTask | undefined {
-    const row = this.db.prepare('SELECT * FROM tasks WHERE project = ? AND ticket = ? ORDER BY id LIMIT 1').get(project, ticket) as Row | undefined;
-    return row && this.task(row);
+    const id = tasksOfTicket(this.db, project, ticket)[0];
+    return id === undefined ? undefined : this.getTask(id);
   }
 
-  /** Each ticket of the project's tasks and the first task made for it, in one query (the 3D issues board's 🗂️ #N). */
+  /** Each issue linked in the project's tasks and the first task made for it, in one query (the 3D issues board's 🗂️ #N). */
   ticketTaskIds(project: string): Map<string, number> {
-    const rows = this.db.prepare("SELECT ticket, id FROM tasks WHERE project = ? AND ticket IS NOT NULL AND ticket <> '' ORDER BY id").all(project) as { ticket: string; id: number }[];
-    const out = new Map<string, number>();
-    for (const r of rows) if (!out.has(r.ticket)) out.set(r.ticket, r.id);
-    return out;
+    return ticketTaskIds(this.db, project);
   }
 
   findTaskByLegacy(source: string, legacyId: number): KanbanTask | undefined {
@@ -323,6 +328,13 @@ export class KanbanRepository {
       const r = this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE id = @id`).run(args);
       if (!r.changes) return undefined;
       if (touchedRepos) this.setTaskRepos(id, repoIds ?? null);
+      // The issue fields go only through the list (tasktickets.ts mirrors the primary into tasks.ticket). `tickets` replaces the list;
+      // else a legacy `ticket` / `ticketUrl` that is present changes only the primary one, and present as null or undefined clears it, as the columns did.
+      if (patch.tickets) setTaskTickets(this.db, id, patch.tickets);
+      else if ('ticket' in patch || 'ticketUrl' in patch) {
+        const key = 'ticket' in patch ? (patch.ticket ?? null) : undefined;
+        setTaskTickets(this.db, id, withPrimary(listTaskTickets(this.db, id), key, 'ticketUrl' in patch ? (patch.ticketUrl ?? null) : undefined));
+      }
       return this.getTask(id);
     });
   }
@@ -717,8 +729,9 @@ export class KanbanRepository {
 
   // --- Row mapping --------------------------------------------------------------------------------
 
-  private task(r: Row): KanbanTask {
+  private task(r: Row, preloaded?: Map<number, TaskTicket[]>): KanbanTask {
     const id = r.id as number;
+    const tickets = preloaded ? (preloaded.get(id) ?? []) : listTaskTickets(this.db, id);
     const legacy: LegacyRef | undefined = r.legacy_source ? { source: r.legacy_source as string, id: r.legacy_id as number, migratedAt: (r.migrated_at as number) ?? 0 } : undefined;
     const queued = json<KanbanTask['queuedRun']>(r.queued_run, undefined);
     const queuedOld = queued?.prompt === 'unhold' ? queued : undefined;
@@ -729,8 +742,9 @@ export class KanbanRepository {
       description: (r.description as string) ?? '',
       type: r.type as KanbanTask['type'],
       status: r.status as KanbanTask['status'],
-      ticket: opt(r.ticket),
-      ticketUrl: opt(r.ticket_url),
+      ticket: tickets[0]?.key,
+      ticketUrl: tickets[0]?.url,
+      tickets,
       repoIds: this.repoIdsOf(id),
       phase: opt(r.phase),
       runState: (r.run_state as KanbanTask['runState']) ?? 'idle',

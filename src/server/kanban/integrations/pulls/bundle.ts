@@ -6,6 +6,7 @@
 import type { GhPull } from '../../../../shared/protocol.js';
 import { sameRepo } from '../../../../shared/floors.js';
 import type { KanbanPrBundleItem, KanbanPrLink, KanbanTask, ProjectRepo } from '../../../../shared/kanban/types.js';
+import { ticketKeys, type TicketFields } from '../../../../shared/kanban/tickets.js';
 import { INTEGRATION_BRANCHES } from '../../../../shared/kanban/prs.js';
 
 /** A project repository's pull requests, as the board (or gh) listed them. */
@@ -35,6 +36,9 @@ export function ticketToken(ticket: string | undefined): string | undefined {
   if (/^gh[p]?:/i.test(t)) return undefined;
   return /^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(t) ? t : undefined;
 }
+
+/** The tokens of every issue a task links to (those that can be matched by text). */
+export const ticketTokens = (t: TicketFields): string[] => ticketKeys(t).flatMap((k) => ticketToken(k) ?? []);
 
 /** Whether a title or branch names the ticket, as a whole word (UYT-14 doesn't match UYT-145). */
 export function mentionsTicket(text: string, token: string): boolean {
@@ -141,7 +145,7 @@ export function branchPrs(
 export function findBundle(
   lists: RepoPulls[],
   by: BundleBy,
-  task?: Pick<KanbanTask, 'id' | 'branch' | 'ticket' | 'prs'> & { branches?: Record<string, string> },
+  task?: Pick<KanbanTask, 'id' | 'branch' | 'ticket' | 'tickets' | 'prs'> & { branches?: Record<string, string> },
   tasksOf?: (repo: string, number: number) => number | undefined,
 ): KanbanPrBundleItem[] {
   const out = new Map<string, KanbanPrBundleItem>();
@@ -161,19 +165,19 @@ export function findBundle(
     });
   };
   let branches = new Set<string>();
-  let token: string | undefined;
+  let tokens: string[] = [];
   let links: KanbanPrLink[] = [];
   if (by.taskId !== undefined) {
     if (!task) return [];
     links = task.prs;
     for (const b of [task.branch, ...Object.values(task.branches ?? {}), ...task.prs.map((p) => p.branch)]) if (b) branches.add(b);
-    token = ticketToken(task.ticket);
+    tokens = ticketTokens(task);
   } else if (by.branch) branches = new Set([by.branch]);
-  else if (by.ticket) token = ticketToken(by.ticket) ?? by.ticket.trim();
+  else if (by.ticket) tokens = [ticketToken(by.ticket) ?? by.ticket.trim()];
   for (const l of lists) {
     for (const p of l.pulls) {
       const linked = links.some((k) => k.number === p.number && (k.repo ? k.repo.toLowerCase() === l.repo.toLowerCase() : k.repoId === l.repoId));
-      if (linked || (p.headRefName && branches.has(p.headRefName)) || (token && (mentionsTicket(p.title, token) || mentionsTicket(p.headRefName ?? '', token)))) add(l, p);
+      if (linked || (p.headRefName && branches.has(p.headRefName)) || tokens.some((t) => mentionsTicket(p.title, t) || mentionsTicket(p.headRefName ?? '', t))) add(l, p);
     }
   }
   // Linked PRs the lists don't have (closed long ago, or a repository gh can't list right now).
@@ -214,7 +218,7 @@ export interface FoundPr {
  */
 export function findTaskPrs(
   lists: FoundList[],
-  task: Pick<KanbanTask, 'id' | 'branch' | 'ticket'> & { branches: Record<string, string> },
+  task: Pick<KanbanTask, 'id' | 'branch' | 'ticket' | 'tickets'> & { branches: Record<string, string> },
   ownersOf: (pr: { repo: string; number: number; url: string }) => number[],
   shared: (repo: string, branch: string) => boolean = () => false,
 ): { byBranch: FoundPr[]; sharedBranch: FoundPr[]; byTicket: FoundPr[]; skipped: { repo: string; number: number; reason: string }[] } {
@@ -222,7 +226,7 @@ export function findTaskPrs(
   const sharedBranch: FoundPr[] = [];
   const byTicket: FoundPr[] = [];
   const skipped: { repo: string; number: number; reason: string }[] = [];
-  const token = ticketToken(task.ticket);
+  const tokens = ticketTokens(task);
   const seen = new Set<string>();
   for (const l of lists) {
     const branch = task.branches[l.repoId] ?? (l.primary ? task.branch : undefined);
@@ -231,7 +235,7 @@ export function findTaskPrs(
       if (seen.has(key)) continue;
       const head = p.headRefName;
       const onBranch = !!branch && head === branch;
-      const onTicket = !!token && (mentionsTicket(p.title, token) || mentionsTicket(head ?? '', token));
+      const onTicket = tokens.some((t) => mentionsTicket(p.title, t) || mentionsTicket(head ?? '', t));
       if (!onBranch && !onTicket) continue;
       seen.add(key);
       const owners = ownersOf({ repo: l.repo, number: p.number, url: p.url });

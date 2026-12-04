@@ -8,6 +8,7 @@ import type { KanbanContext } from '../../registry.js';
 import type { KanbanTask, TaskRefBundle } from '../../../../shared/kanban/types.js';
 import { projectRepos } from '../../projects.js';
 import { clip } from '../util.js';
+import { hasTicket, ticketKeys, ticketsOf } from '../../../../shared/kanban/tickets.js';
 import { holdLine } from '../../../../shared/kanban/hold.js';
 
 /** How big the parts of a bundle get, so one task never floods an agent's context. */
@@ -42,11 +43,11 @@ export function parseTaskRef(raw: string): TaskRef | undefined {
  * or else a task whose ticket is that number, never a title with the number in it; text finds the
  * task whose ticket it is exactly (any case), or else the tasks with it in their title.
  */
-export function resolveTaskRef<T extends Pick<KanbanTask, 'id' | 'title' | 'ticket' | 'updatedAt'>>(raw: string, tasks: T[]): T[] {
+export function resolveTaskRef<T extends Pick<KanbanTask, 'id' | 'title' | 'ticket' | 'tickets' | 'updatedAt'>>(raw: string, tasks: T[]): T[] {
   const ref = parseTaskRef(raw);
   if (!ref) return [];
   const needle = (ref.kind === 'id' ? String(ref.id) : ref.text).toLowerCase();
-  const byTicket = () => tasks.filter((t) => (t.ticket ?? '').toLowerCase() === needle);
+  const byTicket = () => tasks.filter((t) => hasTicket(t, needle));
   let pool: T[];
   if (ref.kind === 'id') {
     const byId = tasks.filter((t) => t.id === ref.id);
@@ -60,14 +61,14 @@ export function resolveTaskRef<T extends Pick<KanbanTask, 'id' | 'title' | 'tick
 
 /** A task in a list of candidates: enough to pick one. */
 export function candidate(t: KanbanTask) {
-  return { id: t.id, title: t.title, ...(t.ticket ? { ticket: t.ticket } : {}), status: t.status, type: t.type, project: t.project, updatedAt: t.updatedAt };
+  return { id: t.id, title: t.title, ...(t.ticket ? { ticket: t.ticket } : {}), ...(t.tickets?.length ? { tickets: t.tickets } : {}), status: t.status, type: t.type, project: t.project, updatedAt: t.updatedAt };
 }
 
 /** Tasks with `q` in their title, ticket or description, newest first. */
 export function searchTasks(tasks: KanbanTask[], q: string, limit: number = REF_LIMITS.search): KanbanTask[] {
   const n = q.trim().toLowerCase();
   if (!n) return [];
-  const score = (t: KanbanTask) => ((t.ticket ?? '').toLowerCase() === n ? 3 : t.title.toLowerCase().includes(n) ? 2 : (t.ticket ?? '').toLowerCase().includes(n) ? 1 : 0);
+  const score = (t: KanbanTask) => (hasTicket(t, n) ? 3 : t.title.toLowerCase().includes(n) ? 2 : ticketKeys(t).some((k) => k.toLowerCase().includes(n)) ? 1 : 0);
   return tasks
     .filter((t) => score(t) > 0 || t.description.toLowerCase().includes(n))
     .sort((a, b) => score(b) - score(a) || b.updatedAt - a.updatedAt)
@@ -123,6 +124,7 @@ export function taskBundle(ctx: KanbanContext, t: KanbanTask): TaskRefBundle {
     description: clip(t.description, REF_LIMITS.description),
     ...(t.ticket ? { ticket: t.ticket } : {}),
     ...(t.ticketUrl ? { ticketUrl: t.ticketUrl } : {}),
+    ...(t.tickets?.length ? { tickets: t.tickets } : {}),
     project: { id: t.project, name: def?.name ?? t.project },
     repos: repos.map((r) => {
       const branch = branches[r.id] ?? (r.primary ? t.branch : undefined) ?? t.branch;
@@ -201,9 +203,9 @@ export function referencedTasks(text: string, tasks: KanbanTask[], selfId: numbe
   };
   for (const id of scanTaskIds(text)) add(String(id));
   for (const ticket of scanTickets(text)) {
-    if (self?.ticket && self.ticket.toLowerCase() === ticket.toLowerCase()) continue;
+    if (hasTicket(self, ticket)) continue;
     // A ticket id only counts when a task has it exactly, not as a bit of a title.
-    if (tasks.some((t) => (t.ticket ?? '').toLowerCase() === ticket.toLowerCase())) add(ticket);
+    if (tasks.some((t) => hasTicket(t, ticket))) add(ticket);
   }
   return out;
 }
@@ -218,7 +220,7 @@ export function referencedTasksMarkdown(bundles: TaskRefBundle[]): string {
       `- Project: ${b.project.name} (${b.project.id})`,
       `- Status: ${b.status === 'on_hold' ? 'On hold' : b.status}${b.phase ? `, phase ${b.phase}` : ''}`,
       ...(b.hold ? [`- ${holdLine({ ...b.hold, by: '', from: 'waiting' }, Date.now())}`] : []),
-      ...(b.ticket ? [`- Ticket: ${b.ticket}${b.ticketUrl ? ` ${b.ticketUrl}` : ''}`] : []),
+      ...ticketsOf(b).map((x) => `- Ticket: ${x.key}${x.url ? ` ${x.url}` : ''}`),
       ...b.repos.map((r) => `- Repository ${r.name}${r.remote ? ` (${r.remote})` : ''}${r.branch ? `: branch ${r.branch}` : ''}`),
       ...b.prs.map((p) => `- Pull request ${p.repo ? `${p.repo}#` : '#'}${p.number} (${p.state}): ${p.url}`),
       ...b.reportFiles.map((f) => `- Report file: ${f}`),

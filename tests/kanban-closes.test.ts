@@ -51,7 +51,7 @@ test('ensureClosingRef adds the line, leaves a referenced issue alone, and warns
   const url = 'https://github.com/acme/api/pull/3';
   let calls: { args: string[]; body?: string }[] = [];
   let r = await ensureClosingRef({ prUrl: url, ref: 'gh:acme/api#7', cwd: '.', run: stub({ body: 'Did it', baseRefName: 'main', closingIssuesReferences: [] }, (calls = [])), defaultBranch: 'main' });
-  assert.deepEqual(r, { edited: true, added: true });
+  assert.deepEqual(r, { edited: true, added: true, addedRefs: ['gh:acme/api#7'] });
   assert.equal(calls.find((c) => c.args[1] === 'edit')?.body, 'Did it\n\nCloses #7\n');
 
   r = await ensureClosingRef({ prUrl: url, ref: 'gh:acme/web#7', cwd: '.', run: stub({ body: '', baseRefName: 'main', closingIssuesReferences: [] }, (calls = [])), defaultBranch: 'main' });
@@ -588,7 +588,7 @@ function movable(first: string, extra: { updatedAt?: () => string; office?: bool
   const checked = new Map<string, ClosingMark>();
   const sync = async () => (checkClosing(ctx, 'api', checked, io), await closingsIdle());
   const retarget = (ticket: string | undefined) => { events.push({ kind: 'edited', data: { ticketWas: task.ticket } }); task.ticket = ticket; };
-  return { pr, task, comments, sync, retarget };
+  return { pr, task, comments, events, sync, retarget };
 }
 
 test('a ticket changed to another issue in the same run: the new line is added and the old office line is gone', async () => {
@@ -707,4 +707,24 @@ test('a line the office took out and the author wrote again is the author’s: i
   assert.equal(t.pr.body, 'Did it\n\nCloses #8\n\nCloses #7\n');
   assert.equal(t.pr.edits, edits);
   assert.equal(t.comments.filter((c) => /still closes acme\/api#7/.test(c)).length, 1);
+});
+
+test('a task with two GitHub issues gets both lines; removing one takes only its own line out (a ticketsRemoved or an old ticketWas event)', async () => {
+  for (const removed of [{ ticketsRemoved: ['gh:acme/api#8'] }, { ticketWas: 'gh:acme/api#8' }]) {
+    const t = movable('Did it');
+    t.task.tickets = [{ key: 'gh:acme/api#7' }, { key: 'gh:acme/api#8' }];
+    await t.sync();
+    assert.equal(t.pr.body, 'Did it\n\nCloses #7\nCloses #8\n');
+    const edits = t.pr.edits;
+    await t.sync();
+    assert.equal(t.pr.edits, edits, 'nothing more to do');
+    t.task.tickets = [{ key: 'gh:acme/api#7' }];
+    t.events.push({ kind: 'edited', data: removed });
+    await t.sync();
+    assert.equal(t.pr.body, 'Did it\n\nCloses #7\n');
+    // Added back: current again, so its line is put in again and never counted as a former issue.
+    t.task.tickets = [{ key: 'gh:acme/api#7' }, { key: 'gh:acme/api#8' }];
+    await t.sync();
+    assert.equal(t.pr.body, 'Did it\n\nCloses #7\n\nCloses #8\n');
+  }
 });

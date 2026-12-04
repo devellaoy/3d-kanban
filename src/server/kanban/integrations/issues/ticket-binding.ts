@@ -5,7 +5,8 @@
 import type { KanbanContext } from '../../registry.js';
 import type { NormalizedIssue } from '../../../../shared/kanban/types.js';
 import { sameJiraSite } from '../../../../shared/kanban/jira-connections.js';
-import { getTicketBinding, setTicketBinding, ticketTasks } from '../../db/ticketbindings.js';
+import { getTicketBinding, setTicketBinding } from '../../db/ticketbindings.js';
+import { ticketTasks } from '../../db/tasktickets.js';
 import { urlSite } from './agent-read-scope.js';
 
 /** The project's tasks per ticket, for binding many issues at once (see bindTicket). */
@@ -19,7 +20,7 @@ export function bindTicket(ctx: KanbanContext, project: string, issue: Normalize
   try {
     const key = issue.key.toUpperCase();
     for (const id of (tasks ?? ticketTasks(ctx.repo.db, project, issue.key)).get(key) ?? []) {
-      const had = getTicketBinding(ctx.repo.db, id);
+      const had = getTicketBinding(ctx.repo.db, id, issue.key);
       if (had && had.ticket.toUpperCase() === key && sameJiraSite(had.site, site) && had.source === issue.sourceId) continue;
       setTicketBinding(ctx.repo.db, id, { ticket: issue.key, site, ...(issue.sourceId ? { source: issue.sourceId } : {}) });
     }

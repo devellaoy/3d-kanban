@@ -496,7 +496,7 @@ export class Orchestrator {
         taskId: task.id,
         role: w.kanban!.role,
         ...(seat ? { seat } : {}),
-        title: task.title, ...(task.ticket ? { ticket: task.ticket } : {}),
+        title: task.title, ...(task.ticket ? { ticket: task.ticket } : {}), ...(task.tickets && task.tickets.length > 1 ? { ticketCount: task.tickets.length } : {}),
         status: task.status,
         ...(task.phase ? { phase: task.phase, ...planModeOf(task.phase, workers.launchArgsOf(w.id)) } : {}),
         runState: task.runState,

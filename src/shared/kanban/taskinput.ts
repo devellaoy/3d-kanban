@@ -3,9 +3,10 @@
 // needs it and protocol.ts imports issueops.ts, so reaching back into protocol.ts would make a cycle.
 
 import type { ImplementPermission, KanbanEffort, KanbanTool, PlanApproval, PlanPermission, ReviewSettings, TaskType } from './types.js';
+import { parseTickets, type TaskTicket } from './tickets.js';
 import { IMPLEMENT_PERMISSIONS, PLAN_PERMISSIONS } from './permissions.js';
 import { KANBAN_EFFORTS, KANBAN_TOOLS, TASK_TYPES } from './types.js';
-import { KANBAN_LIMITS, PROJECT_ID_RE, bad, bool, isObj, list, model, optInt, optOneOf, optText, project, text, type Obj } from './validate.js';
+import { KANBAN_LIMITS, PROJECT_ID_RE, bad, bool, isObj, list, model, optInt, optOneOf, optText, project, text, url, type Obj } from './validate.js';
 
 /**
  * A ProjectRepo id. Short, so `<floorId>~<repoId>` (the synthetic RepoSource.floor of a project's other
@@ -21,6 +22,8 @@ export interface KanbanTaskInput {
   type?: TaskType;
   ticket?: string;
   ticketUrl?: string;
+  /** Issues to link besides `ticket`, the primary one stays first. */
+  tickets?: TaskTicket[];
   /** Subset of the project's repositories; null or unset: all of them. */
   repoIds?: string[] | null;
   tool?: KanbanTool;
@@ -89,7 +92,7 @@ export const PLAN_APPROVALS: readonly PlanApproval[] = ['auto', 'manual'];
  * decides `ticket` and `ticketUrl`, the message `project`, and the title defaults to the issue's, so the
  * title is optional here and those three are never read.
  */
-export type IssueTaskFields = Omit<KanbanTaskInput, 'project' | 'title' | 'ticket' | 'ticketUrl'> & { title?: string };
+export type IssueTaskFields = Omit<KanbanTaskInput, 'project' | 'title' | 'ticket' | 'ticketUrl'> & { title?: string }; // `tickets` = issues to link besides the one the task is made from
 
 /** The fields both parsers read the same way: everything but project, title, ticket and ticketUrl. */
 function sharedFields(r: Obj): IssueTaskFields {
@@ -113,6 +116,7 @@ function sharedFields(r: Obj): IssueTaskFields {
   assign('uiTesting', bool(r.uiTesting, 'uiTesting'));
   assign('tags', tags(r.tags));
   assign('attachmentIds', attachmentIds(r.attachmentIds));
+  if (r.tickets !== undefined) out.tickets = parseTickets(r.tickets);
   return out;
 }
 
@@ -136,9 +140,4 @@ export function issueTaskInput(v: unknown): IssueTaskFields {
   if (title) out.title = title;
   return out;
 }
-export function url(v: unknown): string | undefined {
-  const s = optText(v, 'The link', KANBAN_LIMITS.url)?.trim();
-  if (!s) return undefined;
-  if (!/^https?:\/\/\S+$/.test(s)) bad('The link must be an http(s) URL');
-  return s;
-}
+export { url };

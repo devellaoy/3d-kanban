@@ -11,6 +11,8 @@ import type { KanbanProjectInfo, KanbanTask, TaskOverrides } from '../../shared/
 import { checkMove, isRunning } from '../../shared/kanban/moves.js';
 import { isKanbanPromptId } from '../../shared/kanban/prompts.js';
 import { PROMPT_MAX } from '../../shared/prompts.js';
+import { ticketDiff } from '../../shared/kanban/tickets.js';
+import { deleteTicketBinding } from './db/ticketbindings.js';
 import { COMMENTS_PAGE, publicAttachment, type TaskUpdate } from './db/repository.js';
 import { projectInfo } from './projects.js';
 import { answerSecrets } from './secrets-answer.js';
@@ -74,6 +76,7 @@ export function taskUpdateFrom(ctx: KanbanContext, task: KanbanTask, patch: Kanb
   if (patch.description !== undefined) up.description = patch.description;
   if (patch.ticket !== undefined) up.ticket = patch.ticket;
   if (patch.ticketUrl !== undefined) up.ticketUrl = patch.ticketUrl;
+  if (patch.tickets !== undefined) up.tickets = patch.tickets;
   if (patch.repoIds !== undefined) up.repoIds = patch.repoIds;
   if (patch.type !== undefined) up.type = patch.type;
   if (patch.tool !== undefined) up.tool = patch.tool;
@@ -218,7 +221,8 @@ export function createCorePlugin(ctx: KanbanContext, subs: KanbanSubscriptions):
       if (!task) return;
       const up = taskUpdateFrom(ctx, task, m.patch);
       if (typeof up === 'string') return fail(c, m.rid, up);
-      ctx.repo.updateTask(task.id, up);
+      const after = ctx.repo.updateTask(task.id, up);
+      const diff = ticketDiff(task, after);
       if (m.patch.attachmentIds?.length) ctx.repo.linkAttachments(m.patch.attachmentIds, task.id);
       if (m.patch.description !== undefined) {
         // A picture taken out of the description is no longer the task's (only ones the old text linked: files listed apart from it stay).
@@ -231,10 +235,12 @@ export function createCorePlugin(ctx: KanbanContext, subs: KanbanSubscriptions):
           else ctx.repo.unlinkAttachments([id], task.id);
         }
       }
-      // A changed ticket keeps the old one in the event: the closing line written for it is taken out of the task's PR (checkClosing).
-      ctx.repo.appendEvent(task.id, 'edited', { by: c.name, fields: Object.keys(m.patch), ...('ticket' in m.patch && task.ticket ? { ticketWas: task.ticket } : {}) });
+      // The issues taken off or put on the task are in the event: the closing line written for a removed one is taken out of the task's PR (checkClosing).
+      // (Events written before the list existed carry `ticketWas`, the one issue the task had; nothing writes it any more.)
+      ctx.repo.appendEvent(task.id, 'edited', { by: c.name, fields: Object.keys(m.patch), ...(diff.added.length ? { ticketsAdded: diff.added } : {}), ...(diff.removed.length ? { ticketsRemoved: diff.removed } : {}) });
+      for (const key of diff.removed) deleteTicketBinding(ctx.repo.db, task.id, key);
       ctx.taskChanged(task.id);
-      if ('ticket' in m.patch) wallChanged(task.project);
+      if (diff.added.length || diff.removed.length) wallChanged(task.project);
       ok(c, m.rid, { taskId: task.id });
     },
 

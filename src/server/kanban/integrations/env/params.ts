@@ -4,6 +4,7 @@
 import path from 'node:path';
 import type { FloorDef } from '../../../building.js';
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
+import { ticketKeys } from '../../../../shared/kanban/tickets.js';
 import { taskRepos, workspaceDirs } from '../../engine/compose.js';
 import { taskEnvDir, taskInfoFile } from './store.js';
 
@@ -28,6 +29,8 @@ export interface EnvTaskFields {
   id: number;
   project: string;
   ticket?: string;
+  /** Every linked issue's key, the primary first. */
+  tickets?: { key: string }[];
   branch?: string;
   phase?: string;
   /** Pull requests under review, `repoId#number`. */
@@ -58,6 +61,7 @@ export function envParams(i: EnvParamsInput): Record<string, string> {
   const out: Record<string, string> = {
     OFFICE_TASK_ID: String(task.id),
     OFFICE_TASK_TICKET: task.ticket ?? '',
+    OFFICE_TASK_TICKETS: ticketKeys(task).join(','),
     OFFICE_TASK_KEY: i.key ?? envKey(task),
     OFFICE_ENV_SLOT: String(i.slot),
     OFFICE_PROJECT_ID: task.project,
@@ -78,8 +82,8 @@ export function envParams(i: EnvParamsInput): Record<string, string> {
 }
 
 /** The task fields envParams needs, from a task row (what the review tasks have as pull requests too). */
-export function taskFields(task: Pick<KanbanTask, 'id' | 'project' | 'ticket' | 'branch' | 'phase' | 'prs'>): EnvTaskFields {
-  return { id: task.id, project: task.project, ticket: task.ticket, branch: task.branch, phase: task.phase, prs: task.prs.map((p) => ({ repoId: p.repoId, number: p.number })) };
+export function taskFields(task: Pick<KanbanTask, 'id' | 'project' | 'ticket' | 'tickets' | 'branch' | 'phase' | 'prs'>): EnvTaskFields {
+  return { id: task.id, project: task.project, ticket: task.ticket, tickets: task.tickets, branch: task.branch, phase: task.phase, prs: task.prs.map((p) => ({ repoId: p.repoId, number: p.number })) };
 }
 
 /**

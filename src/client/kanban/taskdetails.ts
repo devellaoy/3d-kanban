@@ -5,6 +5,7 @@ import { h } from '../ui/dom';
 import { icon, type IconName } from '../ui/icons';
 import { btn, chip, detailsRail } from '../ui/kit';
 import { isRunning } from '../../shared/kanban/moves.js';
+import { ticketsOf } from '../../shared/kanban/tickets.js';
 import { KANBAN_TOOLS, type KanbanEffort, type KanbanTool, type TaskType } from '../../shared/kanban/types.js';
 import { codexLimitsChip } from './codexlimits';
 import { effortSelect, modelInput } from './create';
@@ -68,18 +69,15 @@ export function detailsPane(c: TaskCtx, d: Detail): HTMLElement[] {
     h('small.kb-muted', {}, `${task.model ?? 'Default model'} · ${task.effort ? `${effortName(task.effort)} effort` : 'Default effort'}`),
     change,
   );
-  const ticket = !task.ticket
-    ? null
-    : task.ticketUrl
-      ? h('a.kb-rail-mono', { href: task.ticketUrl, target: '_blank', rel: 'noopener noreferrer', title: 'Open the ticket' }, task.ticket, icon('external-link', { size: 12 }))
-      : h('span.kb-rail-mono', {}, task.ticket);
+  // Every linked issue, the primary first.
+  const tickets = ticketsOf(task).map((x) => (x.url ? h('a.kb-rail-mono', { href: x.url, target: '_blank', rel: 'noopener noreferrer', title: 'Open the ticket' }, x.key, icon('external-link', { size: 12 })) : h('span.kb-rail-mono', {}, x.key)));
   const reviewText = task.useReview
     ? ['On', [review.tool ? toolName(review.tool) : '', review.model ?? '', ...(review.extra?.length ? [`+ ${review.extra.map((x) => toolName(x.tool)).join(', ')}`] : [])].filter(Boolean).join(' '), `${review.rounds} rounds`, task.reviewRound ? `round ${task.reviewRound}` : ''].filter(Boolean).join(' · ')
     : 'Off';
   const main = detailsRail([
     { label: 'Project', value: withIcon('building-2', project?.name ?? task.project) },
     { label: repos.length > 1 ? 'Repositories' : 'Repository', value: repos.length ? h('span.kb-rail-list', {}, ...repos.map((r) => withIcon('package', r))) : null },
-    { label: 'Ticket', value: ticket },
+    { label: tickets.length > 1 ? 'Tickets' : 'Ticket', value: tickets.length ? h('span.kb-rail-list', {}, ...tickets) : null },
     { label: 'Type', value: TYPE_NAMES[task.type] },
     { label: 'Agent', value: agent },
     { label: 'Plan', value: task.usePlan ? `On · ${APPROVAL_NAMES[task.planApproval]}` : 'Off' },

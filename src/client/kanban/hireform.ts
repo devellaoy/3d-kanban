@@ -7,6 +7,7 @@
 
 import type { AgentEffort, AgentProvider, GhIssue } from '../../shared/protocol';
 import type { KanbanServerMsg } from '../../shared/kanban/protocol.js';
+import { hasTicket } from '../../shared/kanban/tickets.js';
 import type { KanbanProjectInfo, KanbanSettings, KanbanTaskCard, NormalizedIssue, PlanApproval, TaskType } from '../../shared/kanban/types.js';
 import type { Net } from '../net';
 import { store } from '../state';
@@ -289,7 +290,7 @@ export function issueTask(net: Net, issue: Pick<GhIssue, 'number' | 'title' | 'u
   const api = kanbanApi(net);
   snapshot(net, project)
     .then((s) => {
-      const same: KanbanTaskCard | undefined = ticket ? s.tasks.find((t) => t.ticket === ticket) : undefined;
+      const same: KanbanTaskCard | undefined = ticket ? s.tasks.find((t) => hasTicket(t, ticket)) : undefined;
       if (same?.status === 'todo') {
         return api.request<KanbanOk>({ t: 'kanban.task.start', id: same.id, ...(deskId ? { deskId } : {}) }).then(() => taskToast(net, `#${issue.number} was already task #${same.id}: it starts at ${deskLabel}`, same.id));
       }

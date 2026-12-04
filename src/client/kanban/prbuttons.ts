@@ -44,13 +44,13 @@ export function fetchCommentsButton(task: KanbanTask, req: Req): HTMLButtonEleme
 }
 
 /** Find PRs' tooltip, and what it says while the button is greyed out for a search. */
-const FIND = 'Look for this task’s pull requests by its branches and ticket, and link them here';
+const FIND = 'Look for this task’s pull requests by its branches and tickets, and link them here';
 const FINDING = 'Looking for the pull requests…';
 
 /** Tasks being searched, kept here because the PRs tab is drawn anew on every update: its button stays off meanwhile. */
 const finding = new Set<number>();
 
-/** Find PRs: links the PRs of the task's branches, asks about the ones that only mention its ticket. Not for an archived task. */
+/** Find PRs: links the PRs of the task's branches, asks about the ones that only mention one of its tickets. Not for an archived task. */
 export function findPrsButton(task: KanbanTask, api: KanbanApi): HTMLButtonElement | null {
   if (task.status === 'archived') return null;
   const b = btn('Find PRs', { icon: 'search', attrs: { class: 'kb-find-prs', disabled: finding.has(task.id), title: finding.has(task.id) ? FINDING : FIND, 'data-task': String(task.id), 'data-focus': 'act-find-prs' } });

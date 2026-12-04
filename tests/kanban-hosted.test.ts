@@ -11,6 +11,7 @@ import { openBoard } from '../src/server/github.js';
 import { openHosting, setHostFetch } from '../src/server/hosting/index.js';
 import type { Fetch, HostAs } from '../src/server/hosting/provider.js';
 import { createPullsParts } from '../src/server/kanban/integrations/pulls/index.js';
+import { workItemsFor } from '../src/server/kanban/integrations/hosting/officepr.js';
 import { checkWorkItems, COMPLETED_EVENT, workItemMarks, WORK_ITEM_TRIES } from '../src/server/kanban/integrations/hosting/workitems.js';
 import { Composer } from '../src/server/kanban/engine/compose.js';
 import { gitConfigText } from '../src/server/gitconfig.js';
@@ -146,6 +147,62 @@ test("a task's work item: linked to its open PR once, completed once its PR merg
   ctx.repo.upsertPrLink(other.id, { repoId: 'web', repo: AZ, number: 8, url: AZ_PR(8), state: 'OPEN' });
   await checkWorkItems(ctx, 'web', [{ number: 8, url: AZ_PR(8), state: 'MERGED', repo: AZ }], marks, deps);
   assert.deepEqual(completed, ['contoso/Web#42']);
+});
+
+test('a task with two work items: each is linked and completed once', async () => {
+  const ctx = azureProject();
+  const t = ctx.repo.createTask({ project: 'web', title: 'A', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', tickets: [{ key: 'ab:contoso/Web#42' }, { key: 'ab:contoso/Web#43' }] });
+  ctx.repo.upsertPrLink(t.id, { repoId: 'web', repo: AZ, number: 7, url: AZ_PR(7), state: 'OPEN' });
+  const linked: string[] = [];
+  const completed: string[] = [];
+  const as: HostAs = { kind: 'azure', auth: 'Basic x', key: 'office' };
+  const deps = {
+    creds: () => ({ as: () => as, anyAs: () => as }) as never,
+    fetch: () => (async () => new Response('{}')) as Fetch,
+    link: async (_repo: unknown, n: number, id: number) => (linked.push(`${n}->${id}`), true),
+    complete: async (_org: string, _project: string, id: number) => (completed.push(`${id}`), 'Closed'),
+  };
+  const marks = workItemMarks();
+  const open = [{ number: 7, url: AZ_PR(7), state: 'OPEN', repo: AZ }];
+  await checkWorkItems(ctx, 'web', open, marks, deps);
+  await checkWorkItems(ctx, 'web', open, marks, deps);
+  assert.deepEqual(linked.sort(), ['7->42', '7->43']);
+  const merged = open.map((p) => ({ ...p, state: 'MERGED' }));
+  await checkWorkItems(ctx, 'web', merged, marks, deps);
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.deepEqual(completed.sort(), ['42', '43']);
+  assert.deepEqual(workItemsFor({ host: 'azure', owner: 'contoso', name: 'Web' } as never, ['ab:contoso/Web#42', 'ab:contoso/Web#43'], ''), [42, 43]);
+});
+
+test('work items with the same number in different organizations are each completed once; a stamped event is for its own item only', async () => {
+  const ctx = azureProject();
+  const FAB = 'azure:fabrikam/Web/api';
+  const FAB_PR = 'https://dev.azure.com/fabrikam/Web/_git/api/pullrequest/9';
+  const t = ctx.repo.createTask({ project: 'web', title: 'A', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', tickets: [{ key: 'ab:contoso/Web#42' }, { key: 'ab:fabrikam/Web#42' }] });
+  ctx.repo.upsertPrLink(t.id, { repoId: 'web', repo: AZ, number: 7, url: AZ_PR(7), state: 'MERGED' });
+  ctx.repo.upsertPrLink(t.id, { repoId: 'web', repo: FAB, number: 9, url: FAB_PR, state: 'MERGED' });
+  const completed: string[] = [];
+  const as: HostAs = { kind: 'azure', auth: 'Basic x', key: 'office' };
+  const deps = {
+    creds: () => ({ as: () => as, anyAs: () => as }) as never,
+    fetch: () => (async () => new Response('{}')) as Fetch,
+    complete: async (org: string, project: string, id: number) => (completed.push(`${org}/${project}#${id}`), 'Closed'),
+  };
+  const merged = [{ number: 7, url: AZ_PR(7), state: 'MERGED', repo: AZ }, { number: 9, url: FAB_PR, state: 'MERGED', repo: FAB }];
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.deepEqual(completed.sort(), ['contoso/Web#42', 'fabrikam/Web#42']);
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.equal(completed.length, 2, 'not again after a restart');
+  // A completion stamped for contoso/Web#42 (as migration 12 does), then the item replaced by fabrikam's #42.
+  const swapped = ctx.repo.createTask({ project: 'web', title: 'S', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', ticket: 'ab:contoso/Web#42' });
+  ctx.repo.appendEvent(swapped.id, COMPLETED_EVENT, { id: 42, org: 'contoso', project: 'Web', state: 'Closed' });
+  ctx.repo.upsertPrLink(swapped.id, { repoId: 'web', repo: AZ, number: 7, url: AZ_PR(7), state: 'MERGED' });
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.equal(completed.length, 2, "the stamped event blocks completing contoso's item again");
+  ctx.repo.updateTask(swapped.id, { tickets: [{ key: 'ab:fabrikam/Web#42' }] });
+  ctx.repo.upsertPrLink(swapped.id, { repoId: 'web', repo: FAB, number: 9, url: FAB_PR, state: 'MERGED' });
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.deepEqual(completed.slice(2), ['fabrikam/Web#42'], "the replacement is completed when its PR merged");
 });
 
 test("prompts: a note on office-pr only for repositories elsewhere, and the work item's AB# line", () => {

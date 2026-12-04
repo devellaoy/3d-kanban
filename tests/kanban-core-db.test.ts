@@ -6,6 +6,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { kanbanDbPath, openKanbanDb } from '../src/server/kanban/db/open.js';
 import { MIGRATIONS, SCHEMA_VERSION, migrate } from '../src/server/kanban/db/migrations.js';
+import { deleteTicketBinding, getTicketBinding, setTicketBinding } from '../src/server/kanban/db/ticketbindings.js';
 import { KanbanRepository, TASK_EVENTS_CAP, publicAttachment, toCard, type NewTask } from '../src/server/kanban/db/repository.js';
 
 function scratch(t: { after(fn: () => void): void }) {
@@ -323,7 +324,8 @@ test('migration 11 adds the review seat and panel to runs and the co-reviewers t
   assert.deepEqual(migrate(db, MIGRATIONS.filter((m) => m.version < 11)).at(-1), 10);
   db.prepare("INSERT INTO tasks (project, title, tool, plan_approval, created_by, created_at, updated_at) VALUES ('web', 'Old', 'claude', 'auto', 'Ada', 1, 1)").run();
   db.prepare("INSERT INTO runs (task_id, phase, role, tool, status, started_at) VALUES (1, 'review', 'reviewer', 'claude', 'done', 1)").run();
-  assert.deepEqual(migrate(db), [11]);
+  assert.deepEqual(migrate(db, MIGRATIONS.filter((m) => m.version < 12)), [11]);
+  migrate(db); // the repository reads tables of the later migrations too
   const cols = (table: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; notnull: number; dflt_value: string | null }[]).find((c) => ['seat', 'panel', 'co_reviewers'].includes(c.name));
   assert.equal(cols('runs')?.name, 'seat');
   assert.equal(cols('tasks')?.name, 'co_reviewers');
@@ -361,4 +363,110 @@ test('a run keeps its seat and panel, and a task its co-reviewers; null or an em
   assert.equal(repo.getTask(1)?.coReviewers, undefined, 'bad JSON reads as no list');
   repo.db.prepare("UPDATE tasks SET co_reviewers = '[1, {\"seat\": 3, \"tool\": \"codex\"}]'").run();
   assert.deepEqual(repo.getTask(1)?.coReviewers, [{ seat: 3, tool: 'codex' }], 'unsound entries are dropped');
+});
+
+test('the list of issues and the primary mirror in tasks.ticket never differ, whichever way a task is changed', (t) => {
+  const repo = repoOn(t);
+  repo.createTask(task({ ticket: 'A-1', ticketUrl: 'https://x.test/1' }));
+  const mirror = () => (repo.db.prepare('SELECT ticket FROM tasks WHERE id = 1').get() as { ticket: string | null }).ticket;
+  const check = (keys: string[], gone: string[] = []) => {
+    const got = repo.getTask(1)!;
+    assert.deepEqual(got.tickets!.map((x) => x.key), keys);
+    assert.equal(mirror(), keys[0] ?? null);
+    assert.equal(got.ticket, keys[0]);
+    for (const key of keys) {
+      assert.equal(repo.findTaskByTicket('web', key)?.id, 1, key);
+      assert.equal(repo.findTaskByTicket('web', key.toLowerCase())?.id, 1, `${key} in lower case`);
+    }
+    for (const key of gone) assert.equal(repo.findTaskByTicket('web', key), undefined, key);
+    assert.equal(repo.findTaskByTicket('api', keys[0] ?? 'none'), undefined, 'another project');
+  };
+  check(['A-1']);
+  assert.equal(repo.getTask(1)!.ticketUrl, 'https://x.test/1');
+  repo.updateTask(1, { tickets: [{ key: 'A-1' }, { key: 'B-2' }] });
+  check(['A-1', 'B-2']);
+  assert.deepEqual([...repo.ticketTaskIds('web')].map(([key]) => key), ['A-1', 'B-2']);
+  repo.updateTask(1, { ticket: 'C-3' });
+  check(['C-3', 'B-2'], ['A-1']);
+  repo.updateTask(1, { ticket: null });
+  check(['B-2'], ['A-1', 'C-3']);
+  repo.updateTask(1, { ticket: undefined, ticketUrl: undefined });
+  check([], ['B-2']);
+  repo.updateTask(1, { tickets: [{ key: 'D-4' }, { key: 'd-4' }, { key: 'E-5' }] });
+  check(['D-4', 'E-5']);
+  assert.deepEqual(repo.listCards('web')[0]!.tickets, repo.getTask(1)!.tickets);
+  repo.updateTask(1, { title: 'Other title' });
+  check(['D-4', 'E-5']);
+  repo.updateTask(1, { tickets: [] });
+  check([]);
+  // A task made with a list, and archived tasks are found too.
+  repo.createTask(task({ title: 'Two', tickets: [{ key: 'X-1' }, { key: 'Y-2' }] }));
+  repo.updateTask(2, { status: 'archived' });
+  assert.equal(repo.findTaskByTicket('web', 'y-2')?.id, 2);
+});
+
+test('migration 12 lists each task’s ticket as its primary issue and keeps the ticket bindings', (t) => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  assert.deepEqual(migrate(db, MIGRATIONS.filter((m) => m.version < 12)).at(-1), 11);
+  const add = db.prepare("INSERT INTO tasks (project, title, tool, plan_approval, created_by, created_at, updated_at, ticket, ticket_url) VALUES ('web', 'Old', 'claude', 'auto', 'Ada', 1, 1, ?, ?)");
+  add.run('UYT-1', 'https://x.test/UYT-1');
+  add.run(null, null);
+  add.run('', null);
+  add.run(' UYT-2 ', 'https://x.test/UYT-2');
+  add.run('  ', 'https://x.test/blank');
+  add.run('UYT-1', 'jira.example.com/browse/UYT-1');
+  add.run('ab:contoso/Web#42', null);
+  add.run('ab:contoso/Web#43', null);
+  add.run('ab:orgB/Web#42', null);
+  add.run('ab:orgB/Web#42', null);
+  const event = db.prepare("INSERT INTO task_events (task_id, at, kind, data) VALUES (?, 1, 'workitem.completed', ?)");
+  event.run(7, '{"id":42,"state":"Closed"}');
+  event.run(8, '{"id":42,"state":"Closed"}');
+  event.run(7, '{"id":42,"org":"x","project":"y","state":"Closed"}');
+  // Tasks 9 and 10: completed as an item of another ticket, which was changed before the upgrade (to orgB's item of the same number).
+  const edited = db.prepare("INSERT INTO task_events (task_id, at, kind, data) VALUES (?, 1, 'edited', ?)");
+  event.run(9, '{"id":42,"state":"Closed"}');
+  edited.run(9, '{"by":"Ada","fields":["ticket"],"ticketWas":"ab:orgA/Web#42"}');
+  event.run(10, '{"id":42,"state":"Closed"}');
+  edited.run(10, '{"by":"Ada","fields":["ticket"],"ticketWas":"UYT-9"}');
+  db.prepare("INSERT INTO ticket_bindings (task_id, ticket, site, source, verified_at) VALUES (1, 'UYT-1', 'x.atlassian.net', 's1', 5)").run();
+  assert.deepEqual(migrate(db), [12]);
+  assert.deepEqual(db.prepare('SELECT task_id, pos, ticket, ticket_url FROM task_tickets').all(), [
+    { task_id: 1, pos: 0, ticket: 'UYT-1', ticket_url: 'https://x.test/UYT-1' },
+    { task_id: 4, pos: 0, ticket: 'UYT-2', ticket_url: 'https://x.test/UYT-2' },
+    { task_id: 6, pos: 0, ticket: 'UYT-1', ticket_url: null },
+    { task_id: 7, pos: 0, ticket: 'ab:contoso/Web#42', ticket_url: null },
+    { task_id: 8, pos: 0, ticket: 'ab:contoso/Web#43', ticket_url: null },
+    { task_id: 9, pos: 0, ticket: 'ab:orgB/Web#42', ticket_url: null },
+    { task_id: 10, pos: 0, ticket: 'ab:orgB/Web#42', ticket_url: null },
+  ]);
+  assert.deepEqual(db.prepare('SELECT id, ticket, ticket_url FROM tasks WHERE id > 2').all(), [
+    { id: 3, ticket: null, ticket_url: null },
+    { id: 4, ticket: 'UYT-2', ticket_url: 'https://x.test/UYT-2' },
+    { id: 5, ticket: null, ticket_url: null },
+    { id: 6, ticket: 'UYT-1', ticket_url: null },
+    { id: 7, ticket: 'ab:contoso/Web#42', ticket_url: null },
+    { id: 8, ticket: 'ab:contoso/Web#43', ticket_url: null },
+    { id: 9, ticket: 'ab:orgB/Web#42', ticket_url: null },
+    { id: 10, ticket: 'ab:orgB/Web#42', ticket_url: null },
+  ]);
+  assert.deepEqual(getTicketBinding(db, 1, 'uyt-1'), { ticket: 'UYT-1', site: 'x.atlassian.net', source: 's1' });
+  // An old completion event gets the organization and project of the ticket the task had then (the first later ticket change's `ticketWas`, else the current one) when that is the work item of its number; others stay as they were.
+  assert.deepEqual(db.prepare('SELECT task_id, data FROM task_events ORDER BY id').all().map((e: { task_id: number; data: string }) => [e.task_id, JSON.parse(e.data)]), [
+    [7, { id: 42, state: 'Closed', org: 'contoso', project: 'Web' }],
+    [8, { id: 42, state: 'Closed' }],
+    [7, { id: 42, org: 'x', project: 'y', state: 'Closed' }],
+    [9, { id: 42, state: 'Closed', org: 'orgA', project: 'Web' }],
+    [9, { by: 'Ada', fields: ['ticket'], ticketWas: 'ab:orgA/Web#42' }],
+    [10, { id: 42, state: 'Closed' }],
+    [10, { by: 'Ada', fields: ['ticket'], ticketWas: 'UYT-9' }],
+  ]);
+  const repo = new KanbanRepository(db);
+  assert.deepEqual(repo.getTask(1)!.tickets, [{ key: 'UYT-1', url: 'https://x.test/UYT-1' }]);
+  assert.deepEqual(repo.getTask(2)!.tickets, []);
+  setTicketBinding(db, 1, { ticket: 'uyt-1', site: 'y.atlassian.net' });
+  assert.equal(db.prepare('SELECT count(*) AS n FROM ticket_bindings').get().n, 1, 'one row per task and ticket, in any letter case');
+  deleteTicketBinding(db, 1, 'UYT-1');
+  assert.equal(getTicketBinding(db, 1, 'UYT-1'), undefined);
 });
