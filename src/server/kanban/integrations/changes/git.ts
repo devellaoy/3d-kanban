@@ -123,6 +123,15 @@ export async function listBranches(cwd: string, limit = 300): Promise<{ branches
   }
 }
 
+/** Whether two commits share history (a branch of unrelated history, such as a pages branch, has no merge base). */
+export async function related(cwd: string, a: string, b: string): Promise<boolean> {
+  try {
+    return (await git(cwd, ['merge-base', a, b])).code === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** The branch origin/HEAD points at ("main"), when the clone knows it. */
 export async function originHead(cwd: string): Promise<string | undefined> {
   try {

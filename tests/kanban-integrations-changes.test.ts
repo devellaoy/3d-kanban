@@ -228,6 +228,13 @@ test('base= measures the change against another branch', async () => {
   assert.match(un.body.error ?? '', /nope/);
   assert.equal(un.body.headCommit, git(dir, 'rev-parse', 'feature'));
   assert.equal(un.body.baseChosen, 'nope');
+  // A branch of unrelated history has nothing to measure from: said so, rather than git's own error or the whole history as commits.
+  git(dir, 'checkout', '-q', '--orphan', 'pages');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'pages');
+  git(dir, 'checkout', '-q', '-f', 'main');
+  const orphan = await get<KanbanCommitList>(plugin, `${q}/commits?repo=proj&base=pages`);
+  assert.match(orphan.body.error ?? '', /shares no history/);
+  assert.deepEqual(orphan.body.commits, []);
   for (const bad of ['-x', 'a..b', 'a b', '']) {
     for (const kind of ['changes', 'commits', 'commit']) assert.equal((await get(plugin, `${q}/${kind}?repo=proj&base=${encodeURIComponent(bad)}&hash=abcdef1`)).status, 400, `${kind} ${bad}`);
   }

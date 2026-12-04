@@ -28,7 +28,7 @@ import { PROJECT_ID_RE, REPO_ID_RE } from '../../../../shared/kanban/protocol.js
 import { repoFloorId } from '../../projects.js';
 import { BRANCH_RE } from '../../repos-file.js';
 import { sendJson } from '../util.js';
-import { HASH_RE, REF_RE, branchOf, commitDiff, commitOf, commitsIn, diffRange, firstCommit, listBranches, originHead, uncommittedCount, workingTree } from './git.js';
+import { HASH_RE, REF_RE, branchOf, commitDiff, commitOf, commitsIn, diffRange, firstCommit, listBranches, originHead, related, uncommittedCount, workingTree } from './git.js';
 import { worktreeDir } from '../../../worktree-home.js';
 
 const ROUTE_RE = /^\/api\/kanban\/tasks\/(\d{1,12})\/(changes|commits|commit|uncommitted|branches)$/;
@@ -75,6 +75,8 @@ async function withChosen(info: KanbanRepoChangesInfo, dir: string, headSha: str
   const withHead = { ...info, headCommit: headSha, baseChosen: chosen };
   if (!b) return { info: { ...withHead, error: `The branch ${chosen} isn't in ${repo.name}'s checkout (or on its origin)` }, dir, headSha, worktree };
   const label = b.ref.startsWith('refs/remotes/') ? `origin/${chosen}` : chosen;
+  // Nothing to measure from: a diff would fail, and its commits would be the branch's whole history.
+  if (!(await related(dir, b.sha, headSha))) return { info: { ...withHead, error: `${label} shares no history with ${info.branch ?? 'the task’s branch'}, so there is nothing to compare` }, dir, headSha, worktree };
   return { info: { ...withHead, base: label, baseCommit: b.sha }, dir, baseSha: b.sha, headSha, worktree };
 }
 
