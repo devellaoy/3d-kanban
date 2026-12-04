@@ -147,12 +147,14 @@ export function createChangesPlugin(ctx: KanbanContext, opts: ChangesOptions = {
     if (!repo) return sendJson(res, 404, { error: `${repoParam} isn't one of task #${task.id}'s repositories` }), true;
     const baseParam = url.searchParams.get('base');
     if (baseParam !== null && m[2] !== 'branches' && m[2] !== 'uncommitted' && !(BRANCH_RE.test(baseParam) && REF_RE.test(baseParam))) return sendJson(res, 400, { error: 'base must be a branch name' }), true;
-    const base = baseParam ?? undefined;
+    // `uncommitted` is the worktree against its HEAD: no base to work out.
+    const base = m[2] === 'uncommitted' ? undefined : baseParam ?? undefined;
     if (m[2] === 'branches') {
       const wt = worktreeOf(ctx, task, repo);
       const dir = wt?.dir ?? (existsSync(repo.dir) ? repo.dir : undefined);
-      if (existsSync(repo.dir)) kick(repo.dir);
-      const out: KanbanBranchList = { taskId: task.id, repo: repo.id, ...(repo.kind === 'git' && dir ? await listBranches(dir) : { branches: [], truncated: false }) };
+      const git = repo.kind === 'git';
+      if (git && existsSync(repo.dir)) kick(repo.dir);
+      const out: KanbanBranchList = { taskId: task.id, repo: repo.id, ...(git && dir ? await listBranches(dir) : { branches: [], truncated: false }) };
       return sendJson(res, 200, out), true;
     }
     const hash = url.searchParams.get('hash');
