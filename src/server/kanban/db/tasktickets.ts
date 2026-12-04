@@ -40,17 +40,11 @@ export function tasksOfTicket(db: Database.Database, project: string, key: strin
   return (db.prepare('SELECT t.id FROM tasks t JOIN task_tickets k ON k.task_id = t.id WHERE t.project = ? AND k.ticket = ? ORDER BY t.id').all(project, key) as { id: number }[]).map((r) => r.id);
 }
 
-/** Every issue linked in the project (any position) and the first task that links it, in the spelling stored. */
+/** Every issue linked in the project (any position) and the first task that links it, by the key upper-cased (as ticketTasks keys it): look a key up as `key.toUpperCase()`. */
 export function ticketTaskIds(db: Database.Database, project: string): Map<string, number> {
   const rows = db.prepare('SELECT k.ticket, t.id FROM tasks t JOIN task_tickets k ON k.task_id = t.id WHERE t.project = ? ORDER BY t.id, k.pos').all(project) as { ticket: string; id: number }[];
   const out = new Map<string, number>();
-  const seen = new Set<string>();
-  for (const r of rows) {
-    const up = r.ticket.toUpperCase();
-    if (seen.has(up)) continue;
-    seen.add(up);
-    out.set(r.ticket, r.id);
-  }
+  for (const r of rows) if (!out.has(r.ticket.toUpperCase())) out.set(r.ticket.toUpperCase(), r.id);
   return out;
 }
 

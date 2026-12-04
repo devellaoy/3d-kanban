@@ -12,7 +12,7 @@ import { BODY_MAX, readJson, sendJson } from '../util.js';
 import { JIRA_KEY_RE } from './browse/jql.js';
 import { abKey, parseAbKey } from '../../../../shared/hosting/workitems.js';
 import { Bad } from '../../../../shared/kanban/validate.js';
-import { MAX_TASK_TICKETS, parseTickets, ticketKeys, type TaskTicket } from '../../../../shared/kanban/tickets.js';
+import { MAX_TASK_TICKETS, TOO_MANY_TICKETS, hasTicket, parseTickets, ticketKeys, tooManyTickets, type TaskTicket } from '../../../../shared/kanban/tickets.js';
 import type { NormalizedIssue } from '../../../../shared/kanban/types.js';
 import type { IssueCaller, IssueTaskMade, IssueTaskOptions } from './index.js';
 
@@ -250,6 +250,8 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
     // The further issues, with the link the office knows for them, then the ones typed; the primary is the issue (or the ticket).
     const extra = [...(moreIssues ?? []).map((key): TaskTicket => { const url = find?.(project, key)?.url; return url ? { key, url } : { key }; }), ...(issue && typed ? [{ key: typed, ...(typedUrl ? { url: typedUrl } : {}) }] : []), ...(tickets ?? [])];
 
+    if (tooManyTickets([...(issue ? [{ key: issue }] : rest.ticket ? [{ key: rest.ticket }] : []), ...extra])) return sendJson(res, 400, { error: TOO_MANY_TICKETS }), true;
+
     const agent = hook.name ?? hook.workerId;
     const parentId = hook.taskId;
     const parent = parentId !== undefined ? ctx.repo.getTask(parentId) : undefined;
@@ -264,7 +266,7 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
     const event = { via: agent, viaWorker: hook.workerId, ...(parentId !== undefined ? { viaTask: parentId } : {}) };
 
     /** The agent's answer, and what the floor and the parent task hear. */
-    const finish = (taskId: number, existed: boolean, started: boolean, startError: string | undefined) => {
+    const finish = (taskId: number, existed: boolean, started: boolean, startError: string | undefined, holds?: string) => {
       const task = ctx.repo.getTask(taskId)!;
       // Counted against the parent's SUBTASK_STARTS_MAX.
       if (parent && started && !startError) ctx.repo.appendEvent(parent.id, 'subtask.started', { taskId: task.id, by: agent });
@@ -276,7 +278,7 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
           ctx.taskChanged(parent.id);
         }
       }
-      const note = [existed && !started ? `Task #${task.id} was made from this ${issue ? 'issue' : 'ticket'} before.` : '', refused].filter(Boolean).join(' ');
+      const note = [holds ? `Task #${task.id} already has ${holds}: nothing was made.` : existed && !started ? `Task #${task.id} was made from this ${issue ? 'issue' : 'ticket'} before.` : '', refused].filter(Boolean).join(' ');
       sendJson(res, 200, {
         ok: true,
         task: { id: task.id, title: task.title, status: task.status, runState: task.runState, project: task.project, ...(task.ticket ? { ticket: task.ticket, tickets: ticketKeys(task) } : {}), url: `/kanban?task=${task.id}` },
@@ -294,18 +296,22 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
       if (typeof made === 'string') return sendJson(res, 400, { error: made }), true;
       // The answer goes before the issue is assigned, so a slow GitHub can't time the agent out into asking again.
       const r = made.result;
-      finish(r.taskId, r.existed, !!r.started, r.startError);
+      const had = r.existed ? ctx.repo.getTask(r.taskId) : undefined;
+      finish(r.taskId, r.existed, !!r.started, r.startError, had && !hasTicket(had, issue) ? extra.find((t) => hasTicket(had, t.key))?.key : undefined);
       await made.claim?.();
       return true;
     }
-    const primary = rest.ticket ?? extra[0]?.key;
-    const found = primary ? ctx.repo.findTaskByTicket(project, primary) : undefined;
+    // Any of the request's issues may have its task already (the primary looked up first); only a hit on the primary may start it.
+    const keysAsked = [...(rest.ticket ? [rest.ticket] : []), ...extra.map((t) => t.key)];
+    const at = keysAsked.findIndex((k) => ctx.repo.findTaskByTicket(project, k));
+    const found = at < 0 ? undefined : ctx.repo.findTaskByTicket(project, keysAsked[at]);
     if (found) {
-      // The ticket has its task already: that one, started if it waits in To do and a start is allowed.
-      const err = start && found.status === 'todo' ? await ctx.engine.start(found.id, who, deskId ? { deskId } : undefined) : undefined;
-      if (start && found.status === 'todo') ctx.taskChanged(found.id);
+      // The ticket has its task already: that one, started if it waits in To do, a start is allowed and the hit was the primary.
+      const mayStart = start && at === 0;
+      const err = mayStart && found.status === 'todo' ? await ctx.engine.start(found.id, who, deskId ? { deskId } : undefined) : undefined;
+      if (mayStart && found.status === 'todo') ctx.taskChanged(found.id);
       const startError = typeof err === 'string' && err ? err : undefined;
-      finish(found.id, true, start && found.status === 'todo' && !startError, startError);
+      finish(found.id, true, mayStart && found.status === 'todo' && !startError, startError, at > 0 ? keysAsked[at] : undefined);
       return true;
     }
     const made = await createBoardTask(ctx, { ...input, ...(extra.length ? { tickets: extra } : {}), project, title: input.title! }, who, { start, deskId, event });

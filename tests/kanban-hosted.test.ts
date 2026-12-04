@@ -174,6 +174,33 @@ test('a task with two work items: each is linked and completed once', async () =
   assert.deepEqual(workItemsFor({ host: 'azure', owner: 'contoso', name: 'Web' } as never, ['ab:contoso/Web#42', 'ab:contoso/Web#43'], ''), [42, 43]);
 });
 
+test('work items with the same number in different organizations are each completed once; an old event with only the id still counts', async () => {
+  const ctx = azureProject();
+  const FAB = 'azure:fabrikam/Web/api';
+  const FAB_PR = 'https://dev.azure.com/fabrikam/Web/_git/api/pullrequest/9';
+  const t = ctx.repo.createTask({ project: 'web', title: 'A', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', tickets: [{ key: 'ab:contoso/Web#42' }, { key: 'ab:fabrikam/Web#42' }] });
+  ctx.repo.upsertPrLink(t.id, { repoId: 'web', repo: AZ, number: 7, url: AZ_PR(7), state: 'MERGED' });
+  ctx.repo.upsertPrLink(t.id, { repoId: 'web', repo: FAB, number: 9, url: FAB_PR, state: 'MERGED' });
+  const completed: string[] = [];
+  const as: HostAs = { kind: 'azure', auth: 'Basic x', key: 'office' };
+  const deps = {
+    creds: () => ({ as: () => as, anyAs: () => as }) as never,
+    fetch: () => (async () => new Response('{}')) as Fetch,
+    complete: async (org: string, project: string, id: number) => (completed.push(`${org}/${project}#${id}`), 'Closed'),
+  };
+  const merged = [{ number: 7, url: AZ_PR(7), state: 'MERGED', repo: AZ }, { number: 9, url: FAB_PR, state: 'MERGED', repo: FAB }];
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.deepEqual(completed.sort(), ['contoso/Web#42', 'fabrikam/Web#42']);
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.equal(completed.length, 2, 'not again after a restart');
+  // An event written before the organization was recorded (only `id`) still counts for an item with that number.
+  const old = ctx.repo.createTask({ project: 'web', title: 'B', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', ticket: 'ab:contoso/Web#42' });
+  ctx.repo.upsertPrLink(old.id, { repoId: 'web', repo: AZ, number: 7, url: AZ_PR(7), state: 'MERGED' });
+  ctx.repo.appendEvent(old.id, COMPLETED_EVENT, { id: 42, state: 'Closed' });
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.equal(completed.length, 2, 'the old event stands for the item');
+});
+
 test("prompts: a note on office-pr only for repositories elsewhere, and the work item's AB# line", () => {
   const ctx = makeCtx();
   const c = new Composer(ctx);

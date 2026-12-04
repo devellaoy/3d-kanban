@@ -1296,7 +1296,7 @@ implementation runs, review, the board's columns), not as a plain one-off worker
   The office answers as soon as the task is made; assigning a linked issue on GitHub follows after.
 - **Parameters**: `title` and `description` (both needed unless `issue` is given), `project` (id or
   name), `repos` (`--repo`, repeatable; names or ids), `issue` (a GitHub issue: `12` or `owner/repo#12`,
-  or a Jira key), `issues` (several of them: the first makes the task, the others are linked; `--issue` repeats), `ticket` / `ticketUrl`, `tickets` (more `{key, url?}`; `--ticket` and `--ticket-url` repeat, a url going with the ticket of the same place), `provider` (`claude`, `codex` or `antigravity`), `model`, `effort` (`minimal` to
+  or a Jira key), `issues` (several of them: the first makes the task, the others are linked; `--issue` repeats), `ticket` / `ticketUrl`, `tickets` (more `{key, url?}`; `--ticket` and `--ticket-url` repeat; a `--ticket-url` is the link of the `--ticket` just before it on the command line, and one before any `--ticket` is an error), `provider` (`claude`, `codex` or `antigravity`), `model`, `effort` (`minimal` to
   `max`), `type` (`implement` or `investigate`), `start` and `desk` (only accepted with `start`). Making
   the same issue, or the same plain `ticket` in the project, again returns the task that exists (`existed`).
   Creating a task in another project than the agent's own is allowed, but it only lands in To do.

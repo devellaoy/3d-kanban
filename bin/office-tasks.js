@@ -49,8 +49,8 @@ const USAGE = `Usage:
                                                       repeat it to link several: the first makes the
                                                       task, the others are linked to it)
                                                       --ticket <id> --ticket-url <url> (repeat for
-                                                      several; each --ticket-url goes with the
-                                                      --ticket before it in order)
+                                                      several; a --ticket-url is the link of
+                                                      the --ticket just before it)
                                                       --provider claude|codex|antigravity --model <m>
                                                       --effort minimal|low|medium|high|xhigh|max
                                                       --type implement|investigate --start
@@ -123,6 +123,8 @@ function options(args, valued, bare, many = []) {
   /** @type {Record<string, string | true | string[]>} */
   const opts = {};
   const words = [];
+  /** The valued flags in the order given, for flags that pair by position. */
+  const seq = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     // `--` ends the options: what follows are words, even when they start with a dash.
@@ -145,16 +147,17 @@ function options(args, valued, bare, many = []) {
       if (eq > 0) value = arg.slice(eq + 1);
       else if (i + 1 < args.length) value = args[++i];
       else throw new UsageError(`${flag} needs a value`);
+      seq.push([flag, value]);
       if (many.includes(flag)) opts[flag] = [...(opts[flag] ?? []), value];
       else opts[flag] = value;
     } else throw new UsageError(`Unknown option: ${flag}`);
   }
-  return { opts, words };
+  return { opts, words, seq };
 }
 
 /** The create command's flags, checked here so a typo fails before the office is asked. */
 function parseCreate(rest) {
-  const { opts, words } = options(
+  const { opts, words, seq } = options(
     rest,
     ['--title', '--prompt', '--project', '--provider', '--model', '--effort', '--type', '--desk'],
     ['--start', '--json', '--no-description'],
@@ -179,18 +182,25 @@ function parseCreate(rest) {
     if (!issue) throw new UsageError('--issue needs an issue: 12, owner/repo#12, a Jira key or AB#12');
     return /^\d+$/.test(issue) ? Number(issue) : issue;
   });
-  const keys = (opts['--ticket'] ?? []).map((v) => v.trim());
-  const urls = (opts['--ticket-url'] ?? []).map((v) => v.trim());
-  if (keys.some((k) => !k)) throw new UsageError('--ticket needs a ticket id');
-  if (urls.length > keys.length) throw new UsageError('--ticket-url goes with a --ticket: give them in the same order');
+  // A --ticket-url belongs to the --ticket that most recently precedes it; a second one for the same ticket replaces the first (the last wins).
+  const found = [];
+  for (const [flag, value] of seq) {
+    if (flag === '--ticket') found.push({ key: value.trim() });
+    else if (flag === '--ticket-url') {
+      if (!found.length) throw new UsageError('--ticket-url goes after the --ticket it is the link of');
+      found[found.length - 1].url = value.trim();
+    }
+  }
+  if (found.some((t) => !t.key)) throw new UsageError('--ticket needs a ticket id');
+  const keys = found.map((t) => t.key);
   // One issue and/or one ticket go in the old fields (an older office knows only those); more go as lists, the first being the primary.
   if (issues.length > 1 || keys.length > 1) {
     if (issues.length) out.issues = issues;
-    if (keys.length) out.tickets = keys.map((key, i) => (urls[i] ? { key, url: urls[i] } : { key }));
+    if (keys.length) out.tickets = found.map((t) => (t.url ? t : { key: t.key }));
   } else {
     if (issues.length) out.issue = issues[0];
     if (keys.length) out.ticket = keys[0];
-    if (urls.length) out.ticketUrl = urls[0];
+    if (found[0]?.url) out.ticketUrl = found[0].url;
   }
   if (opts['--start']) out.start = true;
   if (opts['--no-description']) out.noDescription = true;

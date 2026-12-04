@@ -89,6 +89,15 @@ function once(marks: WorkItemMarks, key: string, job: () => Promise<Outcome>, ga
   });
 }
 
+/** A work item's identity: its number alone is not unique across organizations and projects. */
+const itemId = (w: WorkItemRef) => `${w.org}/${w.project}#${w.id}`.toLowerCase();
+
+/** Whether a stored completion is this item's; an old one has only `id`, which counts for any item with that number. */
+function completedBy(data: unknown, item: WorkItemRef): boolean {
+  const d = data as { id?: unknown; org?: unknown; project?: unknown } | null;
+  return d?.id === item.id && (typeof d.org !== 'string' || itemId({ org: d.org, project: String(d.project), id: item.id }) === itemId(item));
+}
+
 /** The tasks of `project` with a work item for a ticket, against the pull requests the board lists now. */
 export function checkWorkItems(ctx: KanbanContext, project: string, pulls: Pick<GhPull, 'number' | 'url' | 'state' | 'repo'>[], marks: WorkItemMarks, deps: WorkItemDeps): Promise<void> {
   const repos = ctx.repos(project);
@@ -105,10 +114,10 @@ export function checkWorkItems(ctx: KanbanContext, project: string, pulls: Pick<
       const merged = prs.some((x) => (x.pull?.state ?? x.link.state) === 'MERGED');
       const account = task.createdByAccount ?? undefined;
       if (merged) {
-        // Per work item: the completion is recorded with the item's id.
-        const key = `${task.id}:complete:${item.id}`;
+        // Per work item: the completion is recorded with the item's organization, project and id.
+        const key = `${task.id}:complete:${itemId(item)}`;
         if (marks.done.has(key)) continue;
-        if (ctx.repo.listEvents(task.id).some((e) => e.kind === COMPLETED_EVENT && (e.data as { id?: unknown } | null)?.id === item.id)) {
+        if (ctx.repo.listEvents(task.id).some((e) => e.kind === COMPLETED_EVENT && completedBy(e.data, item))) {
           marks.done.add(key);
           continue;
         }
@@ -127,7 +136,7 @@ export function checkWorkItems(ctx: KanbanContext, project: string, pulls: Pick<
         if (state !== 'OPEN' && state !== 'DRAFT') continue;
         const job = once(
           marks,
-          `${task.id}:link:${item.id}:${x.link.url}`,
+          `${task.id}:link:${itemId(item)}:${x.link.url}`,
           () => link(ctx, task.id, account, item, x.hosted, x.link.number, deps),
           (error) => say(ctx, task.id, `Couldn't link work item #${item.id} to pull request #${x.link.number}: ${error}`),
           // Quietly: office-pr links what it opens itself, so a missing token here is no news.
@@ -164,7 +173,7 @@ async function complete(ctx: KanbanContext, taskId: number, account: string | un
   if (typeof as === 'string') return { wait: as };
   try {
     const state = await (deps.complete ?? completeWorkItem)(item.org, item.project, item.id, as, deps.fetch());
-    ctx.repo.appendEvent(taskId, COMPLETED_EVENT, { id: item.id, state });
+    ctx.repo.appendEvent(taskId, COMPLETED_EVENT, { id: item.id, org: item.org, project: item.project, state });
     if (state !== 'already') say(ctx, taskId, `Its pull request merged: moved work item #${item.id} to ${state} (${workItemUrl(item)})`);
     return undefined;
   } catch (err) {

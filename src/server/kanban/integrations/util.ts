@@ -151,12 +151,16 @@ export async function createIntegrationTask(
   startOpts?: { deskId?: string },
 ): Promise<{ task: KanbanTask; existed: boolean; startError?: string; started?: boolean }> {
   const ticket = input.ticket?.trim() || undefined;
-  const tickets = normalizeTickets([...(ticket ? [{ key: ticket, ...(input.ticketUrl ? { url: input.ticketUrl } : {}) }] : []), ...(input.tickets ?? [])]);
+  const linked = [...(ticket ? [{ key: ticket, ...(input.ticketUrl ? { url: input.ticketUrl } : {}) }] : []), ...(input.tickets ?? [])];
+  const tickets = normalizeTickets(linked);
   let existed = true;
+  let onPrimary = true;
   const task = ctx.repo.transaction(() => {
-    // Only the primary issue (the first) can answer with an existing task; the others are just linked.
-    const had = tickets[0] ? ctx.repo.findTaskByTicket(input.project, tickets[0].key) : undefined;
-    if (had) return had;
+    // Any of the issues can answer with an existing task (the first hit, the primary looked up first); only a hit on the primary starts it.
+    for (const [i, t] of tickets.entries()) {
+      const had = ctx.repo.findTaskByTicket(input.project, t.key);
+      if (had) return (onPrimary = i === 0), had;
+    }
     existed = false;
     return ctx.repo.createTask({
       project: input.project,
@@ -178,7 +182,7 @@ export async function createIntegrationTask(
   if (!existed && tickets.length) wallChanged(input.project);
   let startError: string | undefined;
   let started = false;
-  if (start && task.status === 'todo') {
+  if (start && onPrimary && task.status === 'todo') {
     const err = await ctx.engine.start(task.id, who, startOpts);
     if (typeof err === 'string' && err) startError = err;
     else started = true;

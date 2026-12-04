@@ -11,7 +11,7 @@ import type { KanbanProjectInfo, KanbanTask, TaskOverrides } from '../../shared/
 import { checkMove, isRunning } from '../../shared/kanban/moves.js';
 import { isKanbanPromptId } from '../../shared/kanban/prompts.js';
 import { PROMPT_MAX } from '../../shared/prompts.js';
-import { ticketDiff } from '../../shared/kanban/tickets.js';
+import { TOO_MANY_TICKETS, ticketDiff, ticketsOf, tooManyTickets } from '../../shared/kanban/tickets.js';
 import { deleteTicketBinding } from './db/ticketbindings.js';
 import { COMMENTS_PAGE, publicAttachment, type TaskUpdate } from './db/repository.js';
 import { projectInfo } from './projects.js';
@@ -71,6 +71,8 @@ export function taskUpdateFrom(ctx: KanbanContext, task: KanbanTask, patch: Kanb
   if (patch.repoIds !== undefined && task.startedAt) return 'Its repositories are set once it has started';
   const why = checkRepoIds(ctx, task.project, patch.repoIds);
   if (why) return why;
+  // A new primary key goes in front of the issues the task has: refuse it when that is more than a task links.
+  if (patch.ticket && tooManyTickets([{ key: patch.ticket }, ...ticketsOf(task)])) return TOO_MANY_TICKETS;
   const up: TaskUpdate = {};
   if (patch.title !== undefined) up.title = patch.title;
   if (patch.description !== undefined) up.description = patch.description;

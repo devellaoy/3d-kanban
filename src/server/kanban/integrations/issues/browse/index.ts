@@ -67,8 +67,8 @@ export function createBrowse(ctx: KanbanContext, deps: BrowseDeps) {
     const tasks = ctx.repo.ticketTaskIds(project);
     if (!tasks.size) return items;
     return items.map((i) => {
-      const taskId = tasks.get(i.key);
-      const up = i.parent ? tasks.get(i.parent.key) : undefined;
+      const taskId = tasks.get(i.key.toUpperCase());
+      const up = i.parent ? tasks.get(i.parent.key.toUpperCase()) : undefined;
       return taskId === undefined && up === undefined ? i : { ...i, ...(taskId !== undefined ? { taskId } : {}), ...(i.parent && up !== undefined ? { parent: { ...i.parent, taskId: up } } : {}) };
     });
   };
@@ -168,7 +168,7 @@ export function createBrowse(ctx: KanbanContext, deps: BrowseDeps) {
     'kanban.browse.issue': scoped<Msg<'kanban.browse.issue'>>(async (c, m, { cfg, io }) => {
       const issue = cfg.kind === 'jira' ? await jiraGet(io, cfg, m.issueKey, caches) : await ghGet(io, cfg, m.issueKey);
       deps.browsed(m.project, issue);
-      const taskId = ctx.repo.ticketTaskIds(m.project).get(issue.key);
+      const taskId = ctx.repo.ticketTaskIds(m.project).get(issue.key.toUpperCase());
       reply(c, m, { t: 'kanban.browseIssue', issue: { ...issue, ...(taskId !== undefined ? { taskId } : {}) } });
     }),
 

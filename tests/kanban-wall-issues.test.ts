@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { cardId, cardLabel, isPrimaryIssue, labelColor, noteSeed, parseGhKey } from '../src/shared/kanban/issuecard.js';
 import { claimGhKey, onWallIssues, refreshWall, toGhIssue, wallChanged, wallIssues, wallSourcesChanged, watchWall } from '../src/server/kanban/integrations/issues/wall.js';
+import { createBoardTask } from '../src/server/kanban/create.js';
+import { taskUpdateFrom } from '../src/server/kanban/ws.js';
 import { createIntegrationTask } from '../src/server/kanban/integrations/util.js';
 import { Floor } from '../src/server/floor.js';
 import { createIssues } from '../src/server/kanban/integrations/issues/index.js';
 import { TaskQueue, type QueueWorkers } from '../src/server/queue.js';
-import type { IssueSourceConfig, NormalizedIssue } from '../src/shared/kanban/types.js';
+import type { IssueSourceConfig, KanbanTask, NormalizedIssue } from '../src/shared/kanban/types.js';
 import type { WorkerInfo } from '../src/shared/protocol.js';
 import { client, def, makeCtx, WHO } from './kanban-integrations-ctx.js';
 
@@ -321,14 +323,42 @@ test('an issue that is a task’s second issue already has that task, and a new 
   const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
   const made = await createIntegrationTask(ctx, { project: 'app', title: 'Two', description: '', ticket: 'gh:o/app#1', tickets: [{ key: 'gh:o/app#2' }] }, WHO);
   assert.deepEqual(made.task.tickets, [{ key: 'gh:o/app#1' }, { key: 'gh:o/app#2' }]);
-  assert.deepEqual(ctx.repo.ticketTaskIds('app'), new Map([['gh:o/app#1', made.task.id], ['gh:o/app#2', made.task.id]]));
+  assert.deepEqual(ctx.repo.ticketTaskIds('app'), new Map([['GH:O/APP#1', made.task.id], ['GH:O/APP#2', made.task.id]]));
   const again = await createIntegrationTask(ctx, { project: 'app', title: 'Other', description: '', ticket: 'GH:O/APP#2' }, WHO);
   assert.equal(again.existed, true);
   assert.equal(again.task.id, made.task.id);
   const either = await createIntegrationTask(ctx, { project: 'app', title: 'Other', description: '', ticket: 'gh:o/app#9', tickets: [{ key: 'gh:o/app#2' }] }, WHO);
-  assert.notEqual(either.task.id, made.task.id, 'only the primary key finds a task; the others are just linked');
-  assert.equal(either.existed, false);
-  assert.deepEqual(either.task.tickets, [{ key: 'gh:o/app#9' }, { key: 'gh:o/app#2' }]);
+  assert.equal(either.task.id, made.task.id, 'any requested key finds its task');
+  assert.equal(either.existed, true);
+  assert.equal(either.started, undefined, 'a hit on an additional key never starts it');
+  assert.equal(ctx.repo.listTasks('app').length, 1);
+  const fresh = await createIntegrationTask(ctx, { project: 'app', title: 'Other', description: '', ticket: 'gh:o/app#9', tickets: [{ key: 'gh:o/app#8' }] }, WHO);
+  assert.equal(fresh.existed, false);
+  assert.deepEqual(fresh.task.tickets, [{ key: 'gh:o/app#9' }, { key: 'gh:o/app#8' }]);
+});
+
+test('the issue lists and the board find a task by the key in any letter case', async (t) => {
+  const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
+  ctx.settings.setProject('app', { issueSources: [{ id: 's', kind: 'github-repo', repos: ['o/app'], filters: {} }] as IssueSourceConfig[] });
+  const issues = createIssues(ctx, { gh: async () => ghList('o/app', 7) });
+  issues.plugin.start!();
+  t.after(() => issues.plugin.stop!());
+  await issues.refresh('app');
+  const made = await createIntegrationTask(ctx, { project: 'app', title: 'Typed', description: '', ticket: 'GH:O/APP#7' }, WHO);
+  assert.equal(ctx.repo.ticketTaskIds('app').get('GH:O/APP#7'), made.task.id);
+  assert.equal(wallIssues('app')!.items[0].taskId, made.task.id, 'the card of the issue gh:o/app#7 shows the task typed as GH:O/APP#7');
+});
+
+test('a task made or edited to link more than 20 distinct issues is refused', async () => {
+  const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
+  const keys = (n: number) => Array.from({ length: n }, (_, i) => ({ key: `K-${i}` }));
+  assert.equal(await createBoardTask(ctx, { project: 'app', title: 'T', ticket: 'A-1', tickets: keys(20) }, WHO), 'A task links to 20 issues at most');
+  const ok = await createBoardTask(ctx, { project: 'app', title: 'T', ticket: 'k-0', tickets: keys(20) }, WHO);
+  assert.equal(typeof ok, 'object');
+  const task = (ok as { task: KanbanTask }).task;
+  assert.equal(task.tickets!.length, 20);
+  assert.equal(taskUpdateFrom(ctx, task, { ticket: 'NEW-1' }), 'A task links to 20 issues at most');
+  assert.equal(typeof taskUpdateFrom(ctx, task, { ticket: 'K-3' }), 'object', 'a key it has already is no new issue');
 });
 
 test('creating a task from an issue answers the task that has it as its second issue, and links the extra issues of a new task', async () => {
@@ -360,7 +390,7 @@ test('the board is built once until its cards may change, and follows tasks made
   const made = await createIntegrationTask(ctx, { project: 'app', title: 'Seven', description: '', ticket: 'gh:o/app#7' }, WHO, true);
   assert.equal(made.started, true);
   assert.equal(wallIssues('app')!.items[0].taskId, made.task.id, 'a task made with the card’s ticket shows on it');
-  assert.deepEqual(ctx.repo.ticketTaskIds('app'), new Map([['gh:o/app#7', made.task.id]]));
+  assert.deepEqual(ctx.repo.ticketTaskIds('app'), new Map([['GH:O/APP#7', made.task.id]]));
 
   // Someone made it a moment earlier: an existing task in To do is started, and says so.
   ctx.repo.updateTask(made.task.id, { status: 'todo' });

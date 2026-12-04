@@ -1,7 +1,8 @@
 // A task's Issue tab: its linked issues as a row of chips (issuelink.ts), and under them the selected
 // one (the primary until another chip is picked) as the issue window shows it (issueview.ts), read
 // through kanban.issue.get. The task view redraws on every update, so the tab keeps its host and the
-// view inside (a comment being written survives) and only reloads when the selected issue changes.
+// view inside (a comment being written survives) and only reloads when the selected issue changes;
+// a comment being written under an issue is then kept, and put back when that issue is selected again.
 //
 // The chips and the bar also change which issues those are (issuelink.ts): add, type a key by hand,
 // unlink, make primary, at any status but the archive (where the buttons are gone). The chips, the bar
@@ -14,7 +15,7 @@ import type { KanbanServerMsg } from '../../shared/kanban/protocol.js';
 import { ticketsOf, type TaskTicket } from '../../shared/kanban/tickets.js';
 import type { KanbanTask, NormalizedIssue } from '../../shared/kanban/types.js';
 import type { KanbanApi } from './api';
-import { issueGetMsg, safeUrl } from './issueactionsmodel';
+import { commentDrafts, issueGetMsg, safeUrl } from './issueactionsmodel';
 import { issueLink } from './issuelink';
 import { issueKeyOf, selectedTicket } from './issuelinkmodel';
 import { issueView, type IssueView } from './issueview';
@@ -58,6 +59,17 @@ export function mountIssueTab(api: KanbanApi, openTask: (id: number) => void): {
   // The issue source the issue shown came through, for the reads after the first.
   let source: string | undefined;
   const current = (k: string) => !gone && key === k;
+  // The comment being written under each issue, by task and issue; `shownId` is the view's own.
+  const drafts = commentDrafts();
+  let shownId = '';
+  const commentBox = () => view?.el.querySelector<HTMLTextAreaElement>('textarea[data-focus^="issue-comment:"]');
+  /** Takes the view away, keeping the comment being written in it for when its issue is shown again. */
+  const dropView = () => {
+    const box = commentBox();
+    if (box) drafts.keep(shownId, box.value);
+    view?.destroy();
+    view = null;
+  };
   // The task this issue was made for is the viewer's own; a ticket may have several tasks.
   const plain = (i: NormalizedIssue): NormalizedIssue => ({ ...i, taskId: undefined });
 
@@ -77,8 +89,8 @@ export function mountIssueTab(api: KanbanApi, openTask: (id: number) => void): {
   };
   const show = (project: string, ticket: TaskTicket, fresh: boolean) => {
     const k = key;
-    view?.destroy();
-    view = null;
+    const id = `${task?.id ?? ''}\n${k}`;
+    dropView();
     failed = null;
     put(false, [], h('p.kb-muted', {}, 'Loading the issue…'));
     load(project, ticket, fresh).then(
@@ -87,6 +99,9 @@ export function mountIssueTab(api: KanbanApi, openTask: (id: number) => void): {
         const refresh = btn('Refresh', { icon: 'refresh-cw', size: 'sm', attrs: { title: 'Read the issue from its source again', 'data-focus': 'issue-refresh' } });
         const reload = () => load(project, ticket, true);
         view = issueView(api, project, issue, openTask, { reload, title: true, whole: true });
+        shownId = id;
+        const box = commentBox();
+        if (box) box.value = drafts.of(id);
         refresh.addEventListener('click', () => {
           refresh.disabled = true;
           reload()
@@ -116,8 +131,7 @@ export function mountIssueTab(api: KanbanApi, openTask: (id: number) => void): {
     drawn = true;
     failed = null;
     source = undefined;
-    view?.destroy();
-    view = null;
+    dropView();
     if (!sel) put(true, [h('p.kb-muted', {}, 'No issue is linked to this task.')]);
     else show(next.project, sel, false);
   };

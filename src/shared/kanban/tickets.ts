@@ -18,6 +18,9 @@ export interface TicketFields {
   tickets?: TaskTicket[];
 }
 
+/** The refusal for a list that has more issues than a task may link. */
+export const TOO_MANY_TICKETS = `A task links to ${MAX_TASK_TICKETS} issues at most`;
+
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const httpUrl = (u: string | undefined) => (u && /^https?:\/\/\S+$/.test(u) ? u : undefined);
 
@@ -41,6 +44,9 @@ export function normalizeTickets(list: readonly TaskTicket[]): TaskTicket[] {
   }
   return out;
 }
+
+/** Whether a list holds more distinct keys (letter case ignored) than a task may link: refuse it, as normalizeTickets would cut it silently. */
+export const tooManyTickets = (list: readonly { key: string }[]): boolean => new Set(list.map((x) => x.key.trim().toLowerCase()).filter(Boolean)).size > MAX_TASK_TICKETS;
 
 export const sameTicket = (a: string, b: string): boolean => same(a.trim(), b.trim());
 export const hasTicket = (t: TicketFields | undefined, key: string): boolean => ticketsOf(t).some((x) => sameTicket(x.key, key));

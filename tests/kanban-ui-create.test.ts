@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { markdownTitle, newTaskMsg, reviewOverride, reviewStart, withTyped, type NewTaskFields, type ReviewForm } from '../src/client/kanban/createmsg.js';
+import { markdownTitle, newTaskMsg, pickedFirst, reviewOverride, reviewStart, withTyped, type NewTaskFields, type ReviewForm } from '../src/client/kanban/createmsg.js';
 
 const fields = (f: Partial<NewTaskFields> = {}): NewTaskFields => ({
   project: 'api',
@@ -83,11 +83,29 @@ test('the issues after a picked first one are linked besides it, picked or typed
   assert.deepEqual(made.msg.task?.tickets, [{ key: 'UYT-9' }, { key: 'gh:acme/api#6', url: 'https://github.com/acme/api/issues/6' }]);
 });
 
-test('a typed issue first makes a plain task, with a picked one after it in the list', () => {
-  const made = newTaskMsg(fields({ tickets: [{ key: 'UYT-77' }, PICKED] }));
-  assert.ok('msg' in made && made.msg.t === 'kanban.task.create');
-  assert.equal(made.msg.task.title, 'Fix the login');
-  assert.deepEqual(made.msg.task.tickets, [{ key: 'UYT-77' }, { key: 'gh:acme/api#5', url: 'https://github.com/acme/api/issues/5' }]);
+test('a picked issue after a typed one is still the one the task is made from, and the typed one is linked besides it', () => {
+  const made = newTaskMsg(fields({ description: ' ', tickets: [{ key: 'UYT-77' }, PICKED] }));
+  assert.ok('msg' in made && made.msg.t === 'kanban.issues.createTask', 'no description needed: the issue supplies it');
+  assert.equal(made.msg.issueKey, 'gh:acme/api#5');
+  assert.deepEqual(made.msg.task, { repoIds: null, type: 'implement', usePlan: true, useReview: false, tickets: [{ key: 'UYT-77' }] });
+});
+
+test('of two picked issues the first picked is the one the task is made from, wherever it stands', () => {
+  const other = { key: 'gh:acme/api#6', url: 'https://github.com/acme/api/issues/6', picked: true, title: 'Other' };
+  const made = newTaskMsg(fields({ tickets: [{ key: 'UYT-77' }, other, PICKED] }));
+  assert.ok('msg' in made && made.msg.t === 'kanban.issues.createTask');
+  assert.equal(made.msg.issueKey, 'gh:acme/api#6');
+  assert.deepEqual(made.msg.task?.tickets, [{ key: 'UYT-77' }, { key: 'gh:acme/api#5', url: 'https://github.com/acme/api/issues/5' }]);
+});
+
+test('the form keeps its first picked issue at the front, so the first chip is the one that becomes the primary', () => {
+  const typedOne = { key: 'UYT-77' };
+  const other = { ...PICKED, key: 'gh:acme/api#6' };
+  assert.deepEqual(pickedFirst([typedOne, PICKED, other]), [PICKED, typedOne, other]);
+  // The front picked one removed: the next picked one moves up.
+  assert.deepEqual(pickedFirst([typedOne, other]), [other, typedOne]);
+  assert.deepEqual(pickedFirst([typedOne, { key: 'UYT-78' }]), [typedOne, { key: 'UYT-78' }], 'none picked: as typed');
+  assert.deepEqual(pickedFirst([]), []);
 });
 
 test('a key left in the add row is added on submit; nothing typed leaves the list alone', () => {

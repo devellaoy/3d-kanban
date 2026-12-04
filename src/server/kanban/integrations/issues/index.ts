@@ -5,8 +5,8 @@
 
 import type { KanbanCaller, KanbanContext, KanbanPlugin } from '../../registry.js';
 import { hostOf } from '../../../../shared/hosting/remote.js';
-import type { IssueSourceConfig, NormalizedIssue } from '../../../../shared/kanban/types.js';
-import { ticketKeys } from '../../../../shared/kanban/tickets.js';
+import type { IssueSourceConfig, KanbanTask, NormalizedIssue } from '../../../../shared/kanban/types.js';
+import { TOO_MANY_TICKETS, ticketKeys, tooManyTickets } from '../../../../shared/kanban/tickets.js';
 import { KANBAN_LIMITS, type IssueTaskFields, type KanbanServerMsg } from '../../../../shared/kanban/protocol.js';
 import { gh } from '../../../github.js';
 import { createIntegrationTask, fail, ok, taskTitle, type IntegrationTaskInput } from '../util.js';
@@ -169,7 +169,7 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
     const s = state(project);
     const tasks = ctx.repo.ticketTaskIds(project);
     const items = current(project).map((i) => {
-      const taskId = tasks.get(i.key);
+      const taskId = tasks.get(i.key.toUpperCase());
       return { ...i, body: i.body.slice(0, LIST_BODY), ...(taskId !== undefined ? { taskId } : {}) };
     });
     return { t: 'kanban.issues', ...(rid ? { rid } : {}), project, items, ...(s.error ? { error: s.error } : {}), fetchedAt: s.fetchedAt, loading: s.loading };
@@ -245,7 +245,7 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
     // The project's GitHub repositories: their issues open in the office's own issue window.
     const repos = ctx.repos(project).flatMap((r) => (r.remote ? [r.remote] : []));
     const tasks = ctx.repo.ticketTaskIds(project);
-    const items = current(project).map((i) => toGhIssue(i, tasks.get(i.key), repos));
+    const items = current(project).map((i) => toGhIssue(i, tasks.get(i.key.toUpperCase()), repos));
     const board = { items, fetchedAt: s.fetchedAt, loading: s.loading || (!s.fetchedAt && !s.error), ...(s.error ? { error: s.error } : {}) };
     walls.set(project, board);
     return board;
@@ -318,11 +318,19 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
   const createFromIssue = async (project: string, key: string, who: IssueCaller, opts: IssueTaskOptions = {}): Promise<IssueTaskMade | string> => {
     if (!ctx.project(project)) return `There's no project ${project}`;
     const startOpts = opts.deskId ? { deskId: opts.deskId } : undefined;
-    const existing = ctx.repo.findTaskByTicket(project, key);
+    const more = (opts.task?.tickets ?? opts.input?.tickets ?? []).map((t) => t.key);
+    if (tooManyTickets([{ key }, ...more.map((k) => ({ key: k }))])) return TOO_MANY_TICKETS;
+    // Any of the request's issues may have its task already (the primary looked up first); only a hit on the primary may start it.
+    let existing: KanbanTask | undefined;
+    let onPrimary = true;
+    for (const [i, k] of [key, ...more].entries()) {
+      existing = ctx.repo.findTaskByTicket(project, k);
+      if (existing) { onPrimary = i === 0; break; }
+    }
     if (existing && opts.task) return { result: { taskId: existing.id, existed: true } };
     if (existing) {
       // Made before (on the kanban, or a start that failed): one in To do starts now, at the desk asked for; any other (running, done, archived) is only named.
-      if (!opts.start || existing.status !== 'todo') {
+      if (!opts.start || !onPrimary || existing.status !== 'todo') {
         return { result: { taskId: existing.id, existed: true } };
       }
       const err = await ctx.engine.start(existing.id, who, startOpts);

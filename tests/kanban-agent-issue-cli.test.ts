@@ -151,16 +151,18 @@ test('a partial read: the text stands, but stderr says it is incomplete and the 
   assert.match(res.result.content[0].text, /INCOMPLETE: the comments and the child issues could not be read/);
 });
 
-test('create: --issue and --ticket repeat; one of each keeps the old fields, several send lists; --ticket-url pairs by order', () => {
+test('create: --issue and --ticket repeat; one of each keeps the old fields, several send lists; --ticket-url goes with the --ticket before it', () => {
   const one = parseArgs(['create', '--issue', '#12', '--ticket', 'X-1', '--ticket-url', 'https://x/1']) as Record<string, unknown>;
   assert.deepEqual([one.issue, one.ticket, one.ticketUrl, one.issues, one.tickets], [12, 'X-1', 'https://x/1', undefined, undefined]);
   const single = parseArgs(['create', '--issue', 'o/a#3']) as Record<string, unknown>;
   assert.deepEqual([single.issue, single.issues], ['o/a#3', undefined]);
   const solo = parseArgs(['create', '--title', 't', '--ticket', 'X-1', '--ticket-url', 'https://x/1']) as Record<string, unknown>;
   assert.deepEqual([solo.ticket, solo.ticketUrl, solo.tickets], ['X-1', 'https://x/1', undefined]);
-  const many = parseArgs(['create', '--issue', '12', '--issue', 'UYT-5', '--ticket', 'A-1', '--ticket', 'A-2', '--ticket-url', 'https://x/1']) as Record<string, unknown>;
+  const many = parseArgs(['create', '--issue', '12', '--issue', 'UYT-5', '--ticket', 'A-1', '--ticket', 'A-2', '--ticket-url', 'https://x/2']) as Record<string, unknown>;
   assert.deepEqual(many.issues, [12, 'UYT-5']);
-  assert.deepEqual(many.tickets, [{ key: 'A-1', url: 'https://x/1' }, { key: 'A-2' }]);
+  assert.deepEqual(many.tickets, [{ key: 'A-1' }, { key: 'A-2', url: 'https://x/2' }], 'the link is the one of the ticket before it, not the first');
+  const twice = parseArgs(['create', '--ticket', 'A-1', '--ticket-url', 'https://x/1', '--ticket-url=https://x/9', '--ticket', 'B-2']) as Record<string, unknown>;
+  assert.deepEqual(twice.tickets, [{ key: 'A-1', url: 'https://x/9' }, { key: 'B-2' }], 'two links for one ticket: the last wins');
   assert.throws(() => parseArgs(['create', '--ticket-url', 'https://x/1']), UsageError);
 });
 

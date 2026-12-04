@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { toGhIssue } from '../src/shared/kanban/issuecard.js';
-import { commentFocus, LIST_BODY, issueGetMsg, listedBody, actionIssue, actionsTarget, closesOrReopens, keyedComment, safeUrl, shownStatus, groupTransitions, isGithubKey, jiraSite, pinnedMe, transitionLabel } from '../src/client/kanban/issueactionsmodel.js';
+import { commentDrafts, commentFocus, LIST_BODY, issueGetMsg, listedBody, actionIssue, actionsTarget, closesOrReopens, keyedComment, safeUrl, shownStatus, groupTransitions, isGithubKey, jiraSite, pinnedMe, transitionLabel } from '../src/client/kanban/issueactionsmodel.js';
 
 test('only a card with a key on a floor with a project gets the issue actions', () => {
   assert.equal(actionsTarget({}, 'demo'), undefined, 'upstream’s key-less issue keeps its own window as it was');
@@ -108,4 +108,16 @@ test('the comment box is named by its issue: another issue or another source is 
   assert.notEqual(commentFocus({ key: 'UYT-1' }), commentFocus({ key: 'UYT-2' }));
   assert.notEqual(commentFocus({ key: 'UYT-1', sourceId: 'a' }), commentFocus({ key: 'UYT-1', sourceId: 'b' }));
   assert.equal(commentFocus({ key: 'UYT-1', sourceId: 'a' }), commentFocus({ key: 'UYT-1', sourceId: 'a' }));
+});
+
+test('a comment being written is kept per task and issue, and an emptied box keeps nothing', () => {
+  const drafts = commentDrafts();
+  drafts.keep('7\ndemo\nUYT-1', 'half a thought');
+  drafts.keep('7\ndemo\nUYT-2', 'another');
+  assert.equal(drafts.of('7\ndemo\nUYT-1'), 'half a thought');
+  assert.equal(drafts.of('7\ndemo\nUYT-2'), 'another');
+  assert.equal(drafts.of('8\ndemo\nUYT-1'), '', 'another task has its own');
+  // Sent (the box is empty when its issue is left): nothing comes back.
+  drafts.keep('7\ndemo\nUYT-1', '  ');
+  assert.equal(drafts.of('7\ndemo\nUYT-1'), '');
 });
