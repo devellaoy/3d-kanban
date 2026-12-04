@@ -33,7 +33,7 @@ export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle)
         void lifecycle.reconcile(task.id, false, true);
         return reply(c, m.rid, task.id);
       }
-      const ws = core.browserWorkspace(task);
+      const ws = core.browserWorkspace(task, ownCleanup(task.id, m.script));
       if (typeof ws === 'string') return fail(c, m.rid, ws);
       const r = core.run(task, m.script, ws);
       if (typeof r === 'string') return fail(c, m.rid, r);
@@ -55,7 +55,7 @@ export function envWs(core: EnvCore, gen: EnvGenerator, lifecycle: EnvLifecycle)
       }
       const cleanup = taskScripts(ctx.filesDir, task.id)?.manifest.scripts.find((s) => s.kind === 'cleanup');
       if (!cleanup) return fail(c, m.rid, `Task #${task.id}'s environment has no scripts of its own to clean up with: release it instead`);
-      const ws = core.browserWorkspace(task);
+      const ws = core.browserWorkspace(task, true);
       if (typeof ws === 'string') return fail(c, m.rid, ws);
       const r = core.run(task, cleanup.id, ws);
       if (typeof r === 'string') return fail(c, m.rid, r);

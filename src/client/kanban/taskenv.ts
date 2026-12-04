@@ -1,7 +1,7 @@
 // A task's Environment tab: the scripts the office made from the project's environment and run
 // instructions (a row each: its state, Run and Stop, an app's address once it is ready, the folder it runs
-// from and its log), the test info the environment wrote down (logins and addresses; a secret stays masked
-// until Show) and the variables of the last run. Read with kanban.env.get and kept current by the office's
+// from and its log; over the rows the folder a run started now is in), the test info the environment wrote
+// down (logins and addresses; a secret stays masked until Show) and the variables of the last run. Read with kanban.env.get and kept current by the office's
 // kanban.env; a log is only read while it is open and the tab is on the page (kanban.env.log from where the
 // last answer ended, every two seconds). A cleanup that failed keeps the environment: a notice on top says how
 // often it failed, with Run again and, for admins, Release without cleanup (envrelease.ts). What each state
@@ -268,7 +268,9 @@ export function mountTaskEnv(api: Pick<KanbanApi, 'request' | 'on'>, taskId: num
       } else if (!ready) {
         kids.push(banner({ icon: 'info', tone: 'neutral', title: 'The environment is set up when the task starts', text: 'The setup runs by itself once the task has its workspace. The scripts can be run from here after that.' }));
       }
-      if (v.scripts.length) kids.push(h('section.kb-env-sec', { 'aria-label': 'Scripts' }, h('h3', {}, 'Scripts'), h('ul.kb-env-rows', {}, ...v.scripts.map((s) => row(v, s, ready)))));
+      // Which code a Run starts in: a pull-request review's kept worktree is the head as it was at the review.
+      const runsIn = v.runsIn ? h('p.kb-env-runsin', { 'data-runs-in': '', title: `A script started now runs in ${v.runsIn}` }, icon('folder', { size: 13 }), h('span', {}, 'Runs in ', h('code', {}, v.runsIn))) : null;
+      if (v.scripts.length) kids.push(h('section.kb-env-sec', { 'aria-label': 'Scripts' }, h('h3', {}, 'Scripts'), runsIn, h('ul.kb-env-rows', {}, ...v.scripts.map((s) => row(v, s, ready)))));
       kids.push(
         h(
           'section.kb-env-sec',

@@ -144,8 +144,10 @@ export interface TaskEnvView {
   cleanupFailures: number;
   /** The project's published scripts differ from this task's snapshot: they take effect on the next explicit Run of the setup (the snapshot is frozen while the environment may exist). */
   scriptsNewer: boolean;
-  /** The task has somewhere to run its scripts now (its workspace, a folder project's folder, or where its environment last ran). */
+  /** The task has somewhere to run its scripts now (its workspace, a folder project's folder, where its environment last ran while that folder is there, or the worktrees a pull-request review kept). */
   runnable?: boolean;
+  /** The absolute folder a script started now runs in (the workspace's root: of a workspace of several repositories the folder holding them); set exactly when `runnable` is. A pull-request review's task shows it: the code it runs is the review-time head, not a later push. */
+  runsIn?: string;
   /** The task has ended (done, archived, or in To do without a workspace): nothing but the cleanup of an environment it still has can be run. */
   ended?: boolean;
 }

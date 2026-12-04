@@ -4,12 +4,15 @@
 //   <filesDir>/env/tasks/task-<id>/      a task's environment: state.json, env.json + scripts/ (a snapshot of the
 //                                        project's at setup time, so cleanup runs the same version), logs/<script>.log,
 //                                        info.json (0600: the credentials and addresses the task's environment made)
+//   <filesDir>/env/kept/<id>.json        the worktrees a pull-request review's task keeps after its review (KeptWorkspace); beside the
+//                                        task's folder, not in it, so it is no environment and outlives the task's row
 //
 
 import { createHash } from 'node:crypto';
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ENV_LIMITS, ENV_SCRIPT_ID_RE, parseEnvManifest, type EnvInfoItem, type EnvManifest, type EnvRunState, type EnvProposal } from '../../../../shared/kanban/env.js';
+import type { WorkerInfo } from '../../../../shared/protocol.js';
 import { writeAtomic } from '../../settings.js';
 
 /** The smallest and largest slot (OFFICE_ENV_SLOT). */
@@ -73,6 +76,22 @@ export interface TaskEnvState {
   cleanupFailures?: number;
   /** By script id. */
   runs: Record<string, StoredRun>;
+}
+
+/**
+ * The worktrees a pull-request review's task keeps on disk after the review, so its Environment tab can run the project's scripts
+ * (the task has no workspace of its own, see kept.ts). The refs are as WorkerInfo kept them, relative to `dir`, the project's folder.
+ */
+export interface KeptWorkspace {
+  /** Whose it was: the UI tester's (its `pr-<n>` folders hold what the environment ran) or the main reviewer's (cut from the pull requests' heads). */
+  kind: 'tester' | 'reviewer' | 'leftover';
+  project: string;
+  /** The project's folder, which the worktree paths are relative to. */
+  dir: string;
+  worktree: NonNullable<WorkerInfo['worktree']>;
+  repos?: WorkerInfo['repos'];
+  /** Further workspaces of the task that could not be removed because its environment was dirty in them and the cleanup failed (kept.ts `retire`, `dropKept`): they go with the record. A `leftover` record is only such a workspace, as its main one. */
+  extra?: { worktree: NonNullable<WorkerInfo['worktree']>; repos?: WorkerInfo['repos'] }[];
 }
 
 /** A project's state.json. */
@@ -343,6 +362,26 @@ export function cleanupLeftovers(filesDir: string, project: string, taskExists: 
 
 /** Removes a task's environment folder whole (state, snapshot, logs, info). */
 export const removeTaskEnv = (filesDir: string, taskId: number) => rmSync(taskEnvDir(filesDir, taskId), { recursive: true, force: true });
+
+// --- A review task's kept worktrees -----------------------------------------------------------------
+
+const keptFile = (filesDir: string, taskId: number) => path.join(envRoot(filesDir), 'kept', `${Math.trunc(taskId)}.json`);
+
+export const readKept = (filesDir: string, taskId: number): KeptWorkspace | undefined => {
+  const k = readJson<KeptWorkspace>(keptFile(filesDir, taskId));
+  return k && (k.kind === 'tester' || k.kind === 'reviewer' || k.kind === 'leftover') && k.worktree?.path && k.dir ? k : undefined;
+};
+export const writeKept = (filesDir: string, taskId: number, k: KeptWorkspace) => writeJson(keptFile(filesDir, taskId), k);
+export const removeKept = (filesDir: string, taskId: number) => rmSync(keptFile(filesDir, taskId), { force: true });
+
+/** The task ids that have a kept workspace on record. */
+export function listKeptIds(filesDir: string): number[] {
+  try {
+    return readdirSync(path.join(envRoot(filesDir), 'kept')).map((n) => /^(\d+)\.json$/.exec(n)?.[1]).filter((n): n is string => !!n).map(Number);
+  } catch {
+    return [];
+  }
+}
 
 // --- Logs -----------------------------------------------------------------------------------------
 

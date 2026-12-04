@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { FloorDef } from '../../building.js';
 import type { Floor } from '../../floor.js';
 import { nextFreeSeat } from '../../../shared/layout.js';
+import type { WorkerInfo } from '../../../shared/protocol.js';
 import type { DepartureIntent, KanbanPrReviewRequest, KanbanTask } from '../../../shared/kanban/types.js';
 import { projectRepos, repoSources } from '../projects.js';
 import { reposText, skillPhase, type ComposeExtra } from './compose.js';
@@ -18,11 +19,26 @@ import { slot, slotPatch } from './slot.js';
 import { typeable } from './turnhold.js';
 import { ensureUiImagesDir, keepUiTestReport, ownUiTestReport, resetUiTestReport, uiImagesDir } from './uitesting.js';
 import { instructionReadDirs } from './launchdirs.js';
+import { removeNestedWorktrees, workspaceTrees } from '../../workers/worktree.js';
+import { Worktrees, workspaceOf } from '../../worktrees.js';
+import { worktreeDir } from '../../worktree-home.js';
 import { grantDir } from '../uploads.js';
 
 const ENGINE: DepartureIntent = { by: 'Kanban', reason: 'engine' };
 /** The heading the tester's prompt asks its report to start with (an older prompt text said "UI test report"). */
 const REPORT_HEADING = /^#{1,6}\s*(?:UI\s+)?test report\b/im;
+
+/**
+ * Sends a tester home. With `all` its workspace goes whole: the `pr-<n>` worktrees it made inside it too, which the home's removal alone
+ * leaves beside the repositories' worktrees of a workspace of several, with git's entries (a replaced tester and a finished one alike).
+ */
+async function testerHome(d: PrReviewDeps, task: KanbanTask, floor: Floor, info: WorkerInfo, want: 'keep' | 'all'): Promise<void> {
+  // Never before the environment's cleanup, when it ran in the workspace (the environment plugin's rule): a failed one keeps the workspace.
+  const how = want === 'all' && d.ctx.env ? await d.ctx.env.retire(task.id, info) : want;
+  if (want === 'all' && how === 'keep') d.note(task, `${info.name}'s worktree stays on disk: the cleanup of the task's environment did not succeed there. It is removed after a cleanup succeeds.`);
+  if (how === 'all' && info.worktree) await removeNestedWorktrees(workspaceTrees(floor.dir, new Worktrees(floor.dir), info), worktreeDir(floor.dir, workspaceOf(info)!));
+  await floor.sendHome(info.id, how, ENGINE);
+}
 
 /**
  * Hires the tester: it never carries on an earlier one (a Retry, an office restart or an answer to its question starts the UI test
@@ -37,7 +53,9 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
   const involved = projectRepos(def).filter((r) => !r.primary && r.kind === 'git').map((r) => r.id);
 
   const prev = slot(task, 'implementer').workerId ? floor.workers.get(slot(task, 'implementer').workerId!) : undefined;
-  if (prev) await floor.sendHome(prev.id, 'all', ENGINE);
+  // A test starts over: the worktrees an earlier test or review of the task kept (the environment plugin's) are taken away with the earlier tester's.
+  await d.ctx.env?.dropKept(task.id);
+  if (prev) await testerHome(d, task, floor, prev, 'all');
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));
   // An earlier tester's report is not this one's: its files go, so the tester can create the report itself (the office's copies are
   // read-only), and a file that could not be removed is remembered, never to be taken for the new test's report.
@@ -138,7 +156,9 @@ export function uiTestReport(own: string | undefined, reply: string): string {
 /**
  * The tester's turn ended with its reply. Its report (uiTestReport) is one text: it replaces whatever is at the report's path as
  * the office's own copy, which the reviewers read, and it is the `result` comment of the task. The tester goes home with its
- * worktree removed (a worker that is not a reviewer would keep it), and the review starts. Returns the machine event for that.
+ * worktree removed (a worker that is not a reviewer would keep it), unless the task's environment ran in a folder inside it: then the
+ * environment plugin keeps it (`env.wantsKept`) so a person can run that environment from the task's Environment tab. The review starts.
+ * Returns the machine event for that.
  */
 export async function uiEnded(d: PrReviewDeps, task: KanbanTask, live: Live, text: string, say: (kind: 'result', text: string) => void): Promise<{ type: 'prUiTested' }> {
   const report = uiTestReport(ownUiTestReport(d.ctx.repo, d.ctx.filesDir, task.id), text);
@@ -147,7 +167,12 @@ export async function uiEnded(d: PrReviewDeps, task: KanbanTask, live: Live, tex
   // What was kept goes in a task event, so a file that could not be replaced is never named to the reviewers: they get the text.
   keepUiTestReport(d.ctx.repo, d.ctx.filesDir, task.id, report);
   const floor = d.ctx.floor(live.floorId);
-  if (floor?.workers.get(live.workerId)) await floor.sendHome(live.workerId, 'all', ENGINE);
+  const info = floor?.workers.get(live.workerId);
+  if (info) {
+    const keep = !!d.ctx.env?.wantsKept(task.id, info, 'tester');
+    if (keep) await d.ctx.env!.keep(task.id, info, 'tester');
+    await testerHome(d, task, floor!, info, keep ? 'keep' : 'all');
+  }
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));
   return { type: 'prUiTested' };
 }

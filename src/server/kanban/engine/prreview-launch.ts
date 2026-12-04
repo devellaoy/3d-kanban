@@ -7,6 +7,7 @@ import type { Floor } from '../../floor.js';
 import { nextFreeSeat } from '../../../shared/layout.js';
 import type { KanbanCaller, KanbanContext } from '../registry.js';
 import type { DepartureIntent, KanbanComment, KanbanRun, KanbanPrReviewRequest, KanbanRole, KanbanTask, KanbanTool } from '../../../shared/kanban/types.js';
+import type { WorkerInfo } from '../../../shared/protocol.js';
 import type { ReviewPanelPart } from '../../../shared/kanban/review.js';
 import { sameRepo } from '../../../shared/floors.js';
 import { projectRepos, repoSources } from '../projects.js';
@@ -135,6 +136,30 @@ export class PrReviews {
     return { taskId, workerId };
   }
 
+  /** Whether a pull request's head was checked out in the main reviewer's worktree in the task's latest round (`pr.heads` event); never recorded means no. */
+  private headsChecked(taskId: number): boolean {
+    const e = [...this.d.ctx.repo.listEvents(taskId)].reverse().find((x) => x.kind === 'pr.heads');
+    return (e?.data as { checkedOut?: boolean } | undefined)?.checkedOut === true;
+  }
+
+  /**
+   * How a worker of the task goes home (workspace.ts homeCleanup), except that the main reviewer of a pull-request review keeps its worktrees
+   * when the environment plugin wants them for the task's Environment tab (they are recorded there, and removed with the task's environment).
+   */
+  async homeCleanup(task: KanbanTask, info: WorkerInfo, mayKeep = true): Promise<'keep' | 'all'> {
+    const how = homeCleanup(task, info);
+    const env = this.d.ctx.env;
+    if (how === 'keep' || info.kanban?.seat || !this.last(task.id) || !env) return how;
+    if (mayKeep && this.headsChecked(task.id) && env.wantsKept(task.id, info, 'reviewer')) {
+      await env.keep(task.id, info, 'reviewer');
+      return 'keep';
+    }
+    // Removed: never before the environment's cleanup, when it ran in the worktree (the environment plugin's rule).
+    const goes = await env.retire(task.id, info);
+    if (goes === 'keep') this.d.note(task, `${info.name}'s worktree stays on disk: the cleanup of the task's environment did not succeed there. It is removed after a cleanup succeeds.`);
+    return goes;
+  }
+
   /** The request of the task's latest pull-request review (for a Retry), as reviewPrs recorded it. */
   last(taskId: number): KanbanPrReviewRequest | undefined {
     const req = this.lastEvent(taskId)?.request;
@@ -207,6 +232,7 @@ export class PrReviews {
     const req = via.prReview ?? this.last(task.id);
     if (!req?.prs.length) return 'There are no pull requests to review: pick them again';
     this.solo.delete(task.id); // a new round: nothing of an older one's text
+    await this.d.ctx.env?.dropKept(task.id, 'reviewer'); // a Retry: the worktrees the last review kept go; a tester's (this review follows its test) stay
     const review = this.d.reviewSettings(task), tool: KanbanTool = req.tool ?? review.tool, same = !req.tool || req.tool === review.tool;
     const model = req.model ?? (same ? review.model : undefined), effort = req.effort ?? (same ? review.effort : undefined);
     const adapter = this.d.adapters[tool], involved = prReviewRepoIds(def, req.prs);
@@ -214,7 +240,7 @@ export class PrReviews {
     // Whoever reviewed for the task before goes home: this review starts in a worktree of its own.
     const prev = slot(task, 'reviewer').workerId ? floor.workers.get(slot(task, 'reviewer').workerId!) : undefined;
     if (prev && (prev.status === 'working' || (prev.status === 'starting' && !restarted))) return `${prev.name} is busy: wait for its turn to end`;
-    if (prev) await floor.sendHome(prev.id, homeCleanup(task, prev), ENGINE);
+    if (prev) await floor.sendHome(prev.id, await this.homeCleanup(task, prev, false), ENGINE);
     this.d.update(task.id, slotPatch('reviewer', { workerId: null, sessionId: null }));
 
     const extras = this.d.ctx.workerExtras(task.id, tool, skillPhase('pr-review'));
@@ -242,6 +268,8 @@ export class PrReviews {
     // The pull requests' heads, fetched: the reviewer's worktree is cut from the first one of each repository. Awaited before the desk is picked, so
     // no await lies between picking it and the hire (two reviews started together would pick the same desk).
     const heads = await headsP;
+    // The reviewer's worktree is run later only when a pull request's head is in it. On record (the latest round's event counts), so an office restart in between keeps it.
+    this.d.ctx.repo.appendEvent(task.id, 'pr.heads', { checkedOut: heads.checkedOut.size > 0 });
     const desk = nextFreeSeat((id) => floor.workers.deskOccupied(id), floor.workers.wing?.() ?? 0, floor.workers.removed?.())?.id;
     if (!desk) {
       // Taken while its bases and heads were fetched: back to the queue.

@@ -9,7 +9,7 @@ import { EnvGenerator } from './generate.js';
 import { envHook } from './hook.js';
 import { EnvLifecycle } from './lifecycle.js';
 import { envWs } from './routes.js';
-import { listTaskEnvIds } from './store.js';
+import { listKeptIds, listTaskEnvIds } from './store.js';
 
 /** What tests need to reach inside the plugin. */
 export interface EnvPlugin extends KanbanPlugin {
@@ -23,6 +23,7 @@ export function createEnvPlugin(ctx: KanbanContext, runnerOpts: Partial<EnvRunne
   const lifecycle = new EnvLifecycle(core);
   const generator = new EnvGenerator(core);
   core.projectChanged = (project) => generator.push(project);
+  ctx.env = core.kept;
   return {
     name: 'env',
     core,
@@ -33,7 +34,8 @@ export function createEnvPlugin(ctx: KanbanContext, runnerOpts: Partial<EnvRunne
     start: () => {
       core.runner.recover();
       // A task that ended while the office was off still has its environment to clean up.
-      for (const id of listTaskEnvIds(ctx.filesDir)) void lifecycle.reconcile(id, false, true);
+      // So does a task whose kept review worktrees outlived it (its row was deleted while the office was off).
+      for (const id of new Set([...listTaskEnvIds(ctx.filesDir), ...listKeptIds(ctx.filesDir)])) void lifecycle.reconcile(id, false, true);
     },
     stop: () => core.runner.stopEverything(),
     taskSeen: async (taskId, removed) => {

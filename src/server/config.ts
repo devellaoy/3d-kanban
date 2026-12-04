@@ -206,6 +206,16 @@ export function officeHome(): string {
 }
 
 /**
+ * The folders an office whose data is `<dir>/.agent-office` may live in, as loadConfig picks one (`dir = project || home`), for a command
+ * that is given only a project's repository (`agent-office prune`): the repository itself when an office was started in it, and the home
+ * (`home`, else $AGENT_OFFICE_HOME, else ~/agent-office). An office started in another project, or with a `--home` that the command is not given, is not found.
+ */
+export function officeDirsFor(repoDir: string, home?: string): string[] {
+  const own = existsSync(path.join(repoDir, '.agent-office', 'config.json')) ? [path.resolve(repoDir)] : [];
+  return [...new Set([...own, home ? path.resolve(home) : officeHome()])];
+}
+
+/**
  * Keep something out of git without touching the project's .gitignore, in the repository's own
  * info/exclude: the office's own data by default, or `pattern` (a line in gitignore syntax).
  */

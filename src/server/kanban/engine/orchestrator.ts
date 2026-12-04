@@ -1520,7 +1520,7 @@ export class Orchestrator {
     await this.panel.close(task);
     this.update(task.id, { ...slotPatch('reviewer', { workerId: null, sessionId: null }), ...(task.coReviewers ? { coReviewers: null } : {}) });
     const info = id ? floor?.workers.get(id) : undefined;
-    if (id && info) await floor!.sendHome(id, homeCleanup(task, info), ENGINE);
+    if (id && info) await floor!.sendHome(id, await this.prReviews.homeCleanup(task, info), ENGINE);
   }
 
   // --- The API ------------------------------------------------------------------------------------
