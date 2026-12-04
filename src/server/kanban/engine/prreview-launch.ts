@@ -146,11 +146,18 @@ export class PrReviews {
    * How a worker of the task goes home (workspace.ts homeCleanup), except that the main reviewer of a pull-request review keeps its worktrees
    * when the environment plugin wants them for the task's Environment tab (they are recorded there, and removed with the task's environment).
    */
-  async homeCleanup(task: KanbanTask, info: WorkerInfo): Promise<'keep' | 'all'> {
+  async homeCleanup(task: KanbanTask, info: WorkerInfo, mayKeep = true): Promise<'keep' | 'all'> {
     const how = homeCleanup(task, info);
-    if (how === 'keep' || info.kanban?.seat || !this.last(task.id) || !this.headsChecked(task.id) || !this.d.ctx.env?.wantsKept(task.id, info, 'reviewer')) return how;
-    await this.d.ctx.env.keep(task.id, info, 'reviewer');
-    return 'keep';
+    const env = this.d.ctx.env;
+    if (how === 'keep' || info.kanban?.seat || !this.last(task.id) || !env) return how;
+    if (mayKeep && this.headsChecked(task.id) && env.wantsKept(task.id, info, 'reviewer')) {
+      await env.keep(task.id, info, 'reviewer');
+      return 'keep';
+    }
+    // Removed: never before the environment's cleanup, when it ran in the worktree (the environment plugin's rule).
+    const goes = await env.retire(task.id, info);
+    if (goes === 'keep') this.d.note(task, `${info.name}'s worktree stays on disk: the cleanup of the task's environment did not succeed there. It is removed after a cleanup succeeds.`);
+    return goes;
   }
 
   /** The request of the task's latest pull-request review (for a Retry), as reviewPrs recorded it. */
@@ -233,7 +240,7 @@ export class PrReviews {
     // Whoever reviewed for the task before goes home: this review starts in a worktree of its own.
     const prev = slot(task, 'reviewer').workerId ? floor.workers.get(slot(task, 'reviewer').workerId!) : undefined;
     if (prev && (prev.status === 'working' || (prev.status === 'starting' && !restarted))) return `${prev.name} is busy: wait for its turn to end`;
-    if (prev) await floor.sendHome(prev.id, homeCleanup(task, prev), ENGINE);
+    if (prev) await floor.sendHome(prev.id, await this.homeCleanup(task, prev, false), ENGINE);
     this.d.update(task.id, slotPatch('reviewer', { workerId: null, sessionId: null }));
 
     const extras = this.d.ctx.workerExtras(task.id, tool, skillPhase('pr-review'));

@@ -679,6 +679,7 @@ test('prune with --home missing its value (or naming an option, or a folder that
     assert.equal(await prune([dir, '--home', '--dry-run']), 2);
     assert.equal(await prune([dir, '--home']), 2);
     assert.equal(await prune([dir, '--home', path.join(dir, 'no-such-folder')]), 2);
+    assert.equal(await prune([dir, '--home', path.join(dir, 'a.txt')]), 2); // a file is no home
   } finally {
     console.error = err;
     console.log = log;

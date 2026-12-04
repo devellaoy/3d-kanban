@@ -32,7 +32,10 @@ const REPORT_HEADING = /^#{1,6}\s*(?:UI\s+)?test report\b/im;
  * Sends a tester home. With `all` its workspace goes whole: the `pr-<n>` worktrees it made inside it too, which the home's removal alone
  * leaves beside the repositories' worktrees of a workspace of several, with git's entries (a replaced tester and a finished one alike).
  */
-async function testerHome(floor: Floor, info: WorkerInfo, how: 'keep' | 'all'): Promise<void> {
+async function testerHome(d: PrReviewDeps, task: KanbanTask, floor: Floor, info: WorkerInfo, want: 'keep' | 'all'): Promise<void> {
+  // Never before the environment's cleanup, when it ran in the workspace (the environment plugin's rule): a failed one keeps the workspace.
+  const how = want === 'all' && d.ctx.env ? await d.ctx.env.retire(task.id, info) : want;
+  if (want === 'all' && how === 'keep') d.note(task, `${info.name}'s worktree stays on disk: the cleanup of the task's environment did not succeed there. It is removed after a cleanup succeeds.`);
   if (how === 'all' && info.worktree) await removeNestedWorktrees(workspaceTrees(floor.dir, new Worktrees(floor.dir), info), worktreeDir(floor.dir, workspaceOf(info)!));
   await floor.sendHome(info.id, how, ENGINE);
 }
@@ -52,7 +55,7 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
   const prev = slot(task, 'implementer').workerId ? floor.workers.get(slot(task, 'implementer').workerId!) : undefined;
   // A test starts over: the worktrees an earlier test or review of the task kept (the environment plugin's) are taken away with the earlier tester's.
   await d.ctx.env?.dropKept(task.id);
-  if (prev) await testerHome(floor, prev, 'all');
+  if (prev) await testerHome(d, task, floor, prev, 'all');
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));
   // An earlier tester's report is not this one's: its files go, so the tester can create the report itself (the office's copies are
   // read-only), and a file that could not be removed is remembered, never to be taken for the new test's report.
@@ -168,7 +171,7 @@ export async function uiEnded(d: PrReviewDeps, task: KanbanTask, live: Live, tex
   if (info) {
     const keep = !!d.ctx.env?.wantsKept(task.id, info, 'tester');
     if (keep) await d.ctx.env!.keep(task.id, info, 'tester');
-    await testerHome(floor!, info, keep ? 'keep' : 'all');
+    await testerHome(d, task, floor!, info, keep ? 'keep' : 'all');
   }
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));
   return { type: 'prUiTested' };

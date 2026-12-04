@@ -33,13 +33,22 @@ function keptIn(folder: string): KeptHold[] {
     const id = /^(\d+)\.json$/.exec(n)?.[1];
     if (!id) continue;
     try {
-      const k = JSON.parse(readFileSync(path.join(folder, n), 'utf8')) as { dir?: string; worktree?: { path?: string; branch?: string }; repos?: { path?: string; branch?: string; dir?: string }[] };
+      type Tree = { path?: string; branch?: string; dir?: string };
+      type Space = { worktree?: Tree; repos?: Tree[] };
+      const k = JSON.parse(readFileSync(path.join(folder, n), 'utf8')) as Space & { dir?: string; extra?: Space[] };
       if (!k.dir || !k.worktree?.path) continue;
-      const trees = [k.worktree, ...(k.repos ?? [])].filter((t) => t.path);
-      const abs = trees.map((t) => realish(worktreeDir(k.dir!, t.path!)));
-      const root = k.repos?.length ? path.dirname(abs[0]) : abs[0];
-      const repoDirs = [k.dir, ...(k.repos ?? []).map((r) => r.dir ?? k.dir!)];
-      out.push({ taskId: Number(id), roots: [...new Set([root, ...abs])], trees: trees.flatMap((t, i) => (t.branch ? [{ repoDir: realish(repoDirs[i]), branch: t.branch }] : [])) });
+      // The record's own workspace and each leftover of `extra` (a workspace whose environment cleanup failed).
+      const hold: KeptHold = { taskId: Number(id), roots: [], trees: [] };
+      for (const space of [k, ...(k.extra ?? [])]) {
+        if (!space.worktree?.path) continue;
+        const trees = [space.worktree, ...(space.repos ?? [])].filter((t) => t.path);
+        const abs = trees.map((t) => realish(worktreeDir(k.dir!, t.path!)));
+        const repoDirs = [k.dir, ...(space.repos ?? []).map((r) => r.dir ?? k.dir!)];
+        hold.roots.push(space.repos?.length ? path.dirname(abs[0]) : abs[0], ...abs);
+        hold.trees.push(...trees.flatMap((t, i) => (t.branch ? [{ repoDir: realish(repoDirs[i]), branch: t.branch }] : [])));
+      }
+      hold.roots = [...new Set(hold.roots)];
+      out.push(hold);
     } catch {
       // not a record
     }

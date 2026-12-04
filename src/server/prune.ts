@@ -81,8 +81,14 @@ export async function prune(argv: string[]): Promise<number> {
         console.error('agent-office prune: --home needs a directory');
         return 2;
       }
-      if (!existsSync(value)) {
-        console.error(`agent-office prune: --home directory not found: ${value}`);
+      let isDir = false;
+      try {
+        isDir = statSync(value).isDirectory();
+      } catch {
+        // not there
+      }
+      if (!isDir) {
+        console.error(`agent-office prune: --home is not a directory: ${value}`);
         return 2;
       }
       home = value;

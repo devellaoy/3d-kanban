@@ -21,11 +21,13 @@ const within = (root: string, dir: string) => {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
 
-type Kind = KeptWorkspace['kind'];
+type Kind = 'tester' | 'reviewer';
+type Space = { worktree: NonNullable<WorkerInfo['worktree']>; repos?: WorkerInfo['repos'] };
+const spacesOf = (k: KeptWorkspace): Space[] => [{ worktree: k.worktree, ...(k.repos ? { repos: k.repos } : {}) }, ...(k.extra ?? [])];
 
 export class KeptWorkspaces implements KanbanEnvApi {
   /** `runner`: a getter, the runner is made after this (core.ts); what runs in a folder is stopped before the folder goes. */
-  constructor(private readonly ctx: KanbanContext, private readonly runner: () => EnvRunner) {}
+  constructor(private readonly ctx: KanbanContext, private readonly runner: () => EnvRunner, private readonly clean: (taskId: number, root: string) => Promise<boolean>) {}
 
   /** The folder a kept workspace is in: its root (the worktree itself, or the folder holding the worktrees of several repositories). */
   private rootOf(dir: string, info: Pick<WorkerInfo, 'worktree' | 'repos'>): string {
@@ -57,9 +59,30 @@ export class KeptWorkspaces implements KanbanEnvApi {
     const task = this.ctx.repo.getTask(taskId);
     const dir = task && (this.ctx.floor(task.project)?.dir ?? this.ctx.project(task.project)?.dir);
     if (!task || !dir || !info.worktree) return;
-    const prev = readKept(this.ctx.filesDir, taskId);
-    if (prev && prev.worktree.path !== info.worktree.path) await this.dropKept(taskId);
-    writeKept(this.ctx.filesDir, taskId, { kind, project: task.project, dir, worktree: info.worktree, ...(info.repos?.length ? { repos: info.repos } : {}) });
+    if (readKept(this.ctx.filesDir, taskId)?.worktree.path !== info.worktree.path) await this.dropKept(taskId);
+    // What could not be dropped (its environment's cleanup failed there) stays on record beside the new one.
+    const rest = readKept(this.ctx.filesDir, taskId);
+    const extra = rest ? (rest.worktree.path === info.worktree.path ? rest.extra ?? [] : spacesOf(rest)) : [];
+    writeKept(this.ctx.filesDir, taskId, { kind, project: task.project, dir, worktree: info.worktree, ...(info.repos?.length ? { repos: info.repos } : {}), ...(extra.length ? { extra } : {}) });
+  }
+
+  /**
+   * A worker's worktrees are about to be removed (a replaced tester or reviewer, one that leaves with nothing to keep): the task's apps
+   * and setups are stopped and awaited, and when the task's environment is dirty in them its cleanup runs first (it needs the folder).
+   * 'all': they may go. 'keep': the cleanup failed or did not finish, so they stay, on record (prune and the lifecycle's later cleanup
+   * know them) and the worker goes home with 'keep'. The environment of the active task stays, clean, as after a cleanup button.
+   */
+  async retire(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>): Promise<'all' | 'keep'> {
+    await this.runner().stopAll(taskId, (s) => s.kind !== 'cleanup').catch(() => undefined);
+    const task = this.ctx.repo.getTask(taskId);
+    const dir = task && (this.ctx.floor(task.project)?.dir ?? this.ctx.project(task.project)?.dir);
+    if (!task || !dir || !info.worktree) return 'all';
+    if (await this.clean(taskId, this.rootOf(dir, info))) return 'all';
+    const space: Space = { worktree: info.worktree, ...(info.repos?.length ? { repos: info.repos } : {}) };
+    const k = readKept(this.ctx.filesDir, taskId);
+    if (!k) writeKept(this.ctx.filesDir, taskId, { kind: 'leftover', project: task.project, dir, ...space });
+    else if (!spacesOf(k).some((x) => x.worktree.path === space.worktree.path)) writeKept(this.ctx.filesDir, taskId, { ...k, extra: [...(k.extra ?? []), space] });
+    return 'keep';
   }
 
   /** Whether the task has a kept workspace (of this kind, when given). */
@@ -81,20 +104,30 @@ export class KeptWorkspaces implements KanbanEnvApi {
     // All the task's non-cleanup runs, not only those in these folders: a review task runs in nothing else.
     await this.runner().stopAll(taskId, (s) => s.kind !== 'cleanup').catch(() => undefined);
     if (!k) return;
+    // Each workspace goes only when its environment is clean there (retire); one that stays keeps the record.
+    const left: Space[] = [];
+    for (const space of spacesOf(k)) if (!(await this.removeSpace(taskId, k.dir, space))) left.push(space);
+    if (!left.length) return removeKept(this.ctx.filesDir, taskId);
+    const main = left[0].worktree.path === k.worktree.path;
+    writeKept(this.ctx.filesDir, taskId, { kind: main ? k.kind : 'leftover', project: k.project, dir: k.dir, worktree: left[0].worktree, ...(left[0].repos ? { repos: left[0].repos } : {}), ...(left.length > 1 ? { extra: left.slice(1) } : {}) });
+  }
+
+  /** Removes one kept workspace after its environment's cleanup, when it needs one there; false when it stays (the cleanup failed, or a worktree could not be removed). */
+  private async removeSpace(taskId: number, dir: string, space: Space): Promise<boolean> {
     try {
-      const trees = workspaceTrees(k.dir, new Worktrees(k.dir), k);
-      const root = this.rootOf(k.dir, k);
+      const root = this.rootOf(dir, space);
+      if (!(await this.clean(taskId, root))) return false;
+      const trees = workspaceTrees(dir, new Worktrees(dir), space);
       await removeNestedWorktrees(trees, root);
       const errors = await removeTrees(trees, 'all');
       if (errors.length) console.error(`agent-office: task #${taskId}'s kept worktrees weren't all removed: ${errors.join('; ')}`);
       clearWorkspace(root);
       // A worktree that is still there is tried again; one that is gone (its branch with it, or already deleted) has nothing left to keep a record for.
-      if (trees.some((t) => existsSync(worktreeDir(t.dir, t.ref.path!)))) return;
+      return !trees.some((t) => existsSync(worktreeDir(t.dir, t.ref.path!)));
     } catch (err) {
       console.error(`agent-office: task #${taskId}'s kept worktrees couldn't be removed: ${(err as Error).message}`);
-      return;
+      return false;
     }
-    removeKept(this.ctx.filesDir, taskId);
   }
 
   /** A kept reviewer's workspace as a button runs in it (the shape of the task's own, see taskWorkspace), when its folders are there. */

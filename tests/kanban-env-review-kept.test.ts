@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createEnvPlugin } from '../src/server/kanban/integrations/env/index.js';
 import { publishScripts, readKept } from '../src/server/kanban/integrations/env/store.js';
@@ -13,6 +13,7 @@ import type { KanbanTask } from '../src/shared/kanban/types.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { ADA, engineFixture, makeRepo, type EngineFixture, type Rule } from './kanban-engine-fixture.js';
+import { keptHolds, keptTaskOf } from '../src/server/kept-worktrees.js';
 import { envRig } from './kanban-env-rig.js';
 
 const skip = process.platform === 'win32'; // the scripts are sh ones
@@ -48,12 +49,12 @@ async function until(what: string, fn: () => boolean, timeout = 30_000) {
 }
 
 /** An office with the env plugin on the engine's context and scripts published, whose cleanup needs its workspace folder to be there. */
-async function office(t: Parameters<typeof envRig>[0], prGit: typeof noFetch = noFetch, repos?: Parameters<typeof engineFixture>[0] extends infer O ? (O extends { repos?: infer R } ? R : never) : never) {
+async function office(t: Parameters<typeof envRig>[0], prGit: typeof noFetch = noFetch, repos?: Parameters<typeof engineFixture>[0] extends infer O ? (O extends { repos?: infer R } ? R : never) : never, cleanup = 'cd "$OFFICE_WORKSPACE_DIR" || exit 1') {
   const fx = await engineFixture({ engine: { prGit, restartStaggerMs: 50 }, ...(repos ? { repos } : {}) });
   t.after(() => fx.close());
   const rig = envRig(t);
   const dir = path.join(rig.root, 'published');
-  const published = publishScripts(fx.ctx.filesDir, 'proj', rig.draft(dir, { cleanup: 'cd "$OFFICE_WORKSPACE_DIR" || exit 1' }), dir);
+  const published = publishScripts(fx.ctx.filesDir, 'proj', rig.draft(dir, { cleanup }), dir);
   assert.ok(typeof published !== 'string', String(published));
   const env = createEnvPlugin(fx.ctx, { aliveMs: 50, killGraceMs: 300 });
   t.after(() => env.stop?.());
@@ -270,4 +271,68 @@ test('Stop, then Retry: the earlier tester\'s workspace of two repositories goes
   if (typeof next !== 'string') assert.notEqual(next.runId, stale, 'a new run, not the old one joined');
   assert.equal((await env.core.runner.waitFor(got.taskId, 'app', ['ready', 'failed'], 30_000)).status, 'ready');
   assert.ok(same(env.core.runner.state(got.taskId, 'app').workspace, ws.dir), 'running in the new folder');
+});
+
+/** A review of two repositories whose tester ran the setup in `pr-3` and was stopped; the Retry then replaces it (its environment is dirty in the workspace that goes). */
+async function stoppedTester(t: Parameters<typeof envRig>[0], cleanup?: string) {
+  const api = path.join(mkdtempSync(path.join(tmpdir(), 'kept-api-')), 'api');
+  makeRepo(api);
+  const o = await office(t, fetched, [{ id: 'api', name: 'api', kind: 'git', dir: api, remote: 'acme/api', primary: false }], cleanup);
+  const { fx, env } = o;
+  prBranch(fx.dir, 3);
+  fx.setRules([TESTER('Slow.', { delayMs: 8000 }), MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', uiTest: true }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') throw new Error(got);
+  const root = path.dirname(path.join(fx.dir, fx.workers.get(got.workerId!)!.worktree!.path));
+  const prDir = path.join(root, 'pr-3');
+  git(path.join(root, path.basename(api)), 'worktree', 'add', '--detach', prDir, 'HEAD');
+  await until('the tester to work', () => fx.workers.get(got.workerId!)?.status === 'working');
+  const ran = env.core.run(fx.task(got.taskId), 'setup', { dir: prDir, repos: [{ id: 'proj', dir: prDir, mainDir: fx.dir }] });
+  assert.ok(typeof ran !== 'string', String(ran));
+  if (typeof ran !== 'string') assert.equal((await env.core.runner.waitRun(got.taskId, ran.runId, 30_000)).status, 'ok');
+  assert.equal(await fx.engine.stop(got.taskId, ADA), undefined);
+  await fx.waitTask(got.taskId, (x) => x.status === 'waiting' && x.waitingReason === 'stopped', 'the stop', 20_000);
+  fx.setRules([TESTER('Quick.'), MAIN(APPROVED)]);
+  return { ...o, id: got.taskId, root, prDir, api };
+}
+
+test('Stop, Retry, Done: the environment the stopped tester made is cleaned up in its folder before it goes, and nothing is left at Done', { skip }, async (t) => {
+  const { fx, rig, env, id, root, prDir } = await stoppedTester(t);
+  assert.equal(await fx.engine.retry(id, ADA), undefined);
+  await until('the earlier workspace to be gone', () => !existsSync(prDir), 30_000);
+  assert.ok(rig.seen().some((s) => s.startsWith('cleanup:') && s.endsWith(prDir)), `the cleanup ran in the folder: ${rig.seen().join(' | ')}`);
+  assert.equal(env.core.runner.state(id, 'cleanup').status, 'ok');
+  assert.ok(!existsSync(root));
+  await fx.waitTask(id, inReview, 'the review column', 40_000);
+  await until('the reviewer to have left', () => readKept(fx.ctx.filesDir, id)?.kind === 'reviewer');
+  fx.repo.updateTask(id, { status: 'done' });
+  await env.lifecycle.reconcile(id);
+  assert.ok(!existsSync(path.join(fx.ctx.filesDir, 'env', 'tasks', `task-${id}`)), 'the environment and its slot are gone');
+  assert.equal(readKept(fx.ctx.filesDir, id), undefined);
+  assert.equal(git(fx.dir, 'worktree', 'list').split('\n').length, 1, 'no worktree is left');
+});
+
+test('Stop, Retry with a failing cleanup: the old workspace stays on disk and on record, prune\'s reader lists it, and it goes once a cleanup succeeds', { skip }, async (t) => {
+  const flag = path.join(mkdtempSync(path.join(tmpdir(), 'kept-flag-')), 'ok');
+  const { fx, env, id, root, prDir } = await stoppedTester(t, `cd "$OFFICE_WORKSPACE_DIR" || exit 1\n[ -f ${flag} ] || exit 1`);
+  assert.equal(await fx.engine.retry(id, ADA), undefined);
+  await fx.waitTask(id, inReview, 'the review column', 40_000);
+  await until('the new reviewer\'s worktree to be kept', () => readKept(fx.ctx.filesDir, id)?.kind === 'reviewer'); // the card is in Review a moment before the reviewer has left
+  assert.ok(existsSync(prDir), 'the folder the environment is in stays');
+  const rec = readKept(fx.ctx.filesDir, id);
+  assert.ok(rec, 'and is on record');
+  // The fixture's data folder is not laid out as an office's: the record is copied into one, as prune finds it.
+  const office = mkdtempSync(path.join(tmpdir(), 'kept-office-'));
+  mkdirSync(path.join(office, '.agent-office', 'kanban', 'env', 'kept'), { recursive: true });
+  copyFileSync(path.join(fx.ctx.filesDir, 'env', 'kept', `${id}.json`), path.join(office, '.agent-office', 'kanban', 'env', 'kept', `${id}.json`));
+  const holds = keptHolds([office]);
+  assert.ok(holds.some((h) => h.taskId === id && keptTaskOf(holds, prDir) === id), 'prune\'s reader lists it');
+  // The cleanup can succeed now: the card's end (and the office's next start) runs it, and then everything goes.
+  writeFileSync(flag, '');
+  fx.repo.updateTask(id, { status: 'done' });
+  await env.lifecycle.reconcile(id, false, true); // a failed cleanup is tried again when the office starts (or by its button)
+  assert.ok(!existsSync(root) && !existsSync(prDir));
+  assert.equal(readKept(fx.ctx.filesDir, id), undefined);
+  assert.ok(!existsSync(path.join(fx.ctx.filesDir, 'env', 'tasks', `task-${id}`)));
 });

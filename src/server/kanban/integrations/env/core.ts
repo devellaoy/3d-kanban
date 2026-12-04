@@ -5,6 +5,7 @@
 
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { realish } from '../../../worktree-home.js';
 import type { TaskEnvView } from '../../../../shared/kanban/env.js';
 import { parseRepoFloorId } from '../../../../shared/kanban/repofloor.js';
 import { sameRepo } from '../../../../shared/floors.js';
@@ -32,6 +33,12 @@ export const taskEnded = (task: Pick<KanbanTask, 'status' | 'workspace'>): boole
 /** Where a cleanup of an environment that may exist starts: the folder it was made in while that is there (a kept worktree may be gone), else `fallback`. */
 export const cleanupDir = (st: Pick<TaskEnvState, 'workspace' | 'lastWorkspace'> | undefined, fallback: string): string => [st?.workspace, st?.lastWorkspace?.dir].find((d) => d && existsSync(d)) ?? fallback;
 
+/** `dir` is `root` or in it. */
+const within = (root: string, dir: string) => {
+  const rel = path.relative(root, dir);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
 /** What a run needs once its slot, scripts and variables are settled. */
 export interface PreparedEnv {
   slot: number;
@@ -58,7 +65,7 @@ export class EnvCore {
   private failures = new Map<number, number>();
 
   constructor(readonly ctx: KanbanContext, runnerOpts: Partial<ConstructorParameters<typeof EnvRunner>[0]> = {}) {
-    this.kept = new KeptWorkspaces(ctx, () => this.runner);
+    this.kept = new KeptWorkspaces(ctx, () => this.runner, (id, root) => this.cleanIn(id, root));
     this.runner = new EnvRunner({ filesDir: ctx.filesDir, baseEnv: (id) => this.baseEnv(id), onChange: (id) => this.changed(id), ...runnerOpts });
   }
 
@@ -305,6 +312,33 @@ export class EnvCore {
     const cleanup = set.manifest.scripts.find((s) => s.kind === 'cleanup');
     if (!cleanup) return 'The scripts have no cleanup';
     return this.runner.run({ taskId, script: cleanup.id, set, workspace, params, before: async () => void (await this.runner.stopAll(taskId, (s) => s.kind !== 'cleanup')) });
+  }
+
+  /**
+   * Before a review worker's workspace `root` is removed: when the task's environment is dirty in it (its recorded folders lie inside), the
+   * cleanup of the task's own snapshot runs there, with the variables it was made with, and is awaited. True when there is nothing to undo
+   * there or the cleanup succeeded (the environment of the task stays, clean, as after a cleanup button); false when it failed or did not
+   * finish: the runner has counted it, the user is told, and the workspace must stay for the later cleanup (the lifecycle's) to find.
+   */
+  async cleanIn(taskId: number, root: string): Promise<boolean> {
+    const fd = this.ctx.filesDir;
+    const st = readTaskState(fd, taskId);
+    const snap = taskScripts(fd, taskId);
+    if (!st?.dirty || !st.params || !snap) return true;
+    const where = [st.workspace, st.lastWorkspace?.dir, ...(st.lastWorkspace?.repos.map((r) => r.dir) ?? []), st.params.OFFICE_WORKSPACE_DIR].filter((d): d is string => !!d);
+    if (!where.some((d) => within(realish(root), realish(d)))) return true;
+    const r = this.startCleanup(taskId, snap, cleanupDir(st, fd), st.params);
+    const got = typeof r === 'string' ? undefined : await this.runner.waitRun(taskId, r.runId, SETUP_WAIT_MS);
+    if (got?.status === 'ok') {
+      this.push(taskId);
+      return true;
+    }
+    const project = this.ctx.repo.getTask(taskId)?.project ?? stateProject(st);
+    const msg = `The cleanup of task #${taskId}'s environment ${typeof r === 'string' ? `could not start (${r})` : got?.status === 'failed' ? 'failed' : 'did not finish'}, so its worktree stays until a cleanup succeeds (see its log on the task's Environment tab)`;
+    console.error(`agent-office: ${msg}`);
+    if (project) this.ctx.toast(project, msg, 'error');
+    this.push(taskId);
+    return false;
   }
 
   /** Stops the task's running apps (start scripts); resolves when they have ended. */

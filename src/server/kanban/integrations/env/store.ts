@@ -84,12 +84,14 @@ export interface TaskEnvState {
  */
 export interface KeptWorkspace {
   /** Whose it was: the UI tester's (its `pr-<n>` folders hold what the environment ran) or the main reviewer's (cut from the pull requests' heads). */
-  kind: 'tester' | 'reviewer';
+  kind: 'tester' | 'reviewer' | 'leftover';
   project: string;
   /** The project's folder, which the worktree paths are relative to. */
   dir: string;
   worktree: NonNullable<WorkerInfo['worktree']>;
   repos?: WorkerInfo['repos'];
+  /** Further workspaces of the task that could not be removed because its environment was dirty in them and the cleanup failed (kept.ts `retire`, `dropKept`): they go with the record. A `leftover` record is only such a workspace, as its main one. */
+  extra?: { worktree: NonNullable<WorkerInfo['worktree']>; repos?: WorkerInfo['repos'] }[];
 }
 
 /** A project's state.json. */
@@ -367,7 +369,7 @@ const keptFile = (filesDir: string, taskId: number) => path.join(envRoot(filesDi
 
 export const readKept = (filesDir: string, taskId: number): KeptWorkspace | undefined => {
   const k = readJson<KeptWorkspace>(keptFile(filesDir, taskId));
-  return k && (k.kind === 'tester' || k.kind === 'reviewer') && k.worktree?.path && k.dir ? k : undefined;
+  return k && (k.kind === 'tester' || k.kind === 'reviewer' || k.kind === 'leftover') && k.worktree?.path && k.dir ? k : undefined;
 };
 export const writeKept = (filesDir: string, taskId: number, k: KeptWorkspace) => writeJson(keptFile(filesDir, taskId), k);
 export const removeKept = (filesDir: string, taskId: number) => rmSync(keptFile(filesDir, taskId), { force: true });
