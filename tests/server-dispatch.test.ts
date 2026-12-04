@@ -487,6 +487,11 @@ test('settings, accounts, sign-ins and the boards answer as before', async () =>
   assert.deepEqual(await a.take('gh.reviewed'), { t: 'gh.reviewed', number: 3, error: 'The review needs a comment' });
   a.send({ t: 'gh.review', number: 3, repo: 'o/r', event: 'COMMENT', body: 'x'.repeat(GH_COMMENT_MAX + 1) });
   assert.deepEqual(await a.take('gh.reviewed'), { t: 'gh.reviewed', number: 3, repo: 'o/r', error: `GitHub takes comments of up to ${GH_COMMENT_MAX} characters` });
+  // The request's id comes back with its answer; one that isn't an id is left out.
+  a.send({ t: 'gh.review', number: 3, id: 'r-1', event: 'COMMENT', body: '' });
+  assert.deepEqual(await a.take('gh.reviewed'), { t: 'gh.reviewed', number: 3, id: 'r-1', error: 'The review needs a comment' });
+  a.send({ t: 'gh.review', number: 3, id: 'not an id!', event: 'COMMENT', body: '' });
+  assert.deepEqual(await a.take('gh.reviewed'), { t: 'gh.reviewed', number: 3, error: 'The review needs a comment' });
   a.send({ t: 'gh.comment', kind: 'issue', number: 3, body: '  ' });
   assert.deepEqual(await a.take('gh.commented'), { t: 'gh.commented', kind: 'issue', number: 3, error: 'The comment is empty' });
   a.send({ t: 'gh.reply', number: 3, to: 77, body: '  ' });

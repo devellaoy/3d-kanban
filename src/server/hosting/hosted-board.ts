@@ -100,6 +100,11 @@ export class HostedBoard {
     return (await hostedComment(this.hosted, n, await readFile(file, 'utf8'), host)) ?? '';
   }
 
+  /** Only GitHub's reviews are pinned to a commit. */
+  pullHead(_n: number): Promise<string | undefined> {
+    return Promise.resolve(undefined);
+  }
+
   submitReview(_n: number, _event: GhReviewEvent, _body: string, _commit: string | undefined): Promise<string | undefined> {
     return Promise.resolve(notOnHost('Reviewing', this.hosted.host));
   }

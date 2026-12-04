@@ -5,6 +5,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { GitHub } from '../src/server/github.js';
+import { diffAtHead } from '../src/server/github-review.js';
+import { ownPull, reviewedHead } from '../src/client/ui/github/review-model.js';
 
 /** A gh that records its arguments and, given GitHub's `refusal`, fails as `gh api` does on a 422: the answer on stdout, its headline on stderr. */
 function fakeGh(refusal = '') {
@@ -67,4 +69,31 @@ test('submitReview: GitHub refusing your own pull request reads as a sentence', 
 test('submitReview: another refusal keeps GitHub\'s reason, and the review\'s own text never picks the sentence', { skip }, async () => {
   const { error } = await review('Something else is wrong', 'COMMENT', 'there is a pending review and a commit_id here');
   assert.equal(error, 'gh: Unprocessable Entity (HTTP 422): Something else is wrong');
+});
+
+/** A board whose head commit reads as `heads` in turn (the last one from then on). */
+const board = (...heads: (string | Error)[]) => ({
+  pullDiff: async () => 'diff',
+  pullHead: async () => {
+    const head = heads.length > 1 ? heads.shift()! : heads[0];
+    if (head instanceof Error) throw head;
+    return head;
+  },
+});
+
+test('diffAtHead: the diff names its commit only when the head stood still while it was read', async () => {
+  assert.deepEqual(await diffAtHead(board('aaa'), 5), { diff: 'diff', head: 'aaa' });
+  // A push between the two looks: nobody can say which commit the diff is of.
+  assert.deepEqual(await diffAtHead(board('aaa', 'bbb'), 5), { diff: 'diff' });
+  assert.deepEqual(await diffAtHead(board(new Error('gh is down')), 5), { diff: 'diff' });
+});
+
+test('reviewedHead: a review is pinned only when the conversation and the diff were read at one commit', () => {
+  assert.equal(reviewedHead('aaa', 'aaa'), 'aaa');
+  // The head moved between the two fetches: the window shows A's diff under B's head, so nothing to approve.
+  assert.equal(reviewedHead('bbb', 'aaa'), '');
+  assert.equal(reviewedHead('aaa', ''), '');
+  assert.equal(reviewedHead(undefined, undefined), '');
+  assert.equal(ownPull({ author: 'Office-Bot' }, { viewer: 'office-bot' }), true);
+  assert.equal(ownPull({ author: 'alice' }, { viewer: '' }), false);
 });

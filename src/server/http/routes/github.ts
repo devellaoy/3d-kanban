@@ -4,6 +4,7 @@ import type { Route } from '../router.js';
 import { ghRepoOf, notInProject } from '../../kanban/office.js';
 import { floorParam } from './files.js';
 import { hostCredentials } from '../../hosting/index.js';
+import { diffAtHead } from '../../github-review.js';
 import type { HostAs } from '../../hosting/provider.js';
 import { isGhAssetId } from '../../../shared/ghassets.js';
 import { orgOf, type OtherHost } from '../../../shared/hosting/remote.js';
@@ -66,8 +67,9 @@ export const githubRoutes = {
         if (p === '/api/gh/issue') return send(res, 200, await github.issueDetail(n, me));
         if (p === '/api/gh/labels') return send(res, 200, await github.repoLabels());
         if (p === '/api/gh/pull/diff') {
-          const diff = await github.pullDiff(n);
-          res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+          // With the commit it is the diff of, when the head stood still while it was read: a review is pinned to it.
+          const { diff, head } = await diffAtHead(github, n);
+          res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...(head ? { 'x-gh-head': head } : {}) });
           res.end(diff);
           return;
         }

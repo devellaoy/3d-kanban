@@ -44,3 +44,15 @@ export async function submitReview(run: GhRun, target: string | undefined, n: nu
   }
   return undefined;
 }
+
+/**
+ * A PR's diff with the head commit it is the diff of. `gh pr diff` doesn't say which commit it read, so the
+ * head is asked for before and after: the same answer twice is the diff's commit, and a head that moved
+ * in between leaves it out (the window then takes no approval until it is read again).
+ */
+export async function diffAtHead(board: { pullDiff(n: number): Promise<string>; pullHead(n: number): Promise<string | undefined> }, n: number): Promise<{ diff: string; head?: string }> {
+  const before = await board.pullHead(n).catch(() => undefined);
+  const diff = await board.pullDiff(n);
+  const after = before ? await board.pullHead(n).catch(() => undefined) : undefined;
+  return before && before === after ? { diff, head: before } : { diff };
+}

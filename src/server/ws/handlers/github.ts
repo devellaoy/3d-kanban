@@ -128,7 +128,9 @@ export const githubHandlers = {
     const event = GH_REVIEW_EVENTS.find((e) => e === msg.event);
     if (!event) return;
     const ghRepo = ghRepoOf((msg as { repo?: unknown }).repo);
-    const answer = (rest: object = {}) => ctx.sendTo(c, { t: 'gh.reviewed', number: n, ...(ghRepo ? { repo: ghRepo } : {}), ...rest } as never);
+    // The request's own id goes back with the answer, so it is never taken for another review of the same PR.
+    const id = typeof msg.id === 'string' && /^[\w-]{1,64}$/.test(msg.id) ? msg.id : undefined;
+    const answer = (rest: object = {}) => ctx.sendTo(c, { t: 'gh.reviewed', number: n, ...(ghRepo ? { repo: ghRepo } : {}), ...(id ? { id } : {}), ...rest } as never);
     const body = typeof msg.body === 'string' ? msg.body.trim() : '';
     const commit = typeof msg.commit === 'string' && /^[0-9a-f]{40}$/.test(msg.commit) ? msg.commit : undefined;
     if (body.length > GH_COMMENT_MAX) return answer({ error: `GitHub takes comments of up to ${GH_COMMENT_MAX} characters` });

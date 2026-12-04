@@ -9,7 +9,8 @@ import { openReviewPicker } from '../../kanban/prpicker';
 import { openClose } from './close';
 import { labelButton, labelChip } from './labels';
 import { nodes, railButton, railStack, REVIEW_BADGE } from './pieces';
-import { openSubmitReview, ownPull } from './review';
+import { openSubmitReview } from './review';
+import { ownPull } from './review-model';
 import { pullContext, pullVars, reviewPrompt, type BoardActions } from './prompts';
 import { unresolvedCount } from './timeline-model';
 
@@ -37,6 +38,10 @@ export interface PullSide {
   /** The merge dialog. */
   merge(): void;
   reload(): void;
+  /** The commit both the conversation and the diff on screen were read at ('' when they differ or aren't read yet): what a review is pinned to. */
+  head: string;
+  /** Closes the window. */
+  leave(): void;
   relabel(labels: GhLabel[]): void;
 }
 
@@ -98,7 +103,7 @@ export function pullFooter(s: PullSide): Node[] {
   const reviewTitle = !detail ? 'Loading…' : ownPull(it, detail) ? `Comment on this pull request with a GitHub review${as}; this is your own pull request, so GitHub takes only a comment review` : `Review this pull request on GitHub${as}: approve it, request changes or comment`;
   return [
     btn('Close pull request', { kind: 'quiet-danger', icon: 'git-pull-request-closed', attrs: { title: 'Close this pull request on GitHub without merging it; it asks first', onclick: () => openClose('pull', it, net, s.reload) } }),
-    btn('Submit review', { kind: 'secondary', icon: 'circle-check', attrs: { disabled: !detail, title: reviewTitle, onclick: () => detail && openSubmitReview(it, detail, net, s.reload) } }),
+    btn('Submit review', { kind: 'secondary', icon: 'circle-check', attrs: { disabled: !detail, title: reviewTitle, onclick: () => detail && openSubmitReview(it, detail, s.head, net, s.reload, s.leave) } }),
     btn('Merge', { kind: s.conflicts ? 'secondary' : 'primary', icon: 'git-merge', attrs: { disabled: !s.detail, title: s.detail ? 'Open the merge dialog: pick how to merge, see what stands in the way, then merge' : 'Loading…', onclick: s.merge } }),
   ];
 }

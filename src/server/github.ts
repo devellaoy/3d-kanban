@@ -334,6 +334,9 @@ export class GitHub {
     return error;
   }
 
+  /** The PR's head commit right now (see diffAtHead in github-review.ts). */
+  pullHead = async (n: number): Promise<string | undefined> => (await this.gh(['pr', 'view', String(n), ...repoFlag(this.target), '--json', 'headRefOid', '--jq', '.headRefOid'], this.dir)).trim() || undefined;
+
   /** Merges a PR, or with `auto` has GitHub merge it once its requirements pass. Returns an error. */
   async merge(n: number, method: GhMergeMethod, deleteBranch: boolean, auto: boolean, as?: GhAs): Promise<string | undefined> {
     try {

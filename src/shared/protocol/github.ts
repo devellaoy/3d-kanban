@@ -227,8 +227,8 @@ export type GitHubClientMsg =
   | { t: 'gh.resolve'; number: number; repo?: string; thread: string; resolved: boolean }
   /** Close an issue, or a pull request without merging it; the answer comes back as gh.closed. */
   | { t: 'gh.close'; kind: 'issue' | 'pull'; number: number; repo?: string; comment?: string; reason?: GhCloseReason; deleteBranch?: boolean }
-  /** Submit a review on a PR (approve it, request changes, or only comment), as whoever asks; answered with gh.reviewed. `commit` is the head commit that was looked at. */
-  | { t: 'gh.review'; number: number; repo?: string; event: GhReviewEvent; body?: string; commit?: string }
+  /** Submit a review on a PR (approve it, request changes, or only comment), as whoever asks; answered with gh.reviewed. `commit` is the head commit that was looked at; `id` names this one request, and the answer echoes it. */
+  | { t: 'gh.review'; number: number; repo?: string; id?: string; event: GhReviewEvent; body?: string; commit?: string }
   /** Put labels on an issue or PR and take others off, as the server's gh account; answered with gh.labeled. */
   | { t: 'gh.labels'; kind: 'issue' | 'pull'; number: number; repo?: string; add: string[]; remove: string[] };
 
@@ -246,7 +246,7 @@ export type GitHubServerMsg =
   | { t: 'gh.resolved'; number: number; repo?: string; thread: string; resolved?: boolean; error?: string }
   /** Sent to whoever asked to close it. */
   | { t: 'gh.closed'; kind: 'issue' | 'pull'; number: number; repo?: string; error?: string }
-  /** Sent to whoever submitted the review. */
-  | { t: 'gh.reviewed'; number: number; repo?: string; error?: string }
+  /** Sent to whoever submitted the review. `id` echoes the request's: two reviews of one PR can be on their way at once. */
+  | { t: 'gh.reviewed'; number: number; repo?: string; id?: string; error?: string }
   /** Sent to whoever changed them: the labels it has now, or why they didn't change. */
   | { t: 'gh.labeled'; kind: 'issue' | 'pull'; number: number; repo?: string; labels?: GhLabel[]; error?: string };
