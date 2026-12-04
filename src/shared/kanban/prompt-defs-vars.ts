@@ -5,7 +5,7 @@ export const TASK_VARS = {
   title: "The task's title",
   description: "The task's description, as the user wrote it",
   project: "The project's name",
-  ticket: 'A line naming the ticket and its link, when the task has one; empty otherwise',
+  ticket: 'A line naming each issue the task links to, with its link; empty when it has none',
   attachments: 'A list of the files attached to the task, with their paths on this machine; empty when there are none',
   repos: "The repositories in the agent's workspace: each one's folder, what it is and its branch",
   instructions: "A reference to the files holding the project's general, testing and per-repository instructions (the text itself where a file could not be written); empty when the project has none",

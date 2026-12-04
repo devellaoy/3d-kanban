@@ -461,3 +461,21 @@ test('an agent’s AB#n of a work item the issue lists don’t have yet is read 
   assert.ok(asked.length === 1 && asked[0].startsWith('https://dev.azure.com/contoso/_apis/wit/workitems?ids=42&'), `one read of that work item, no list: ${asked.join(', ')}`);
   rmSync(data, { recursive: true, force: true });
 });
+
+test('issues and tickets link several issues: the first issue makes the task, the others (and typed tickets) are linked', async () => {
+  const { ctx, call } = setup({ issues: [{ number: 12 }, { number: 13 }, { number: 14 }] });
+  const r = await call({ issues: [12, 'o/app#13'], tickets: [{ key: 'UYT-5', url: 'https://x.example/UYT-5' }] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const t = ctx.repo.getTask(r.body.task.id)!;
+  assert.deepEqual(t.tickets?.map((x) => x.key), ['gh:o/app#12', 'gh:o/app#13', 'UYT-5']);
+  assert.equal(t.ticket, 'gh:o/app#12');
+  assert.deepEqual(r.body.task.tickets, ['gh:o/app#12', 'gh:o/app#13', 'UYT-5']);
+  // Without an issue: `ticket` is the primary and `tickets` follow; the same key asked again is the task it has.
+  const s = await call({ title: 'T', description: 'd', ticket: 'X-1', tickets: [{ key: 'X-2' }] });
+  assert.deepEqual(ctx.repo.getTask(s.body.task.id)!.tickets?.map((x) => x.key), ['X-1', 'X-2']);
+  assert.equal((await call({ title: 'T', description: 'd', ticket: 'X-1' })).body.existed, true);
+  // A typed ticket beside an issue is linked after it, never the primary.
+  const u = await call({ issue: 14, ticket: 'X-9' });
+  assert.deepEqual(ctx.repo.getTask(u.body.task.id)!.tickets?.map((x) => x.key), ['gh:o/app#14', 'X-9']);
+  assert.match((await call({ issues: 'nope' }) as { body: Json }).body.error, /issues must be a list/);
+});

@@ -19,6 +19,7 @@ import { adfToText, jiraIssue } from './jira.js';
 import { ISSUE_IMAGE_LIMITS, ImageStepError, issueImages, type ImageResult } from './agent-read-images.js';
 import { bindingCovers, jiraReadSource, jiraSourcesOf, readCovers, urlSite, type Bound, type JiraSource, type KnownIssue } from './agent-read-scope.js';
 import { getTicketBinding } from '../../db/ticketbindings.js';
+import { sameTicket, ticketsOf, type TaskTicket } from '../../../../shared/kanban/tickets.js';
 import { bindTicket } from './ticket-binding.js';
 import { ISSUE_BODY_MAX, type IssueActIo, type IssueSourceIo } from './source.js';
 import type { NormalizedIssue } from '../../../../shared/kanban/types.js';
@@ -93,25 +94,42 @@ export async function readIssueFor(ctx: KanbanContext, deps: AgentReadDeps, who:
 
   /** The ticket to read (a Jira key, upper-cased) and the link that says its site, or the refusal. */
   let target: { key: string; url?: string } | Answer;
-  /** The task whose OWN ticket is read (no ref, or a task ref of this project): its server-verified bindings widen an open source. */
+  /** The task whose OWN tickets are read (no ref, a task ref of this project, or a key of its own): its server-verified bindings widen an open source. */
   let ownTask: KanbanTask | undefined;
+  /** The task's other Jira keys, named in the answer's notes (they are read with `ref`). */
+  let others: string[] = [];
   const bound: Bound = (s, k) => {
     const t = ownTask;
-    if (!t?.ticket || t.ticket.toUpperCase() !== k.toUpperCase()) return false;
-    return bindingCovers(getTicketBinding(ctx.repo.db, t.id, t.ticket), t.ticket, s.site);
+    const mine = t && ticketsOf(t).find((x) => sameTicket(x.key, k));
+    return !!mine && bindingCovers(getTicketBinding(ctx.repo.db, t.id, mine.key), mine.key, s.site);
   };
-  /** A task's own ticket is classified as it is, never read as a reference again. */
-  const ticketOf = (t: KanbanTask): { key: string; url?: string } | Answer =>
-    !t.ticket ? refuse(409, `Task #${t.id} has no ticket linked`) : JIRA_KEY_RE.test(t.ticket) ? { key: t.ticket.toUpperCase(), ...(t.ticketUrl ? { url: t.ticketUrl } : {}) } : refuse(422, otherKind(t.ticket, t.ticketUrl));
+  const jiraTickets = (t: KanbanTask) => ticketsOf(t).filter((x) => JIRA_KEY_RE.test(x.key));
+  const jiraTarget = (x: TaskTicket) => ({ key: x.key.toUpperCase(), ...(x.url ? { url: x.url } : {}) });
+  /** A task's first Jira ticket, classified as it is, never read as a reference again. */
+  const ticketOf = (t: KanbanTask): { key: string; url?: string } | Answer => {
+    const all = ticketsOf(t);
+    if (!all.length) return refuse(409, `Task #${t.id} has no ticket linked`);
+    const jira = jiraTickets(t);
+    if (!jira.length) return refuse(422, otherKind(all[0].key, all[0].url) + (all.length > 1 ? ` (the task's tickets: ${all.map((x) => x.key).join(', ')})` : ''));
+    others = jira.slice(1).map((x) => x.key.toUpperCase());
+    return jiraTarget(jira[0]);
+  };
 
   if (!asked) {
     ownTask = own;
     target = own ? ticketOf(own) : refuse(400, 'Give a ticket: your worker has no task, so there is no ticket of its own (office-tasks issue <KEY>)');
   } else if (JIRA_KEY_RE.test(asked)) {
-    // The own task's link is only a hint for another key: it counts when a source that covers the key is on its site.
-    const hint = urlSite(own?.ticketUrl);
     const key = asked.toUpperCase();
-    target = { key, ...(own?.ticketUrl && hint && scoped.some((s) => readCovers(s, key, known) && sameJiraSite(s.site, hint)) ? { url: own.ticketUrl } : {}) };
+    const mine = own && ticketsOf(own).find((x) => sameTicket(x.key, key));
+    if (own && mine) {
+      // One of the asking task's own tickets: read as such, with its own link and its own binding.
+      ownTask = own;
+      target = jiraTarget(mine);
+    } else {
+      // The own task's link is only a hint for another key: it counts when a source that covers the key is on its site.
+      const hint = urlSite(own?.ticketUrl);
+      target = { key, ...(own?.ticketUrl && hint && scoped.some((s) => readCovers(s, key, known) && sameJiraSite(s.site, hint)) ? { url: own.ticketUrl } : {}) };
+    }
   } else if (/^(gh|ghp|ab):/i.test(asked)) {
     target = refuse(422, otherKind(asked));
   } else {
@@ -131,10 +149,10 @@ export async function readIssueFor(ctx: KanbanContext, deps: AgentReadDeps, who:
   const { key } = target;
   const source = jiraReadSource(scoped, connections, key, target.url, known, bound);
   if ('error' in source) return refuse(source.status, source.error);
-  return fetchIssue(ctx, deps, project, scoped, source, key, known, bound, own?.id);
+  return fetchIssue(ctx, deps, project, scoped, source, key, known, bound, own?.id, ownTask ? others : []);
 }
 
-async function fetchIssue(ctx: KanbanContext, deps: AgentReadDeps, project: string, jiraSources: JiraSource[], source: JiraSource, key: string, known: KnownIssue, bound: Bound, taskId?: number): Promise<Answer> {
+async function fetchIssue(ctx: KanbanContext, deps: AgentReadDeps, project: string, jiraSources: JiraSource[], source: JiraSource, key: string, known: KnownIssue, bound: Bound, taskId?: number, others: string[] = []): Promise<Answer> {
   // Shared: the office's own connection, whoever asks. Never a browse cache: one read is exactly three Jira calls, plus one download per picture the ticket has and, to join a media node to its file, up to one more call per picture.
   const io: IssueActIo = { ...deps.io(project), shared: true };
   const at = { site: source.site, ...(source.connection ? { connection: source.connection } : {}) };
@@ -162,7 +180,7 @@ async function fetchIssue(ctx: KanbanContext, deps: AgentReadDeps, project: stri
     jiraChildren(io, at, issue.key),
     issueImages(io, at, { ...(taskId !== undefined ? { taskId, taskClosed: ['done', 'archived'].includes(ctx.repo.getTask(taskId)?.status ?? '') } : {}), filesDir: ctx.filesDir, key: issue.key, attachments: raw?.fields?.attachment, description: raw?.fields?.description, comments: commentsP, describe: (e) => jiraFailure(e, source.site, issue.key).error }),
   ]);
-  const notes: string[] = [];
+  const notes: string[] = others.length ? [cut(`The task links other Jira tickets too: ${others.join(', ')}. Read each with ref (get_issue ref, or office-tasks issue <KEY>).`, ISSUE_READ_LIMITS.note)] : [];
   const failed: ('comments' | 'children' | 'images')[] = [];
   const lost = (what: 'comments' | 'children', r: PromiseRejectedResult) => {
     failed.push(what);

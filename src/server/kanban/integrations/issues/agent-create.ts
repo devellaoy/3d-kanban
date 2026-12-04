@@ -11,6 +11,9 @@ import { createBoardTask } from '../../create.js';
 import { BODY_MAX, readJson, sendJson } from '../util.js';
 import { JIRA_KEY_RE } from './browse/jql.js';
 import { abKey, parseAbKey } from '../../../../shared/hosting/workitems.js';
+import { Bad } from '../../../../shared/kanban/validate.js';
+import { MAX_TASK_TICKETS, parseTickets, ticketKeys, type TaskTicket } from '../../../../shared/kanban/tickets.js';
+import type { NormalizedIssue } from '../../../../shared/kanban/types.js';
 import type { IssueCaller, IssueTaskMade, IssueTaskOptions } from './index.js';
 
 const TITLE_MAX = 300;
@@ -28,9 +31,13 @@ export interface CreateRequest {
   title?: string;
   description?: string;
   repoIds?: string[];
+  /** The issue the task is made from, and the further issues it links (as `tickets` of the task). */
   issue?: string;
+  moreIssues?: string[];
   ticket?: string;
   ticketUrl?: string;
+  /** Further linked issues beside the primary one (`ticket`, or the issue). */
+  tickets?: TaskTicket[];
   tool?: KanbanTool;
   model?: string;
   effort?: KanbanEffort;
@@ -152,11 +159,29 @@ export function readCreateRequest(body: unknown, ctx: KanbanContext, floorId: st
     if (ids.length) repoIds = ids;
   }
 
-  let issue: string | undefined;
-  if (b.issue !== undefined && b.issue !== null && b.issue !== '') {
-    const key = issueKey(ctx, project, b.issue);
+  // `issue` and `issues` together: the first makes the task, the others are linked to it.
+  const asked: unknown[] = [];
+  if (b.issue !== undefined && b.issue !== null && b.issue !== '') asked.push(b.issue);
+  if (b.issues !== undefined && b.issues !== null) {
+    if (!Array.isArray(b.issues)) return 'issues must be a list of issue numbers or keys';
+    asked.push(...b.issues);
+  }
+  if (asked.length > MAX_TASK_TICKETS) return `at most ${MAX_TASK_TICKETS} issues can be linked to a task`;
+  const keys: string[] = [];
+  for (const v of asked) {
+    const key = issueKey(ctx, project, v);
     if (isError(key)) return key.error;
-    issue = key;
+    if (!keys.some((k) => same(k, key))) keys.push(key);
+  }
+  const [issue, ...moreIssues] = keys;
+  let tickets: TaskTicket[] | undefined;
+  if (b.tickets !== undefined && b.tickets !== null) {
+    try {
+      tickets = parseTickets(b.tickets);
+    } catch (e) {
+      if (e instanceof Bad) return e.message;
+      throw e;
+    }
   }
   if (!issue) {
     if (!title) return 'title is required (or give an issue)';
@@ -187,8 +212,10 @@ export function readCreateRequest(body: unknown, ctx: KanbanContext, floorId: st
     ...(f.description ? { description: f.description } : {}),
     ...(repoIds ? { repoIds } : {}),
     ...(issue ? { issue } : {}),
-    ...(!issue && f.ticket ? { ticket: f.ticket } : {}),
-    ...(!issue && f.ticketUrl ? { ticketUrl: f.ticketUrl } : {}),
+    ...(moreIssues.length ? { moreIssues } : {}),
+    ...(f.ticket ? { ticket: f.ticket } : {}),
+    ...(f.ticketUrl ? { ticketUrl: f.ticketUrl } : {}),
+    ...(tickets?.length ? { tickets } : {}),
     ...(tool ? { tool } : {}),
     ...(f.model ? { model: f.model } : {}),
     ...(effort ? { effort } : {}),
@@ -207,7 +234,7 @@ function subtaskStartBlocked(ctx: KanbanContext, parentId: number): string | und
 type CreateFromIssue = (project: string, key: string, who: IssueCaller, opts?: IssueTaskOptions) => Promise<IssueTaskMade | string>;
 
 /** The route handler; `createFromIssue` is the issues plugin's own (it alone can look an issue up). */
-export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromIssue): KanbanHookHandler {
+export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromIssue, find?: (project: string, key: string) => NormalizedIssue | undefined): KanbanHookHandler {
   return async (req, res, url, hook) => {
     // This plugin answers the whole prefix, so a neighbour like /office/tasks/createX isn't left to the refs plugin's 405.
     if (url.pathname !== '/office/tasks/create') return sendJson(res, 404, { error: 'Not found' }), true;
@@ -216,7 +243,12 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
     if (typeof body === 'string') return sendJson(res, 400, { error: body }), true;
     const asked = readCreateRequest(body, ctx, hook.floorId);
     if (typeof asked === 'string') return sendJson(res, 400, { error: asked }), true;
-    const { issue, start: wantsStart, deskId, project, ...input } = asked;
+    const { issue, moreIssues, tickets, start: wantsStart, deskId, project, ...rest } = asked;
+    // With an issue, a typed ticket is only linked beside it (the issue is the primary one).
+    const { ticket: typed, ticketUrl: typedUrl, ...noTicket } = rest;
+    const input = issue ? noTicket : rest;
+    // The further issues, with the link the office knows for them, then the ones typed; the primary is the issue (or the ticket).
+    const extra = [...(moreIssues ?? []).map((key): TaskTicket => { const url = find?.(project, key)?.url; return url ? { key, url } : { key }; }), ...(issue && typed ? [{ key: typed, ...(typedUrl ? { url: typedUrl } : {}) }] : []), ...(tickets ?? [])];
 
     const agent = hook.name ?? hook.workerId;
     const parentId = hook.taskId;
@@ -247,7 +279,7 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
       const note = [existed && !started ? `Task #${task.id} was made from this ${issue ? 'issue' : 'ticket'} before.` : '', refused].filter(Boolean).join(' ');
       sendJson(res, 200, {
         ok: true,
-        task: { id: task.id, title: task.title, status: task.status, runState: task.runState, project: task.project, ...(task.ticket ? { ticket: task.ticket } : {}), url: `/kanban?task=${task.id}` },
+        task: { id: task.id, title: task.title, status: task.status, runState: task.runState, project: task.project, ...(task.ticket ? { ticket: task.ticket, tickets: ticketKeys(task) } : {}), url: `/kanban?task=${task.id}` },
         existed,
         started: started && !startError,
         queued: task.runState === 'queued',
@@ -258,7 +290,7 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
 
     if (issue) {
       // refresh: false, as a wrong key from an agent mustn't cost the project a full fetch of its sources.
-      const made = await createFromIssue(project, issue, who, { start, deskId, refresh: false, input: { ...input, event } });
+      const made = await createFromIssue(project, issue, who, { start, deskId, refresh: false, input: { ...input, ...(extra.length ? { tickets: extra } : {}), event } });
       if (typeof made === 'string') return sendJson(res, 400, { error: made }), true;
       // The answer goes before the issue is assigned, so a slow GitHub can't time the agent out into asking again.
       const r = made.result;
@@ -266,7 +298,8 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
       await made.claim?.();
       return true;
     }
-    const found = input.ticket ? ctx.repo.findTaskByTicket(project, input.ticket) : undefined;
+    const primary = rest.ticket ?? extra[0]?.key;
+    const found = primary ? ctx.repo.findTaskByTicket(project, primary) : undefined;
     if (found) {
       // The ticket has its task already: that one, started if it waits in To do and a start is allowed.
       const err = start && found.status === 'todo' ? await ctx.engine.start(found.id, who, deskId ? { deskId } : undefined) : undefined;
@@ -275,7 +308,7 @@ export function agentCreateHook(ctx: KanbanContext, createFromIssue: CreateFromI
       finish(found.id, true, start && found.status === 'todo' && !startError, startError);
       return true;
     }
-    const made = await createBoardTask(ctx, { ...input, project, title: input.title! }, who, { start, deskId, event });
+    const made = await createBoardTask(ctx, { ...input, ...(extra.length ? { tickets: extra } : {}), project, title: input.title! }, who, { start, deskId, event });
     if (typeof made === 'string') return sendJson(res, 400, { error: made }), true;
     finish(made.task.id, false, start && !made.startError, made.startError);
     return true;

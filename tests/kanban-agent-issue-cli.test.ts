@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TASK_TOOLS, UsageError, buildRequest, formatIssue, main as officeTasks, parseArgs } from '../bin/office-tasks.js';
+import { TASK_TOOLS, UsageError, buildRequest, formatIssue, formatTask, main as officeTasks, parseArgs } from '../bin/office-tasks.js';
 import { handleMcp } from '../bin/office-workers.js';
 
 const ENV = { AGENT_OFFICE_HOOK_URL: 'http://127.0.0.1:4455/', AGENT_OFFICE_WORKER_ID: 'w1', AGENT_OFFICE_HOOK_TOKEN: 'tok' };
@@ -149,4 +149,23 @@ test('a partial read: the text stands, but stderr says it is incomplete and the 
   const res = await handleMcp({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'get_issue', arguments: {} } }, { env, fetch: s.fetchImpl });
   assert.ok(!res.result.isError);
   assert.match(res.result.content[0].text, /INCOMPLETE: the comments and the child issues could not be read/);
+});
+
+test('create: --issue and --ticket repeat; one of each keeps the old fields, several send lists; --ticket-url pairs by order', () => {
+  const one = parseArgs(['create', '--issue', '#12', '--ticket', 'X-1', '--ticket-url', 'https://x/1']) as Record<string, unknown>;
+  assert.deepEqual([one.issue, one.ticket, one.ticketUrl, one.issues, one.tickets], [12, 'X-1', 'https://x/1', undefined, undefined]);
+  const single = parseArgs(['create', '--issue', 'o/a#3']) as Record<string, unknown>;
+  assert.deepEqual([single.issue, single.issues], ['o/a#3', undefined]);
+  const solo = parseArgs(['create', '--title', 't', '--ticket', 'X-1', '--ticket-url', 'https://x/1']) as Record<string, unknown>;
+  assert.deepEqual([solo.ticket, solo.ticketUrl, solo.tickets], ['X-1', 'https://x/1', undefined]);
+  const many = parseArgs(['create', '--issue', '12', '--issue', 'UYT-5', '--ticket', 'A-1', '--ticket', 'A-2', '--ticket-url', 'https://x/1']) as Record<string, unknown>;
+  assert.deepEqual(many.issues, [12, 'UYT-5']);
+  assert.deepEqual(many.tickets, [{ key: 'A-1', url: 'https://x/1' }, { key: 'A-2' }]);
+  assert.throws(() => parseArgs(['create', '--ticket-url', 'https://x/1']), UsageError);
+});
+
+test('formatTask prints a Ticket line per issue, and an older office’s single ticket still', () => {
+  const text = formatTask({ id: 3, title: 'T', status: 'todo', tickets: [{ key: 'A-1', url: 'https://x/1' }, { key: 'gh:o/r#2' }], ticket: 'A-1' });
+  assert.match(text, /Ticket: A-1 https:\/\/x\/1\nTicket: gh:o\/r#2/);
+  assert.match(formatTask({ id: 3, title: 'T', status: 'todo', ticket: 'A-1' }), /Ticket: A-1/);
 });
