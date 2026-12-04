@@ -46,6 +46,8 @@ export interface KanbanRepoChangesInfo {
   baseCommit?: string;
   branch?: string;
   headCommit?: string;
+  /** The branch asked for with `base=`, when one was. */
+  baseChosen?: string;
   /** Why there's nothing to show, when there isn't. */
   error?: string;
 }
@@ -79,6 +81,15 @@ export interface KanbanUncommitted {
   taskId: number;
   repo: string;
   uncommitted: number | null;
+}
+
+/** GET /api/kanban/tasks/<id>/branches?repo=<id>: the branch names a change can be compared against, newest first (the task's own `office/` ones last). */
+export interface KanbanBranchList {
+  taskId: number;
+  repo: string;
+  branches: string[];
+  /** The list was cut at its limit. */
+  truncated: boolean;
 }
 
 /** GET /api/kanban/tasks/<id>/commit?repo=<id>&hash=<sha>. */

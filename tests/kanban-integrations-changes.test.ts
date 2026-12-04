@@ -13,7 +13,7 @@ import { createChangesPlugin } from '../src/server/kanban/integrations/changes/i
 import { Changes } from '../src/server/changes.js';
 import type { ChangesState } from '../src/shared/protocol.js';
 import { HASH_RE, parseNameStatus, parseNumstat } from '../src/server/kanban/integrations/changes/git.js';
-import type { KanbanChangesList, KanbanCommitChanges, KanbanCommitList, KanbanRepoChanges, KanbanUncommitted } from '../src/shared/kanban/types.js';
+import type { KanbanBranchList, KanbanChangesList, KanbanCommitChanges, KanbanCommitList, KanbanRepoChanges, KanbanUncommitted } from '../src/shared/kanban/types.js';
 import { def, makeCtx, WHO } from './kanban-integrations-ctx.js';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x' } }).trim();
@@ -30,6 +30,12 @@ function makeTemplate(): string {
   git(dir, 'checkout', '-q', '-b', 'feature');
   writeFileSync(path.join(dir, 'a.txt'), 'one\ntwo\n');
   git(dir, 'commit', '-q', '-am', 'first change');
+  // `other` shares feature's first commit and has one of its own: against it feature is one commit and b.txt.
+  git(dir, 'checkout', '-q', '-b', 'other');
+  writeFileSync(path.join(dir, 'c.txt'), 'sea\n');
+  git(dir, 'add', 'c.txt');
+  git(dir, 'commit', '-q', '-m', 'other change');
+  git(dir, 'checkout', '-q', 'feature');
   writeFileSync(path.join(dir, 'b.txt'), 'bee\n');
   git(dir, 'add', 'b.txt');
   git(dir, 'commit', '-q', '-m', 'second change');
@@ -194,6 +200,51 @@ test('a commit hash is validated and must be one of the task’s own commits', a
   assert.equal((await get(plugin, `/api/kanban/tasks/999/changes`)).status, 404);
   // Not its path: left to the other plugins.
   assert.equal((await get(plugin, `/api/kanban/tasks/${task.id}/reports`)).handled, false);
+});
+
+test('base= measures the change against another branch', async () => {
+  const { ctx, dir, plugin } = setup();
+  const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T', branch: 'feature' });
+  const q = `/api/kanban/tasks/${task.id}`;
+  const ch = await get<KanbanRepoChanges>(plugin, `${q}/changes?repo=proj&base=other`);
+  assert.equal(ch.status, 200);
+  assert.equal(ch.body.base, 'other');
+  assert.equal(ch.body.baseChosen, 'other');
+  assert.equal(ch.body.baseCommit, git(dir, 'rev-parse', 'other'));
+  assert.deepEqual(ch.body.files.map((f) => f.path), ['b.txt']);
+  const cs = await get<KanbanCommitList>(plugin, `${q}/commits?repo=proj&base=other`);
+  assert.deepEqual(cs.body.commits.map((c) => c.subject), ['second change']);
+  assert.equal(cs.body.baseChosen, 'other');
+  // Only a commit of the new range; the default list is untouched.
+  const firstSha = git(dir, 'rev-parse', 'feature~1');
+  assert.equal((await get(plugin, `${q}/commit?repo=proj&hash=${firstSha}&base=other`)).status, 404);
+  assert.equal((await get(plugin, `${q}/commit?repo=proj&hash=${cs.body.commits[0].hash}&base=other`)).status, 200);
+  const dflt = await get<KanbanRepoChanges>(plugin, `${q}/changes?repo=proj`);
+  assert.equal(dflt.body.base, 'main');
+  assert.equal(dflt.body.baseChosen, undefined);
+  // An unknown branch answers with an error but still names the head.
+  const un = await get<KanbanRepoChanges>(plugin, `${q}/changes?repo=proj&base=nope`);
+  assert.equal(un.status, 200);
+  assert.match(un.body.error ?? '', /nope/);
+  assert.equal(un.body.headCommit, git(dir, 'rev-parse', 'feature'));
+  assert.equal(un.body.baseChosen, 'nope');
+  for (const bad of ['-x', 'a..b', 'a b', '']) {
+    for (const kind of ['changes', 'commits', 'commit']) assert.equal((await get(plugin, `${q}/${kind}?repo=proj&base=${encodeURIComponent(bad)}&hash=abcdef1`)).status, 400, `${kind} ${bad}`);
+  }
+});
+
+test('branches lists the names without HEAD and office-pr ones', async () => {
+  const { ctx, dir, plugin } = setup();
+  git(dir, 'branch', 'office-pr/1', 'main');
+  git(dir, 'branch', 'office/t-1', 'main');
+  const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T', branch: 'feature' });
+  const r = await get<KanbanBranchList>(plugin, `/api/kanban/tasks/${task.id}/branches?repo=proj`);
+  assert.equal(r.status, 200);
+  assert.deepEqual([...r.body.branches].sort(), ['feature', 'main', 'office/t-1', 'other']);
+  assert.equal(r.body.branches[r.body.branches.length - 1], 'office/t-1');
+  assert.equal(r.body.truncated, false);
+  assert.equal(r.body.repo, 'proj');
+  assert.equal((await get(plugin, `/api/kanban/tasks/${task.id}/branches?repo=nope`)).status, 404);
 });
 
 test('a task without a branch says so rather than failing', async () => {

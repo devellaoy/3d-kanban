@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import type { KanbanChangedFile } from '../../../../shared/kanban/types.js';
+import { BRANCH_RE } from '../../repos-file.js';
 
 /** How long one git call may take. */
 export const GIT_TIMEOUT_MS = 15_000;
@@ -102,6 +103,24 @@ export async function firstCommit(cwd: string, refs: (string | undefined)[]): Pr
     if (sha) return { ref, sha };
   }
   return undefined;
+}
+
+/** Branch names (local and origin's) newest first, the task's own `office/` ones after the rest; cut at `limit`. */
+export async function listBranches(cwd: string, limit = 300): Promise<{ branches: string[]; truncated: boolean }> {
+  try {
+    const r = await git(cwd, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin']);
+    if (r.code !== 0) return { branches: [], truncated: false };
+    const seen = new Set<string>();
+    for (const ref of r.stdout.split('\n')) {
+      const name = ref.trim().replace(/^refs\/(?:heads|remotes\/origin)\//, '');
+      if (name && name !== 'HEAD' && !name.startsWith('office-pr/') && BRANCH_RE.test(name)) seen.add(name);
+    }
+    const all = [...seen];
+    const ordered = [...all.filter((n) => !n.startsWith('office/')), ...all.filter((n) => n.startsWith('office/'))];
+    return { branches: ordered.slice(0, limit), truncated: ordered.length > limit };
+  } catch {
+    return { branches: [], truncated: false };
+  }
 }
 
 /** The branch origin/HEAD points at ("main"), when the clone knows it. */

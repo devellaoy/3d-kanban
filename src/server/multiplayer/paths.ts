@@ -4,7 +4,7 @@
 // tunnel (httpgate.ts) checks the path again before it even makes the request.
 const ALLOWED = [
   /^\/api\/gh\/(pull|issue|labels|pull\/diff|pull\/card)$/,
-  /^\/api\/kanban\/tasks\/\d{1,12}\/(changes|commits|commit|uncommitted|reports|pr-comments)$/,
+  /^\/api\/kanban\/tasks\/\d{1,12}\/(changes|commits|commit|uncommitted|branches|reports|pr-comments)$/,
   /^\/api\/kanban\/tasks\/\d{1,12}\/reports\/[^/]{1,200}$/,
   /^\/api\/kanban\/tasks\/\d{1,12}\/images$/,
   /^\/api\/kanban\/tasks\/\d{1,12}\/images\/(?:[a-z0-9-]{1,40}\/)?[^/]{1,200}$/,
