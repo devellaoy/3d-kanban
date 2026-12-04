@@ -462,6 +462,26 @@ test('an agent’s AB#n of a work item the issue lists don’t have yet is read 
   rmSync(data, { recursive: true, force: true });
 });
 
+test('an additional issue never selects or starts another task; only the primary one is looked up', async () => {
+  const { ctx, call } = setup({ issues: [{ number: 12 }, { number: 13 }] });
+  const old = ctx.repo.createTask({ project: 'app', title: 'Old', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', tickets: [{ key: 'X-0' }, { key: 'gh:o/app#13' }, { key: 'X-1' }] });
+  const r = await call({ issues: [12, 13], start: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.existed, false);
+  assert.notEqual(r.body.task.id, old.id);
+  assert.deepEqual(ctx.repo.getTask(r.body.task.id)!.tickets?.map((x) => x.key), ['gh:o/app#12', 'gh:o/app#13']);
+  assert.equal(ctx.repo.getTask(old.id)!.status, 'todo');
+  const s = await call({ issue: 12, tickets: [{ key: 'X-1' }] });
+  assert.equal(s.body.task.id, r.body.task.id, 'the primary issue 12 has its task');
+  const u = await call({ title: 'T', description: 'd', ticket: 'Y-1', tickets: [{ key: 'X-1' }], start: true });
+  assert.equal(u.body.existed, false);
+  assert.notEqual(u.body.task.id, old.id);
+  assert.equal(ctx.repo.getTask(old.id)!.status, 'todo');
+  // A primary that sits second on an existing task answers that task.
+  const v = await call({ title: 'T', description: 'd', ticket: 'X-1' });
+  assert.equal(v.body.existed, true);
+});
+
 test('issues and tickets link several issues: the first issue makes the task, the others (and typed tickets) are linked', async () => {
   const { ctx, call } = setup({ issues: [{ number: 12 }, { number: 13 }, { number: 14 }] });
   const r = await call({ issues: [12, 'o/app#13'], tickets: [{ key: 'UYT-5', url: 'https://x.example/UYT-5' }] });

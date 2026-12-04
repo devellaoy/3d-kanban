@@ -154,9 +154,8 @@ export async function createIntegrationTask(
   const tickets = normalizeTickets([...(ticket ? [{ key: ticket, ...(input.ticketUrl ? { url: input.ticketUrl } : {}) }] : []), ...(input.tickets ?? [])]);
   let existed = true;
   const task = ctx.repo.transaction(() => {
-    // Any of the issues having a task already answers with it.
-    let had: KanbanTask | undefined;
-    for (const t of tickets) if ((had = ctx.repo.findTaskByTicket(input.project, t.key))) break;
+    // Only the primary issue (the first) can answer with an existing task; the others are just linked.
+    const had = tickets[0] ? ctx.repo.findTaskByTicket(input.project, tickets[0].key) : undefined;
     if (had) return had;
     existed = false;
     return ctx.repo.createTask({

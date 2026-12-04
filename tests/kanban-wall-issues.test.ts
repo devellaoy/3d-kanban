@@ -326,8 +326,9 @@ test('an issue that is a task’s second issue already has that task, and a new 
   assert.equal(again.existed, true);
   assert.equal(again.task.id, made.task.id);
   const either = await createIntegrationTask(ctx, { project: 'app', title: 'Other', description: '', ticket: 'gh:o/app#9', tickets: [{ key: 'gh:o/app#2' }] }, WHO);
-  assert.equal(either.task.id, made.task.id, 'any of the keys finds it');
-  assert.equal(ctx.repo.findTaskByTicket('app', 'gh:o/app#9'), undefined);
+  assert.notEqual(either.task.id, made.task.id, 'only the primary key finds a task; the others are just linked');
+  assert.equal(either.existed, false);
+  assert.deepEqual(either.task.tickets, [{ key: 'gh:o/app#9' }, { key: 'gh:o/app#2' }]);
 });
 
 test('creating a task from an issue answers the task that has it as its second issue, and links the extra issues of a new task', async () => {

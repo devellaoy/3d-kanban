@@ -105,10 +105,10 @@ export function checkWorkItems(ctx: KanbanContext, project: string, pulls: Pick<
       const merged = prs.some((x) => (x.pull?.state ?? x.link.state) === 'MERGED');
       const account = task.createdByAccount ?? undefined;
       if (merged) {
-        // Per work item: the completion is recorded with the item's id (an old record without one is the primary item's).
+        // Per work item: the completion is recorded with the item's id.
         const key = `${task.id}:complete:${item.id}`;
         if (marks.done.has(key)) continue;
-        if (ctx.repo.listEvents(task.id).some((e) => e.kind === COMPLETED_EVENT && ((e.data as { id?: unknown } | null)?.id ?? (item === items[0] ? item.id : undefined)) === item.id)) {
+        if (ctx.repo.listEvents(task.id).some((e) => e.kind === COMPLETED_EVENT && (e.data as { id?: unknown } | null)?.id === item.id)) {
           marks.done.add(key);
           continue;
         }
