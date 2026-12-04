@@ -23,11 +23,17 @@
 .kb-nt-drafting > svg { flex: none; animation: spin 1.6s linear infinite; }
 .kb-nt-drafting > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .kb-nt-drafting > svg { animation: none; } }
-/* The issue the task is made from, with its unlink button. */
-.kb-nt-picked { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 4px 2px 8px; font-size: var(--fs-xs); color: var(--accent-soft-ink); background: var(--accent-soft); border: var(--bw-sm) solid var(--accent-edge); border-radius: var(--radius-sm); }
-.kb-nt-picked > svg { flex: none; }
-.kb-nt-picked > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Ticket and its link, the project and its repositories: one part to two. */
+/* The task's issues: chips that wrap (the first is the primary; one picked from the project's issues takes the
+   accent), over the row that adds one by its key and link. A long key is cut short; its title says it whole. */
+.kb-nt-issues { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.kb-nt-tickets { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.kb-nt-ticket { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 2px 4px 2px 8px; font-size: var(--fs-xs); font-weight: var(--fw-bold); color: var(--text); background: var(--chip-ticket); border: var(--bw-sm) solid var(--ink); border-radius: var(--radius-sm); }
+.kb-nt-ticket.picked { color: var(--accent-soft-ink); background: var(--accent-soft); border-color: var(--accent-edge); }
+.kb-nt-ticket > svg { flex: none; }
+.kb-nt-ticket-key { flex: 0 1 auto; min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-nt-ticket-url { display: inline-flex; flex: none; padding: 2px; color: inherit; border-radius: var(--radius-xs); }
+.kb-nt-add { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; gap: 8px; align-items: center; }
+/* The project and its repositories: one part to two. */
 .kb-nt-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; align-items: start; }
 .kb-nt-repos { display: flex; flex-wrap: wrap; gap: 8px; }
 /* Type, the plan and the review rounds on one row that wraps. */
@@ -48,5 +54,7 @@
   .kb-newtask .shell-main { padding: 4px 16px; }
   .kb-nt-sec { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .kb-nt-cols, .kb-nt-sub, .kb-nt-who { grid-template-columns: minmax(0, 1fr); }
+  .kb-nt-add { grid-template-columns: minmax(0, 1fr); }
+  .kb-nt-add > .btn { justify-self: start; }
   .kb-newtask .foot-hint { display: none; }
 }

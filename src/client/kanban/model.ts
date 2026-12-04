@@ -6,6 +6,7 @@ import { BOARD_COLUMNS, SKILL_PHASES, type KanbanEvent, type KanbanPrBundleItem,
 import { checkMove, isRunning, moveTargets, type MoveAction, type MoveSubject } from '../../shared/kanban/moves.js';
 import { ATTENTION_REASONS } from '../../shared/kanban/waiting.js';
 import { REPO_ID_RE } from '../../shared/kanban/protocol.js';
+import { ticketKeys } from '../../shared/kanban/tickets.js';
 import { groupFloors } from '../../shared/floororder.js';
 
 // --- Project order ----------------------------------------------------------------------------------
@@ -74,8 +75,9 @@ export function searchWords(q: string): string[] {
 
 export function matchesFilter(card: KanbanTaskCard, f: BoardFilter, project?: KanbanProjectInfo): boolean {
   if (f.tools.length && !f.tools.includes(card.tool)) return false;
-  if (f.ticket === 'with' && !card.ticket) return false;
-  if (f.ticket === 'without' && card.ticket) return false;
+  const keys = ticketKeys(card);
+  if (f.ticket === 'with' && !keys.length) return false;
+  if (f.ticket === 'without' && keys.length) return false;
   if (f.repos.length) {
     const ids = cardRepoIds(card, project);
     if (!ids.some((id) => f.repos.includes(id))) return false;
@@ -96,7 +98,7 @@ export function matchesFilter(card: KanbanTaskCard, f: BoardFilter, project?: Ka
   }
   const words = searchWords(f.q);
   if (!words.length) return true;
-  const hay = [`#${card.id}`, String(card.id), card.title, card.ticket ?? '', ...card.tags, ...cardRepoNames(card, project), project?.name ?? '', card.createdBy]
+  const hay = [`#${card.id}`, String(card.id), card.title, ...keys, ...card.tags, ...cardRepoNames(card, project), project?.name ?? '', card.createdBy]
     .join('\n')
     .toLowerCase();
   return words.every((w) => (/^#\d+$/.test(w) ? card.id === Number(w.slice(1)) : hay.includes(w)));

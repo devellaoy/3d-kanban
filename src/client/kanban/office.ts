@@ -108,7 +108,9 @@ export function shortTicket(key: string): string {
 export function kanbanCard(w: Pick<WorkerInfo, 'kanban'>, now: number): WorkerTask | undefined {
   const k = kanbanOf(w);
   if (!k) return undefined;
-  const ticket = k.ticket ? shortTicket(k.ticket) : '';
+  // The primary issue, and how many more the task links to.
+  const short = k.ticket ? shortTicket(k.ticket) : '';
+  const ticket = short && (k.ticketCount ?? 0) > 1 ? `${short} +${k.ticketCount! - 1}` : short;
   const title = `${ticket ? ` · ${ticket}` : ''}${k.title ? ` · ${clipText(k.title, 40)}` : ''}`;
   const name = k.role === 'reviewer' ? `🔍 reviewing #${k.taskId}${title}` : `🗂️ #${k.taskId}${title}`;
   const summary = [phaseText(k), waitText(k, now)].filter(Boolean).join(' · ') || 'kanban task';
@@ -408,9 +410,8 @@ export function canRetry(w: Pick<WorkerInfo, 'kanban'>): boolean {
   return !!k && k.role === 'implementer' && k.status === 'waiting' && (k.runState ?? 'idle') === 'idle' && !!k.waitingReason && RETRYABLE.includes(k.waitingReason);
 }
 
-/** Whether an issue card is the task's own: its ticket is the issue's key (`cardKey`, a card from the project's issue sources). */
-export function cardIsTasks(ticket: string | undefined, repo: string | undefined, issue: number, cardKey?: string): boolean {
-  if (cardKey) return !!ticket && ticket === cardKey;
-  const key = issueTicket(repo, issue);
-  return !!ticket && !!key && ticket === key;
+/** Whether an issue card is the task's own: one of its tickets is the issue's key (`cardKey`, a card from the project's issue sources). */
+export function cardIsTasks(tickets: readonly string[], repo: string | undefined, issue: number, cardKey?: string): boolean {
+  const key = cardKey || issueTicket(repo, issue);
+  return !!key && tickets.includes(key);
 }

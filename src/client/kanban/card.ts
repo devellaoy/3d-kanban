@@ -7,6 +7,7 @@ import { h } from '../ui/dom';
 import { icon, iconButton } from '../ui/icons';
 import type { KanbanProjectInfo, KanbanTaskCard } from '../../shared/kanban/types.js';
 import { isRunning } from '../../shared/kanban/moves.js';
+import { ticketsOf } from '../../shared/kanban/tickets.js';
 import { holdWords } from '../../shared/kanban/hold.js';
 import { countdown, needsAttention, phaseBadge, prTone } from './model';
 import { prMarkWords } from '../../shared/kanban/prs.js';
@@ -53,7 +54,10 @@ export function taskCard(c: KanbanTaskCard, project: KanbanProjectInfo | undefin
   const badge = phaseBadge(c);
   const meta: (Node | null)[] = [];
   if (showProject && project) meta.push(h('span.kb-chip.project', { title: 'Project' }, icon('building-2', { size: 12 }), project.name));
-  if (c.ticket) meta.push(ticketChip(c.ticket, c.ticketUrl));
+  const [ticket, ...more] = ticketsOf(c);
+  if (ticket) meta.push(ticketChip(ticket.key, ticket.url));
+  // The other linked issues, as a count that names them.
+  if (more.length) meta.push(h('span.kb-chip.ticket', { title: `Also linked: ${more.map((x) => x.key).join(', ')}` }, `+${more.length}`));
   for (const p of c.prs) {
     const repo = project?.repos.find((r) => r.id === p.repoId)?.name ?? p.repo ?? p.repoId;
     const state = PR_STATE_NAMES[prTone(p.state)];

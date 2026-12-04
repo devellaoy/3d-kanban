@@ -30,6 +30,7 @@ import type { Net } from '../net';
 import type { KanbanServerMsg } from '../../shared/kanban/protocol.js';
 import type { KanbanProjectInfo, KanbanSettings, KanbanTask, KanbanTaskCard, TaskStatus } from '../../shared/kanban/types.js';
 import { isRunning } from '../../shared/kanban/moves.js';
+import { ticketsOf } from '../../shared/kanban/tickets.js';
 import { kanbanApi, type KanbanApi, type KanbanOk } from './api';
 import { attachBox } from './attachbox';
 import { REVIEW_DEFAULTS } from './defaults';
@@ -377,7 +378,7 @@ class View implements TaskView {
     }
     const d = this.d;
     const planWaits = status === 'waiting' && waitingReason === 'plan_approval';
-    const counts: Partial<Record<TaskTab, number>> = d ? { conversation: card?.commentCount ?? d.comments.length, plan: d.plans.length, runs: d.runs.length, images: this.images.count, prs: d.task.prs.length } : {};
+    const counts: Partial<Record<TaskTab, number>> = d ? { conversation: card?.commentCount ?? d.comments.length, plan: d.plans.length, runs: d.runs.length, images: this.images.count, prs: d.task.prs.length, issue: ticketsOf(d.task).length } : {};
     this.strip = tabStrip(
       visibleTabs(this.embedded, this.changesTab, this.env.shown || this.current === 'env').map((tab) => ({ id: tab, label: [TAB_NAMES[tab], tabCount(counts[tab], tab === 'plan' && planWaits)] })),
       this.current,

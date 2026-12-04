@@ -6,6 +6,7 @@ import { h, toast } from '../ui/dom';
 import { btn, prPill } from '../ui/kit';
 import { modalShell, openShell } from '../ui/shell';
 import type { KanbanPrBundleItem, KanbanTask } from '../../shared/kanban/types.js';
+import { ticketKeys } from '../../shared/kanban/tickets.js';
 import type { KanbanApi, KanbanOk } from './api';
 import { safeUrl } from './issueactionsmodel';
 import { PR_LINK_MAX, canPickMore, linkedText, pickedText, prName, taskLabel } from './prfindmodel';
@@ -37,8 +38,9 @@ export function prPickRow(r: PrPickRow): HTMLElement {
   );
 }
 
-export function openFindWindow(api: KanbanApi, task: Pick<KanbanTask, 'id' | 'title' | 'project' | 'ticket'>, candidates: KanbanPrBundleItem[]) {
-  const { project, ticket } = task;
+export function openFindWindow(api: KanbanApi, task: Pick<KanbanTask, 'id' | 'title' | 'project' | 'ticket' | 'tickets'>, candidates: KanbanPrBundleItem[]) {
+  const { project } = task;
+  const keys = ticketKeys(task);
   const taskId = task.id;
   const picked = new Set<KanbanPrBundleItem>();
   const link = btn('Link selected', { kind: 'primary' });
@@ -65,7 +67,7 @@ export function openFindWindow(api: KanbanApi, task: Pick<KanbanTask, 'id' | 'ti
     return prPickRow({ box, title: p.title, name: prName(p).replace('#', ' #'), url: p.url, branch: p.branch, state: p.state });
   });
   const who = h('strong.kb-prs-task', {}, taskLabel(task));
-  const note = h('span.kb-prs-note', {}, `These mention ${ticket ?? 'the task’s ticket'} or are older closed pull requests from one of the task’s branches, or are on a branch another task uses too, so they are not linked until you pick them.`);
+  const note = h('span.kb-prs-note', {}, `These mention ${keys.length > 1 ? `one of the task’s tickets (${keys.join(', ')})` : (keys[0] ?? 'the task’s ticket')} or are older closed pull requests from one of the task’s branches, or are on a branch another task uses too, so they are not linked until you pick them.`);
   const shell = modalShell({
     cls: 'kb-prs w640',
     icon: 'git-pull-request',

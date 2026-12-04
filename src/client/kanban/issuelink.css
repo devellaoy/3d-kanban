@@ -1,4 +1,18 @@
-/* The Issue tab's link controls (issuelink.ts): the bar's buttons wrap, and the key-by-hand form sits under the bar. */
+/* The Issue tab's link controls (issuelink.ts): the linked issues as chips that wrap, the bar's buttons (which wrap
+   too), and the key-by-hand form under the bar.
+   A chip is two buttons in one outline: its key (selects the issue shown, aria-pressed) and an ✕ that unlinks it.
+   A long key is cut short with an ellipsis; the button's title says it whole. */
+.kb-il-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin-bottom: 8px; }
+.kb-il-chip { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; background: var(--chip-ticket); border: var(--bw-sm) solid var(--ink); border-radius: var(--radius-chip); }
+.kb-il-pick { display: inline-flex; align-items: center; gap: 5px; min-width: 0; min-height: var(--ctl-h-xs); margin: 0; padding: 1px 8px; font: inherit; font-size: var(--fs-xs); font-weight: var(--fw-bold); color: var(--text); background: none; border: 0; border-radius: inherit; cursor: pointer; }
+.kb-il-pick > svg, .kb-il-pick > .check-chip-tag { flex: none; }
+.kb-il-key { min-width: 0; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-il-pick:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
+.kb-il-chip > .icon-btn { margin-right: 1px; }
+/* The issue shown below: the accent, and a line twice as thick so it isn't told by colour alone. */
+.kb-il-chip.on { background: var(--accent-soft); border-color: var(--accent-edge); box-shadow: inset 0 0 0 1px var(--accent-edge); }
+.kb-il-chip.on > .kb-il-pick { color: var(--accent-soft-ink); }
+.kb-il-chip:not(.on):hover { background: var(--field-hover); }
 .kb-tv .kb-tv-issue .kb-iw-bar { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%; margin-bottom: 6px; }
 /* The box of no issue / one that couldn't be read: its text gives way so the buttons stay on one row where there's room. */
 .kb-tv .kb-tv-issue .kb-iw-miss > p { flex-basis: 140px; }
