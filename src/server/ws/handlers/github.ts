@@ -135,6 +135,8 @@ export const githubHandlers = {
     const commit = typeof msg.commit === 'string' && /^[0-9a-f]{40}$/.test(msg.commit) ? msg.commit : undefined;
     if (body.length > GH_COMMENT_MAX) return answer({ error: `GitHub takes comments of up to ${GH_COMMENT_MAX} characters` });
     if (!body && event !== 'APPROVE') return answer({ error: 'The review needs a comment' });
+    // A verdict is about the commit that was read: without one GitHub would put it on whatever the head is by now.
+    if (!commit && event !== 'COMMENT') return answer({ error: 'The pull request changed while it was read: refresh it and look again' });
     const github = floor.githubFor(ghRepo);
     if (!github) return answer({ error: notInProject(ghRepo) });
     ctx.withRepoHost(

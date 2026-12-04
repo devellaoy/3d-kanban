@@ -40,7 +40,7 @@ export interface PullSide {
   reload(): void;
   /** The commit both the conversation and the diff on screen were read at ('' when they differ or aren't read yet): what a review is pinned to. */
   head: string;
-  /** Closes the window. */
+  /** Leaves the pull request: closes the window and, in the office, what it was opened from (dom.ts leaveWindows). */
   leave(): void;
   relabel(labels: GhLabel[]): void;
 }

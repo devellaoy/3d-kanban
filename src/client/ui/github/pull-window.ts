@@ -2,7 +2,7 @@ import './windows.css';
 import type { GhPull, GhPullDetail, GhReviewComment } from '../../../shared/protocol';
 import type { Net } from '../../net';
 import { store } from '../../state';
-import { h } from '../dom';
+import { h, leaveWindows } from '../dom';
 import { icon, iconButton } from '../icons';
 import { outLink, prPill, segmented } from '../kit';
 import { modalShell, openShell } from '../shell';
@@ -130,7 +130,7 @@ export function openPull(first: GhPull, net: Net, actions: BoardActions) {
       merge: () => detail && openMerge(it, detail, net, handToWorker, loadAll),
       reload: loadAll,
       head: reviewedHead(detail?.headRefOid, diffHead),
-      leave: () => modal.close(),
+      leave: () => leaveWindows(modal),
       relabel: (labels: GhPull['labels']) => ((it = { ...it, labels }), renderFrame()),
     };
     shell.rail!.replaceChildren(...pullRail(side));
