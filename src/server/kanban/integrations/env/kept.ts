@@ -11,7 +11,6 @@ import { Worktrees, workspaceOf } from '../../../worktrees.js';
 import { realish, worktreeDir } from '../../../worktree-home.js';
 import { clearWorkspace, removeNestedWorktrees, removeTrees, workspaceTrees } from '../../../workers/worktree.js';
 import type { KanbanContext, KanbanEnvApi } from '../../registry.js';
-import type { EnvRunner } from './runner.js';
 import { wsDirs, taskWorkspace, type EnvWorkspace } from './params.js';
 import { projectScripts, readKept, readTaskState, removeKept, writeKept, type KeptWorkspace } from './store.js';
 
@@ -26,8 +25,26 @@ type Space = { worktree: NonNullable<WorkerInfo['worktree']>; repos?: WorkerInfo
 const spacesOf = (k: KeptWorkspace): Space[] => [{ worktree: k.worktree, ...(k.repos ? { repos: k.repos } : {}) }, ...(k.extra ?? [])];
 
 export class KeptWorkspaces implements KanbanEnvApi {
-  /** `runner`: a getter, the runner is made after this (core.ts); what runs in a folder is stopped before the folder goes. */
-  constructor(private readonly ctx: KanbanContext, private readonly runner: () => EnvRunner, private readonly clean: (taskId: number, root: string) => Promise<boolean>) {}
+  /** `clean`: the environment's cleanup in a folder that is about to go (core.ts cleanIn), false when the folder has to stay. */
+  constructor(private readonly ctx: KanbanContext, private readonly clean: (taskId: number, root: string) => Promise<boolean>) {}
+
+  /** The last change of each task's record that is still under way. */
+  private queue = new Map<number, Promise<void>>();
+
+  /**
+   * One change of a task's record at a time: each reads the record, awaits a cleanup or git, and writes it back, and a cleanup that
+   * succeeds inside one starts another in the background (core.ts changed: dropLeftovers), which must not write over what the first
+   * wrote since. Never await another serialized call from inside `fn`.
+   */
+  private serial<T>(taskId: number, fn: () => Promise<T>): Promise<T> {
+    const run = (this.queue.get(taskId) ?? Promise.resolve()).then(fn);
+    const tail = run.then(() => undefined, () => undefined);
+    this.queue.set(taskId, tail);
+    void tail.then(() => {
+      if (this.queue.get(taskId) === tail) this.queue.delete(taskId);
+    });
+    return run;
+  }
 
   /** The folder a kept workspace is in: its root (the worktree itself, or the folder holding the worktrees of several repositories). */
   private rootOf(dir: string, info: Pick<WorkerInfo, 'worktree' | 'repos'>): string {
@@ -55,13 +72,17 @@ export class KeptWorkspaces implements KanbanEnvApi {
   }
 
   /** Records a worker's worktrees as the task's kept ones; an earlier record of other worktrees is dropped first. */
-  async keep(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>, kind: Kind): Promise<void> {
+  keep(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>, kind: Kind): Promise<void> {
+    return this.serial(taskId, () => this.keepNow(taskId, info, kind));
+  }
+
+  private async keepNow(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>, kind: Kind): Promise<void> {
     const task = this.ctx.repo.getTask(taskId);
     const dir = task && (this.ctx.floor(task.project)?.dir ?? this.ctx.project(task.project)?.dir);
     if (!task || !dir || !info.worktree) return;
-    // Only an earlier record of ANOTHER workspace is dropped (dropKept stops the task's runs: the first keep must not stop an app of the workspace it keeps).
+    // Only an earlier record of ANOTHER workspace is dropped (its environment's cleanup stops the task's runs: the first keep must not stop an app of the workspace it keeps).
     const prev = readKept(this.ctx.filesDir, taskId);
-    if (prev && prev.worktree.path !== info.worktree.path) await this.dropKept(taskId);
+    if (prev && prev.worktree.path !== info.worktree.path) await this.drop(taskId, prev, false);
     // What could not be dropped (its environment's cleanup failed there) stays on record beside the new one.
     const rest = readKept(this.ctx.filesDir, taskId);
     const extra = rest ? (rest.worktree.path === info.worktree.path ? rest.extra ?? [] : spacesOf(rest)) : [];
@@ -74,7 +95,11 @@ export class KeptWorkspaces implements KanbanEnvApi {
    * 'all': they may go. 'keep': the cleanup failed or did not finish, so they stay, on record (prune and the lifecycle's later cleanup
    * know them) and the worker goes home with 'keep'. The environment of the active task stays, clean, as after a cleanup button.
    */
-  async retire(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>): Promise<'all' | 'keep'> {
+  retire(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>): Promise<'all' | 'keep'> {
+    return this.serial(taskId, () => this.retireNow(taskId, info));
+  }
+
+  private async retireNow(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>): Promise<'all' | 'keep'> {
     const task = this.ctx.repo.getTask(taskId);
     const dir = task && (this.ctx.floor(task.project)?.dir ?? this.ctx.project(task.project)?.dir);
     if (!task || !dir || !info.worktree) return 'all';
@@ -108,20 +133,23 @@ export class KeptWorkspaces implements KanbanEnvApi {
    * What runs in a workspace that goes is stopped by its environment's cleanup (core.ts cleanIn); a record of another `kind` (the tester's,
    * kept while the review runs) leaves everything alone.
    */
-  async dropKept(taskId: number, kind?: Kind): Promise<void> {
-    const k = readKept(this.ctx.filesDir, taskId);
-    if (k && kind && k.kind !== kind) return;
-    if (!k) return;
-    await this.drop(taskId, k, false);
+  dropKept(taskId: number, kind?: Kind): Promise<void> {
+    return this.serial(taskId, async () => {
+      const k = readKept(this.ctx.filesDir, taskId);
+      if (k && (!kind || k.kind === kind)) await this.drop(taskId, k, false);
+    });
   }
 
   /** Removes the workspaces a failed cleanup left, once the environment is clean (its cleanup succeeded since); the kept one stays. */
-  async dropLeftovers(taskId: number): Promise<void> {
-    const k = readKept(this.ctx.filesDir, taskId);
-    if (k && this.leftovers(taskId).length) await this.drop(taskId, k, true);
+  dropLeftovers(taskId: number): Promise<void> {
+    return this.serial(taskId, async () => {
+      // Read here, in its turn: a change that was under way when this was asked for may have taken them away already.
+      const k = readKept(this.ctx.filesDir, taskId);
+      if (k && this.leftovers(taskId).length) await this.drop(taskId, k, true);
+    });
   }
 
-  /** Each workspace goes only when its environment is clean there (retire); one that stays keeps the record. `onlyLeftovers`: the kept one is not touched. */
+  /** Inside `serial` only. Each workspace goes only when its environment is clean there (retire); one that stays keeps the record. `onlyLeftovers`: the kept one is not touched. */
   private async drop(taskId: number, k: KeptWorkspace, onlyLeftovers: boolean): Promise<void> {
     const all = spacesOf(k).map((space, i) => ({ space, left: k.kind === 'leftover' || i > 0 }));
     const stay: { space: Space; left: boolean }[] = [];

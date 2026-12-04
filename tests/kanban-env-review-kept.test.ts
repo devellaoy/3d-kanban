@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createEnvPlugin } from '../src/server/kanban/integrations/env/index.js';
+import { KeptWorkspaces } from '../src/server/kanban/integrations/env/kept.js';
 import { publishScripts, readKept, readTaskState } from '../src/server/kanban/integrations/env/store.js';
 import type { KanbanTask } from '../src/shared/kanban/types.js';
 import { mkdtempSync } from 'node:fs';
@@ -362,4 +363,43 @@ test('Stop, Retry with a failing cleanup: the old workspace stays on disk and on
   fx.repo.updateTask(id, { status: 'done' });
   await env.lifecycle.reconcile(id);
   assert.equal(readKept(fx.ctx.filesDir, id), undefined);
+});
+
+test('a leftover\'s removal that a succeeding cleanup starts in the background ends last, and the record keep() wrote meanwhile stays', { skip }, async (t) => {
+  const { fx, env } = await office(t);
+  const task = fx.newTask();
+  const tree = (name: string) => {
+    const rel = path.join('..', `${path.basename(fx.dir)}.worktrees`, name);
+    git(fx.dir, 'worktree', 'add', '-b', `office/${name}`, path.resolve(fx.dir, rel));
+    return { worktree: { path: rel, branch: `office/${name}`, base: 'main' } };
+  };
+  const old = tree('old-tester');
+  const fresh = tree('new-reviewer');
+  // The environment's cleanup as core.ts has it: failing at first (the Retry), then succeeding, which starts the leftovers' removal
+  // beside the change that ran it (EnvCore.changed). That removal's own cleanup call is the slow one, so it ends last.
+  let fails = true;
+  let calls = 0;
+  let background: Promise<void> | undefined;
+  const kept: KeptWorkspaces = new KeptWorkspaces(fx.ctx, async () => {
+    if (fails) return false;
+    if (++calls === 1) background = kept.dropLeftovers(task.id);
+    else await sleep(300);
+    return true;
+  });
+  assert.equal(await kept.retire(task.id, old), 'keep');
+  assert.equal(readKept(fx.ctx.filesDir, task.id)?.kind, 'leftover');
+  fails = false;
+  await kept.keep(task.id, fresh, 'reviewer');
+  assert.ok(background, 'the removal was started while keep() ran');
+  await background;
+  const rec = readKept(fx.ctx.filesDir, task.id);
+  assert.equal(rec?.kind, 'reviewer', 'the new record is still there');
+  assert.equal(rec?.worktree.path, fresh.worktree.path);
+  assert.equal(rec?.extra, undefined);
+  assert.ok(!existsSync(path.resolve(fx.dir, old.worktree.path)), 'the leftover went');
+  // The plugin's own reader finds the new workspace: a Run has a folder.
+  const where = env.core.browserWorkspace(fx.task(task.id));
+  assert.ok(typeof where === 'object' && same(where.dir, path.resolve(fx.dir, fresh.worktree.path)), JSON.stringify(where));
+  await kept.dropKept(task.id);
+  assert.equal(readKept(fx.ctx.filesDir, task.id), undefined);
 });

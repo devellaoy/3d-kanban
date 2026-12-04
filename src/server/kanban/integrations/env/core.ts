@@ -65,7 +65,7 @@ export class EnvCore {
   private failures = new Map<number, number>();
 
   constructor(readonly ctx: KanbanContext, runnerOpts: Partial<ConstructorParameters<typeof EnvRunner>[0]> = {}) {
-    this.kept = new KeptWorkspaces(ctx, () => this.runner, (id, root) => this.cleanIn(id, root));
+    this.kept = new KeptWorkspaces(ctx, (id, root) => this.cleanIn(id, root));
     this.runner = new EnvRunner({ filesDir: ctx.filesDir, baseEnv: (id) => this.baseEnv(id), onChange: (id) => this.changed(id), ...runnerOpts });
   }
 
