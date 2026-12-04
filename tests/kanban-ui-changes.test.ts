@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BASE_CHOICES_MAX, LatestReads, baseChoice, baseKey, baseQuery, branchLine, branchMoved, repoBlocked, withBaseChoice, changesModes, floorOfRepo, httpNeeds, liveFloor, liveRow, prOfRepo, uncommittedNow, repoOfFloor, sortRepos, stepRow, taskRow } from '../src/client/kanban/changesmodel.js';
+import { BASE_CHOICES_MAX, LatestReads, baseChoice, baseKey, baseQuery, branchLine, branchMoved, liveFits, repoBlocked, withBaseChoice, changesModes, floorOfRepo, httpNeeds, liveFloor, liveRow, prOfRepo, uncommittedNow, repoOfFloor, sortRepos, stepRow, taskRow } from '../src/client/kanban/changesmodel.js';
 import { buildTree, treeOrder } from '../src/client/ui/filetree.js';
 import { FileListState } from '../src/client/kanban/changeslistmodel.js';
 import { parseRepoFloorId, repoFloorId } from '../src/shared/kanban/repofloor.js';
@@ -231,4 +231,21 @@ test('the header’s branch line names what the change is measured against', () 
   assert.equal(branchLine({ state: { branch: 'b', base: 'main' } }, undefined), 'b · vs main');
   assert.equal(branchLine(null, { branch: 'b', base: 'origin/release' }), 'b · vs origin/release');
   assert.equal(branchLine(null, { branch: 'b', error: 'gone' }), '');
+});
+
+test('the live view stands in for All changes only when it is measured against the default base', () => {
+  // The base branch is release, the office was opened on main: the live list is main's, not what Default (origin/release) names.
+  assert.equal(liveFits({ base: 'main' }, 'origin/release'), false);
+  assert.equal(liveFits({ base: 'main' }, 'release'), false);
+  // The same branch, whichever copy of it each side names.
+  assert.equal(liveFits({ base: 'main' }, 'origin/main'), true);
+  assert.equal(liveFits({ base: 'release' }, 'release'), true);
+  // No branch to tell apart: on the base branch itself, a worktree measured from the commit it was cut from
+  // (either side's label), a default the office couldn't work out, no state yet, or a checkout git can't read.
+  assert.equal(liveFits({ base: 'HEAD' }, 'origin/release'), true);
+  assert.equal(liveFits({ base: 'a1b2c3d' }, 'origin/release'), true);
+  assert.equal(liveFits({ base: 'main' }, 'a1b2c3d4e5f6'), true);
+  assert.equal(liveFits({ base: 'main' }, undefined), true);
+  assert.equal(liveFits(null, 'origin/release'), true);
+  assert.equal(liveFits({ base: 'main', error: 'not a git repository' }, 'origin/release'), true);
 });

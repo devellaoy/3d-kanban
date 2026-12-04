@@ -45,6 +45,9 @@ export class BasePicker {
   private state: BasePickerState = { value: '' };
   /** The options last drawn: the same ones aren't drawn again. */
   private drawn = '';
+  /** The latest read of each repository's branches: an older one's answer is dropped. */
+  private reads = new Map<string, number>();
+  private seq = 0;
   private gone = false;
 
   constructor(
@@ -85,6 +88,8 @@ export class BasePicker {
   }
 
   private async load(repo: string) {
+    const token = ++this.seq;
+    this.reads.set(repo, token);
     this.lists.set(repo, 'loading');
     let got: KanbanBranchList | 'failed';
     try {
@@ -92,8 +97,8 @@ export class BasePicker {
     } catch {
       got = 'failed';
     }
-    // Forgotten meanwhile (a refresh): the read started after it has the last word.
-    if (this.gone || this.lists.get(repo) !== 'loading') return;
+    // Read again meanwhile (a refresh): the read started last has the last word, whichever answers first.
+    if (this.gone || this.reads.get(repo) !== token) return;
     this.lists.set(repo, got);
     if (this.state.repo === repo) this.update(this.state);
   }

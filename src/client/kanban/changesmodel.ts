@@ -224,3 +224,19 @@ export function baseQuery(repo: string, base?: string): string {
 export function repoBlocked(info: Pick<KanbanRepoChangesInfo, 'error' | 'headCommit'> | undefined, custom: boolean): boolean {
   return !!info?.error && !(custom && !!info.headCommit);
 }
+
+const bareBranch = (b: string) => b.replace(/^origin\//, '');
+const isCommit = (b: string) => /^[0-9a-f]{7,40}$/.test(b);
+
+/**
+ * Whether the live checkout's change is measured against the repository's default base (`defaultBase`:
+ * the `base` of the office's repository list, what Compare to's Default names). The office measures a
+ * worker's from the branch its floor was opened on, which is another branch when the repository's base
+ * branch is set to something else: then All changes would show one branch's changes under the other's
+ * name, so the view shows the HTTP answer instead. A base that is no branch name on either side (HEAD,
+ * the commit a worktree was cut from), an unknown default and a live error all fit: nothing to tell apart.
+ */
+export function liveFits(state: Pick<ChangesState, 'base' | 'error'> | null, defaultBase: string | undefined): boolean {
+  if (!state || state.error || !defaultBase || !state.base || state.base === 'HEAD' || isCommit(state.base) || isCommit(defaultBase)) return true;
+  return bareBranch(state.base) === bareBranch(defaultBase);
+}

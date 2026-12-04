@@ -26,7 +26,7 @@ import { onChangesMessage, plusMinus, renderDiff, renderPreview } from '../ui/ch
 import { getJson } from './api';
 import { BasePicker, saveBase, storedBase } from './changesbase';
 import { httpFooter, liveFooter, paintCommitList, type CommitsDrawn } from './changesfoot';
-import { LatestReads, baseQuery, branchLine, branchMoved, changesModes, httpNeeds, liveFloor, liveRow, partsOf, prOfRepo, repoBlocked, repoOfFloor, sortRepos, stepRow, taskRow, uncommittedNow, type ChangeRow, type ChangesMode } from './changesmodel';
+import { LatestReads, baseQuery, branchLine, branchMoved, changesModes, httpNeeds, liveFits, liveFloor, liveRow, partsOf, prOfRepo, repoBlocked, repoOfFloor, sortRepos, stepRow, taskRow, uncommittedNow, type ChangeRow, type ChangesMode } from './changesmodel';
 import { ChangesFileList } from './changeslist';
 import { holdChangesWatch } from './changeswatch';
 import { kstore } from './store';
@@ -96,6 +96,8 @@ export class ChangesView {
   private picked = new Map<string, string>();
   /** Compare to: the branch picked per repository (none: its default base). With one, the repository is the HTTP view. */
   private bases = new Map<string, string>();
+  /** Repositories whose live base is another branch than their default base (liveFits): the HTTP view, until Refresh looks again. */
+  private unfit = new Set<string>();
   private selected: string | null = null;
   /** What the diff pane shows; a new one draws it again. */
   private diffKey = '';
@@ -209,6 +211,7 @@ export class ChangesView {
     this.counts.clear();
     this.reads.clear();
     this.stale.clear();
+    this.unfit.clear();
     this.picker.forget();
     this.commit = null;
     this.gen++;
@@ -241,7 +244,7 @@ export class ChangesView {
   private sync(): boolean {
     if (this.destroyed) return false;
     const project = this.changes?.project;
-    const lf = project && this.repoId && !this.chosen() ? liveFloor(this.worker(), project, this.repoId) : null;
+    const lf = project && this.repoId && !this.chosen() && !this.unfit.has(this.repoId) ? liveFloor(this.worker(), project, this.repoId) : null;
     const want = lf && this.workerId ? { workerId: this.workerId, floor: lf.floor } : null;
     const cur = this.live;
     if (cur && want && cur.workerId === want.workerId && cur.floor === want.floor) return false;
@@ -525,6 +528,12 @@ export class ChangesView {
     const live = this.live;
     if (this.destroyed || !live) return;
     if (msg.t === 'changes' && msg.state.workerId === live.workerId && msg.state.repo === live.floor) {
+      // The office measures a worker from the branch its floor was opened on: when that isn't this repository's
+      // default base (what Compare to's Default names, and Per commit goes by), the HTTP view is the one that is.
+      if (!liveFits(msg.state, this.info()?.base)) {
+        this.unfit.add(this.repoId);
+        return void this.sync();
+      }
       const moved = branchMoved(live.state, msg.state);
       live.state = msg.state;
       // The checkout changed: what was read over HTTP for this repository is old now. It stays on screen
@@ -588,9 +597,11 @@ export class ChangesView {
         ...[this.repoId, (id: string) => this.pickRepo(id), 'Repositories', 'cvrepo'] as const,
       );
       strip.el.classList.add('kb-cv-repos');
+      // The focus stays on the strip when it is rebuilt under it (an arrow key picked another repository):
+      // looked up before the old strip goes, as replacing it takes the focus off the page.
+      const focused = this.reposSlot.contains(document.activeElement);
       this.reposSlot.replaceChildren(strip.el);
-      // The focus stays on the strip when it is rebuilt under it (an arrow key picked another repository).
-      if (this.bar.contains(document.activeElement) && (document.activeElement as HTMLElement).closest('.kb-cv-repos')) queueMicrotask(() => strip.buttons.get(this.repoId)?.focus());
+      if (focused) queueMicrotask(() => strip.buttons.get(this.repoId)?.focus());
     }
     this.modesSlot.replaceChildren(
       h(
