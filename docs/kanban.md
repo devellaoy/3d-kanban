@@ -578,7 +578,17 @@ the Pull requests tab. Its tabs:
   one, else the task's branch in the project's checkout (fetched from origin in the background now and
   then, never waited for), read-only, with Refresh to read again. Per commit and Uncommitted are always read
   that way, again whenever the live checkout changes (a new commit, an amend, an edit). A diff over
-  2 MB is cut. The 3D worker window's Task tab has no Changes tab: its header's Changes is it.
+  2 MB is cut. **Compare to**, next to the repository tabs, picks the branch the changes are measured
+  against: **Default** is the repository's base branch (the project's **Base branch** setting, else
+  the branch the task's worktree was cut from), and the list has the repository's other branches,
+  the most recently committed first. The choice is yours alone: the browser remembers it for that
+  task and repository. While another branch than the default is picked, the repository is shown
+  read-only from the office's own reading (All changes is then the branch's commits against that
+  branch, uncommitted work stays under Uncommitted, and Refresh reads again); pick Default to follow
+  the worker live again, with Commit…, Discard all and Open PR…. (The live view measures as the
+  office's own Changes window does, from the branch the office was opened on; that is the
+  repository's base branch unless the project's Base branch setting names another.) A branch that
+  shares no history with the task's branch has nothing to compare, and the view says so. The 3D worker window's Task tab has no Changes tab: its header's Changes is it.
 - **Images**: the before and after screenshots of the task's UI changes (see [UI testing](#ui-testing)),
   with their number on the tab. Each view is a row with **Before** and **After** side by side (one under
   the other in a narrow window); a side without a picture says so (a new view has no before). A picture
