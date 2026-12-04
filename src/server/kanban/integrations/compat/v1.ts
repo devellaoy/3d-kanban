@@ -15,6 +15,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { KanbanCaller, KanbanContext } from '../../registry.js';
 import type { KanbanTask, TaskStatus } from '../../../../shared/kanban/types.js';
 import { PROJECT_ID_RE } from '../../../../shared/kanban/protocol.js';
+import { hasTicket, ticketKeys } from '../../../../shared/kanban/tickets.js';
 import { projectRepos } from '../../projects.js';
 import { REF_LIMITS, reportDir, reportFiles, resolveTaskRef } from '../refs/resolve.js';
 import { BODY_MAX, BODY_TOO_BIG, clip, createIntegrationTask, fromLoopback, loopbackRefusal, readJson, sendJson } from '../util.js';
@@ -66,6 +67,7 @@ export function legacyReference(ctx: KanbanContext, t: KanbanTask) {
     title: t.title,
     description: t.description,
     ticketId: t.ticket ?? null,
+    ticketIds: ticketKeys(t),
     repository: def?.name ?? t.project,
     repoId: primary?.id ?? t.project,
     branchName: t.branch ?? null,
@@ -84,7 +86,7 @@ export function legacyReference(ctx: KanbanContext, t: KanbanTask) {
 }
 
 function legacyCandidate(ctx: KanbanContext, t: KanbanTask) {
-  return { id: t.id, title: t.title, ticketId: t.ticket ?? null, status: LEGACY_STATUS[t.status], statusTitle: STATUS_TITLE[t.status], taskType: t.type, repository: ctx.project(t.project)?.name ?? t.project, updatedAt: iso(t.updatedAt) };
+  return { id: t.id, title: t.title, ticketId: t.ticket ?? null, ticketIds: ticketKeys(t), status: LEGACY_STATUS[t.status], statusTitle: STATUS_TITLE[t.status], taskType: t.type, repository: ctx.project(t.project)?.name ?? t.project, updatedAt: iso(t.updatedAt) };
 }
 
 /** ai-kanban's answer to a reference: one match in full, or candidates to pick from, or neither. */
@@ -148,6 +150,7 @@ function publicTask(ctx: KanbanContext, t: KanbanTask, withDescription = false) 
     title: t.title,
     ...(withDescription ? { description: t.description } : {}),
     ticketId: t.ticket ?? null,
+    ticketIds: ticketKeys(t),
     status: LEGACY_STATUS[t.status],
     statusTitle: STATUS_TITLE[t.status],
     active: t.status !== 'done' && t.status !== 'archived' && t.status !== 'on_hold',
@@ -207,8 +210,8 @@ export async function handleV1(ctx: KanbanContext, req: IncomingMessage, res: Se
     const offset = Math.max(0, Number(str('offset')) || 0);
     const all = ctx.repo.listTasks(projectId || null, { includeArchived: true }).filter((t) => {
       if (status ? t.status !== status && !(status === 'waiting' && t.status === 'on_hold') : scope === 'active' && (t.status === 'done' || t.status === 'archived' || t.status === 'on_hold')) return false;
-      if (ticket && (t.ticket ?? '').toLowerCase() !== ticket) return false;
-      if (text && !t.title.toLowerCase().includes(text) && !(t.ticket ?? '').toLowerCase().includes(text)) return false;
+      if (ticket && !hasTicket(t, ticket)) return false;
+      if (text && !t.title.toLowerCase().includes(text) && !ticketKeys(t).some((k) => k.toLowerCase().includes(text))) return false;
       return true;
     });
     return sendJson(res, 200, { tasks: all.slice(offset, offset + limit).map((t) => publicTask(ctx, t)), total: all.length, limit, offset }), true;

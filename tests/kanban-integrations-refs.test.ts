@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { REF_LIMITS, parseTaskRef, referencedTasks, resolveTaskRef, scanTaskIds, scanTickets, searchTasks, taskBundle } from '../src/server/kanban/integrations/refs/resolve.js';
+import { REF_LIMITS, parseTaskRef, referencedTasks, referencedTasksMarkdown, resolveTaskRef, scanTaskIds, scanTickets, searchTasks, taskBundle } from '../src/server/kanban/integrations/refs/resolve.js';
 import { createRefs, createRefsPlugin, plainTerminal, referencedTasksPath } from '../src/server/kanban/integrations/refs/index.js';
 import { legacyReferenceAnswer } from '../src/server/kanban/integrations/compat/v1.js';
 import { BODY_MAX } from '../src/server/kanban/integrations/util.js';
@@ -84,7 +84,7 @@ test('/api/tasks/reference answers in ai-kanban’s shape', () => {
   const ctx = seeded();
   const one = legacyReferenceAnswer(ctx, 'UYT-1415');
   assert.equal(one.ok, true);
-  assert.deepEqual(Object.keys(one.match!).sort(), ['branchName', 'comments', 'createdAt', 'description', 'id', 'plan', 'repoId', 'reportDir', 'reportFiles', 'repository', 'runStatus', 'status', 'statusTitle', 'summary', 'taskType', 'ticketId', 'title', 'updatedAt'].sort());
+  assert.deepEqual(Object.keys(one.match!).sort(), ['branchName', 'comments', 'createdAt', 'description', 'id', 'plan', 'repoId', 'reportDir', 'reportFiles', 'repository', 'runStatus', 'status', 'statusTitle', 'summary', 'taskType', 'ticketId', 'ticketIds', 'title', 'updatedAt'].sort());
   assert.equal(one.match!.status, 'todo');
   assert.equal(one.match!.plan, 'The plan');
   assert.equal(one.match!.repository, 'App');
@@ -94,7 +94,7 @@ test('/api/tasks/reference answers in ai-kanban’s shape', () => {
   const many = legacyReferenceAnswer(ctx, 'login');
   assert.equal(many.match, null);
   assert.deepEqual(many.candidates.map((c) => c.id).sort(), [1, 3]);
-  assert.deepEqual(Object.keys(many.candidates[0]).sort(), ['id', 'repository', 'status', 'statusTitle', 'taskType', 'ticketId', 'title', 'updatedAt']);
+  assert.deepEqual(Object.keys(many.candidates[0]).sort(), ['id', 'repository', 'status', 'statusTitle', 'taskType', 'ticketId', 'ticketIds', 'title', 'updatedAt']);
   ctx.repo.updateTask(3, { status: 'archived' });
   assert.equal(legacyReferenceAnswer(ctx, '3').match!.status, 'history');
   assert.deepEqual(legacyReferenceAnswer(ctx, 'nothing like it'), { ok: true, ref: 'nothing like it', match: null, candidates: [] });
@@ -144,6 +144,9 @@ test('/api/v1: projects, tasks, create idempotent on ticketId, start, and the AP
   const tasks = await get('/api/v1/tasks?ticketId=uyt-1415');
   assert.deepEqual(tasks.body.tasks.map((x: { id: number }) => x.id), [1]);
   assert.equal(tasks.body.total, 1);
+  ctx.repo.updateTask(1, { tickets: [{ key: 'UYT-1415' }, { key: 'UYT-9' }] });
+  const second = await get('/api/v1/tasks?ticketId=uyt-9');
+  assert.deepEqual(second.body.tasks.map((x: { id: number; ticketId: string; ticketIds: string[] }) => [x.id, x.ticketId, x.ticketIds]), [[1, 'UYT-1415', ['UYT-1415', 'UYT-9']]]);
   assert.equal((await get('/api/v1/tasks?q=login&status=todo')).body.total, 2);
   assert.equal((await get('/api/v1/tasks?status=bogus')).body.error.code, 'column.unknownStatus');
   assert.equal((await get('/api/v1/tasks/1')).body.task.description.length > 1000, true);
@@ -440,4 +443,20 @@ test('office-tasks: the commands that report how a turn ends', async () => {
   assert.match(sent[0].url, /\/office\/tasks\/signal\?worker=w1$/);
   const no = (await handleMcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'report_turn', arguments: { kind: 'done' } } }, { env, fetch: reply(409, { error: 'No run' }) })) as { result: { isError?: boolean; content: { text: string }[] } };
   assert.match(JSON.stringify(no), /No run/);
+});
+
+test('a task with two issues is found, listed and bundled by either key', () => {
+  const ctx = makeCtx([def('app', '/tmp/app-refs2', { name: 'App', repo: 'o/app' })]);
+  ctx.repo.createTask({ project: 'app', title: 'Two issues', tool: 'claude', usePlan: true, planApproval: 'auto', useReview: true, createdBy: 'u', tickets: [{ key: 'UYT-1' }, { key: 'UYT-2', url: 'https://x.test/UYT-2' }] });
+  const all = ctx.repo.listTasks(null, { includeArchived: true });
+  assert.deepEqual(resolveTaskRef('uyt-2', all).map((t) => t.id), [1]);
+  assert.deepEqual(searchTasks(all, 'UYT-2').map((t) => t.id), [1]);
+  assert.deepEqual(referencedTasks('see UYT-2', all, 99).map((t) => t.id), [1]);
+  assert.deepEqual(referencedTasks('see UYT-2', all, 1), [], 'never its own key');
+  const b = taskBundle(ctx, all[0]);
+  assert.equal(b.ticket, 'UYT-1');
+  assert.deepEqual(b.tickets?.map((x) => x.key), ['UYT-1', 'UYT-2']);
+  assert.match(referencedTasksMarkdown([b]), /- Ticket: UYT-1\n- Ticket: UYT-2 https:\/\/x\.test\/UYT-2/);
+  const one = legacyReferenceAnswer(ctx, 'UYT-2');
+  assert.deepEqual([one.match!.ticketId, one.match!.ticketIds], ['UYT-1', ['UYT-1', 'UYT-2']]);
 });

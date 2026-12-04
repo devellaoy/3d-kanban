@@ -170,7 +170,7 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
     return {
       prs: prs.map((p) => `- ${p.repo}#${p.number}${p.title ? ` “${p.title}”` : ''}${p.branch ? ` (branch ${p.branch})` : ''}${p.url ? ` ${p.url}` : ''}`).join('\n'),
       project: def?.name ?? req.project,
-      task: task ? `They are kanban task #${task.id}'s: ${task.title}${task.ticket ? ` (${task.ticket})` : ''}` : '',
+      task: task ? `They are kanban task #${task.id}'s: ${task.title}${task.ticket ? ` (${(task.tickets?.map((t) => t.key) ?? [task.ticket]).join(', ')})` : ''}` : '',
     };
   };
 

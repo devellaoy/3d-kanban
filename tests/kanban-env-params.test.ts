@@ -36,6 +36,11 @@ test('the variables of a single-repository and a multi-repository task', () => {
   const two = envParams({ filesDir: dir, task: { id: 8, project: 'app', prs: [{ repoId: 'api', number: 12 }, { repoId: 'web', number: 3 }] }, slot: 1, workspace: { dir: '/wt', repos: [{ id: 'api', dir: '/wt/api', mainDir: '/c/api' }, { id: 'web-ui', dir: '/wt/web', mainDir: '/c/web' }] } });
   assert.equal(two.OFFICE_TASK_KEY, '8');
   assert.equal(two.OFFICE_TASK_TICKET, '');
+  assert.equal(two.OFFICE_TASK_TICKETS, '');
+  const many = envParams({ filesDir: dir, task: { id: 9, project: 'app', ticket: 'UYT-1', tickets: [{ key: 'UYT-1' }, { key: 'gh:o/r#2' }] }, slot: 1, workspace: { dir: '/wt', repos: [] } });
+  assert.equal(many.OFFICE_TASK_TICKET, 'UYT-1');
+  assert.equal(many.OFFICE_TASK_TICKETS, 'UYT-1,gh:o/r#2');
+  assert.equal(many.OFFICE_TASK_KEY, 'uyt_1_9');
   assert.equal(two.OFFICE_TASK_REPOS, 'api,web-ui');
   assert.equal(two.OFFICE_TASK_PRS, 'api#12,web#3');
   assert.equal(two.OFFICE_REPO_WEB_UI_DIR, '/wt/web');

@@ -11,6 +11,7 @@ import { openBoard } from '../src/server/github.js';
 import { openHosting, setHostFetch } from '../src/server/hosting/index.js';
 import type { Fetch, HostAs } from '../src/server/hosting/provider.js';
 import { createPullsParts } from '../src/server/kanban/integrations/pulls/index.js';
+import { workItemsFor } from '../src/server/kanban/integrations/hosting/officepr.js';
 import { checkWorkItems, COMPLETED_EVENT, workItemMarks, WORK_ITEM_TRIES } from '../src/server/kanban/integrations/hosting/workitems.js';
 import { Composer } from '../src/server/kanban/engine/compose.js';
 import { gitConfigText } from '../src/server/gitconfig.js';
@@ -146,6 +147,34 @@ test("a task's work item: linked to its open PR once, completed once its PR merg
   ctx.repo.upsertPrLink(other.id, { repoId: 'web', repo: AZ, number: 8, url: AZ_PR(8), state: 'OPEN' });
   await checkWorkItems(ctx, 'web', [{ number: 8, url: AZ_PR(8), state: 'MERGED', repo: AZ }], marks, deps);
   assert.deepEqual(completed, ['contoso/Web#42']);
+});
+
+test('a task with two work items: each is linked and completed once, and an old completion record without an id covers only the primary', async () => {
+  const ctx = azureProject();
+  const mk = () => ctx.repo.createTask({ project: 'web', title: 'A', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', tickets: [{ key: 'ab:contoso/Web#42' }, { key: 'ab:contoso/Web#43' }] });
+  const t = mk();
+  const old = mk();
+  for (const x of [t, old]) ctx.repo.upsertPrLink(x.id, { repoId: 'web', repo: AZ, number: x === t ? 7 : 8, url: AZ_PR(x === t ? 7 : 8), state: 'OPEN' });
+  ctx.repo.appendEvent(old.id, COMPLETED_EVENT, { state: 'Closed' });
+  const linked: string[] = [];
+  const completed: string[] = [];
+  const as: HostAs = { kind: 'azure', auth: 'Basic x', key: 'office' };
+  const deps = {
+    creds: () => ({ as: () => as, anyAs: () => as }) as never,
+    fetch: () => (async () => new Response('{}')) as Fetch,
+    link: async (_repo: unknown, n: number, id: number) => (linked.push(`${n}->${id}`), true),
+    complete: async (_org: string, _project: string, id: number) => (completed.push(`${id}`), 'Closed'),
+  };
+  const marks = workItemMarks();
+  const open = [{ number: 7, url: AZ_PR(7), state: 'OPEN', repo: AZ }, { number: 8, url: AZ_PR(8), state: 'OPEN', repo: AZ }];
+  await checkWorkItems(ctx, 'web', open, marks, deps);
+  await checkWorkItems(ctx, 'web', open, marks, deps);
+  assert.deepEqual(linked.sort(), ['7->42', '7->43', '8->42', '8->43']);
+  const merged = open.map((p) => ({ ...p, state: 'MERGED' }));
+  await checkWorkItems(ctx, 'web', merged, marks, deps);
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.deepEqual(completed.sort(), ['42', '43', '43'], 'task one: both; the old record covers #42 of the other, #43 is completed');
+  assert.deepEqual(workItemsFor({ host: 'azure', owner: 'contoso', name: 'Web' } as never, ['ab:contoso/Web#42', 'ab:contoso/Web#43'], ''), [42, 43]);
 });
 
 test("prompts: a note on office-pr only for repositories elsewhere, and the work item's AB# line", () => {

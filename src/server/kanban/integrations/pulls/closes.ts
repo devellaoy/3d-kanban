@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { sameRepo } from '../../../../shared/floors.js';
 import { closingPr, closingRef, parseGhKey } from '../../../../shared/kanban/issuecard.js';
+import { ticketKeys } from '../../../../shared/kanban/tickets.js';
 import { gh } from '../../../github.js';
 import type { KanbanContext } from '../../registry.js';
 import type { GhRunner } from '../issues/source.js';
@@ -17,6 +18,8 @@ export interface EnsureClosing {
   prUrl: string;
   /** The issue's key: gh:owner/repo#12 (none: the task has no GitHub issue now, only `drop` is done). */
   ref?: string;
+  /** More issues (keys) the pull request is to close, besides `ref`. */
+  more?: string[];
   /** Issues the task had before whose closing line the office itself added to this PR: that exact line is taken out, nothing else. */
   drop?: string[];
   /** Issues the task had before whose line the office did not add: never edited, only said if the PR still closes them. */
@@ -31,8 +34,10 @@ export interface EnsureClosing {
 
 export interface Ensured {
   edited: boolean;
-  /** The closing line put in. */
+  /** A closing line was put in. */
   added?: true;
+  /** The issues (keys) whose line it was. */
+  addedRefs?: string[];
   /** The closing lines taken out. */
   removed?: string[];
   /** Former issues (as keys) the pull request still closes, written by someone else: left as they are. */
@@ -91,9 +96,9 @@ async function defaultOf(repo: string, run: GhRunner, o: EnsureClosing): Promise
  */
 export async function ensureClosingRef(o: EnsureClosing): Promise<Ensured> {
   const run = o.run ?? gh;
-  const issue = parseGhKey(o.ref);
+  const targets = [o.ref, ...(o.more ?? [])].flatMap((ref) => (ref && parseGhKey(ref) ? [{ ref, issue: parseGhKey(ref)! }] : []));
   const prRepo = /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(o.prUrl)?.[1];
-  if (!issue && !o.drop?.length && !o.leave?.length) return { edited: false };
+  if (!targets.length && !o.drop?.length && !o.leave?.length) return { edited: false };
   let tmp: string | undefined;
   try {
     let view: { body?: unknown; updatedAt?: unknown; baseRefName?: unknown; closingIssuesReferences?: unknown };
@@ -115,16 +120,16 @@ export async function ensureClosingRef(o: EnsureClosing): Promise<Ensured> {
     for (const key of [...(o.drop ?? []), ...(o.leave ?? [])]) {
       const old = parseGhKey(key);
       const gone = closingRef(key, prRepo);
-      if (!old || !gone || (issue && old.number === issue.number && sameRepo(old.repo, issue.repo))) continue;
+      if (!old || !gone || targets.some((t) => old.number === t.issue.number && sameRepo(old.repo, t.issue.repo))) continue;
       const cut = o.drop?.includes(key) ? withoutLine(next, gone) : { body: next, n: 0 };
       next = cut.body;
       if (cut.n) removed.push(gone);
       // GitHub still lists it, or the text names it: the author's own words, left alone.
       if (closesIn(next, old, prRepo) || (!cut.n && isLinked(old))) kept.push(key);
     }
-    const add = !!issue && !(isLinked(issue) || closesIn(next, issue, prRepo));
-    const line = add ? closingRef(o.ref, prRepo) : undefined;
-    if (add && !line) return { edited: false };
+    const adds = targets.filter((t) => !(isLinked(t.issue) || closesIn(next, t.issue, prRepo))).map((t) => ({ ref: t.ref, line: closingRef(t.ref, prRepo) }));
+    if (adds.some((a) => !a.line)) return { edited: false };
+    const line = adds.map((a) => a.line).join('\n');
     if (line || removed.length) {
       tmp = await mkdtemp(path.join(tmpdir(), 'office-closes-'));
       const file = path.join(tmp, 'body.md');
@@ -135,12 +140,12 @@ export async function ensureClosingRef(o: EnsureClosing): Promise<Ensured> {
       if (again.body !== view.body || again.updatedAt !== view.updatedAt) return { edited: false, retry: true, warning: `Couldn't ${line ? `add "${line}" to` : 'take the old closing line out of'} ${o.prUrl}: the description kept changing` };
       await run(['pr', 'edit', o.prUrl, '--body-file', file], o.cwd, 60_000, o.env);
     }
-    const did: Ensured = { edited: !!(line || removed.length), ...(line ? { added: true as const } : {}), ...(removed.length ? { removed } : {}), ...(kept.length ? { kept } : {}) };
+    const did: Ensured = { edited: !!(line || removed.length), ...(line ? { added: true as const, addedRefs: adds.map((a) => a.ref) } : {}), ...(removed.length ? { removed } : {}), ...(kept.length ? { kept } : {}) };
     // Closing it is for nothing when the PR doesn't go to the default branch, line added or not.
     const base = typeof view.baseRefName === 'string' ? view.baseRefName : undefined;
-    const def = !issue ? '' : (o.defaultBranch ?? (prRepo ? await defaultOf(prRepo, run, o) : ''));
+    const def = !targets.length ? '' : (o.defaultBranch ?? (prRepo ? await defaultOf(prRepo, run, o) : ''));
     const warnings = [
-      base && def && base !== def ? `PR targets \`${base}\`, not the default branch: GitHub closes ${o.ref!.replace(/^gh:/, '')} only when it reaches the default branch` : '',
+      base && def && base !== def ? `PR targets \`${base}\`, not the default branch: GitHub closes ${targets.map((t) => t.ref.replace(/^gh:/, '')).join(', ')} only when it reaches the default branch` : '',
     ].filter(Boolean);
     return warnings.length ? { ...did, warning: warnings.join('. ') } : did;
   } catch (err) {
@@ -165,7 +170,8 @@ export interface ClosingMark {
 /** What is to be done to one pull request for a task. */
 interface ClosingJob {
   repo?: string;
-  ref?: string;
+  /** The task's issues (keys) this pull request is to close. */
+  refs: string[];
   drop: string[];
   leave: string[];
 }
@@ -178,24 +184,27 @@ const issueId = (key: string | undefined) => {
 /**
  * What each of the task's pull requests is to have done now: the line of the task's issue (not for a
  * done task), the lines the office added for its former issues (from the `edited` events, which carry
- * `ticketWas`, and the `closing` events, which record what the office added to which PR) taken out, and
+ * `ticketWas` (old ones) or `ticketsRemoved`, and the `closing` events, which record what the office added to which PR) taken out, and
  * the former issues whose line it did not add only looked at, unless that was said already.
  */
-function closingJobs(ctx: KanbanContext, project: string, task: { id: number; branch?: string; ticket?: string; status: string }): Map<string, ClosingJob> {
+function closingJobs(ctx: KanbanContext, project: string, task: { id: number; branch?: string; ticket?: string; tickets?: { key: string }[]; status: string }): Map<string, ClosingJob> {
   const jobs = new Map<string, ClosingJob>();
-  const now = issueId(task.ticket);
+  const current = ticketKeys(task).filter((k) => issueId(k));
+  const now = new Set(current.map((k) => issueId(k)!));
   const events = ctx.repo.listEvents(task.id, 500);
   const former = new Map<string, string>();
   // The last thing the office recorded per pull request and issue: only a line it added and has not taken out since is its own.
   const did = new Map<string, unknown>();
   for (const e of events) {
-    const d = (e.data ?? {}) as { ticketWas?: unknown; url?: unknown; ref?: unknown; did?: unknown };
-    if (e.kind === 'edited' && typeof d.ticketWas === 'string') {
-      const id = issueId(d.ticketWas);
-      if (id && id !== now) former.set(id, d.ticketWas);
+    const d = (e.data ?? {}) as { ticketWas?: unknown; ticketsRemoved?: unknown; url?: unknown; ref?: unknown; did?: unknown };
+    if (e.kind === 'edited') {
+      for (const key of [d.ticketWas, ...(Array.isArray(d.ticketsRemoved) ? d.ticketsRemoved : [])]) {
+        const id = typeof key === 'string' ? issueId(key) : undefined;
+        if (id && !now.has(id)) former.set(id, key as string);
+      }
     } else if (e.kind === 'closing' && typeof d.url === 'string' && typeof d.ref === 'string') did.set(`${d.url}|${issueId(d.ref)}`, d.did);
   }
-  const live = !!now && task.status !== 'done';
+  const live = current.length > 0 && task.status !== 'done';
   if (!live && !former.size) return jobs;
   const repos = ctx.repos(project);
   const home = repos.find((r) => r.primary)?.remote;
@@ -205,9 +214,11 @@ function closingJobs(ctx: KanbanContext, project: string, task: { id: number; br
     .filter((l) => (l.state === 'OPEN' || l.state === 'DRAFT') && l.taskId === task.id)
     .map((l) => ({ ...l, repo: l.repo ?? repos.find((r) => r.id === l.repoId)?.remote }))
     .filter((l) => !!l.branch && branches.has(l.branch) && repos.some((r) => sameRepo(r.remote, l.repo)));
-  const job = (p: { url: string; repo?: string }) => jobs.get(p.url) ?? jobs.set(p.url, { repo: p.repo, drop: [], leave: [] }).get(p.url)!;
-  const pick = live ? closingPr(task.ticket, mine, home) : undefined;
-  if (pick) job(pick).ref = task.ticket;
+  const job = (p: { url: string; repo?: string }) => jobs.get(p.url) ?? jobs.set(p.url, { repo: p.repo, refs: [], drop: [], leave: [] }).get(p.url)!;
+  for (const key of live ? current : []) {
+    const pick = closingPr(key, mine, home);
+    if (pick) job(pick).refs.push(key);
+  }
   for (const [id, key] of former) {
     const p = closingPr(key, mine, home);
     if (!p) continue;
@@ -218,7 +229,7 @@ function closingJobs(ctx: KanbanContext, project: string, task: { id: number; br
   return jobs;
 }
 
-const sigOf = (j: ClosingJob) => [j.ref ?? '', ...j.drop, '/', ...j.leave].join('|');
+const sigOf = (j: ClosingJob) => [j.refs.join(','), ...j.drop, '/', ...j.leave].join('|');
 
 /** The work on each pull request, one after the other (an entry goes when its chain is idle). */
 const chains = new Map<string, Promise<void>>();
@@ -283,24 +294,24 @@ async function closeOne(
   if (!task || !job || task.runState !== 'idle') return void checked.delete(url);
   const sig = sigOf(job);
   checked.set(url, { runId, sig, tries: READ_TRIES });
-  const { ref, repo, drop, leave } = job;
+  const { refs, repo, drop, leave } = job;
   const editor = ghEditor(ctx.ghAs?.(task.createdByAccount));
   // Told once per pull request, not once per run.
   if ('warning' in editor) checked.set(url, { runId, sig, tries: READ_TRIES, told: true });
   const r: Ensured = 'warning' in editor
-    ? { edited: false, warning: ref ? `Not checking that ${url} closes ${ref.replace(/^gh:/, '')}: ${editor.warning}` : `Not taking the old closing line out of ${url}: ${editor.warning}` }
-    : await ensureClosingRef({ prUrl: url, ref, drop, leave, cwd: ctx.dataDir, env: editor.env, run: io.run, defaultBranch: repo ? await io.defaultBranch(repo.toLowerCase()).catch(() => undefined) : undefined });
+    ? { edited: false, warning: refs.length ? `Not checking that ${url} closes ${refs.map((k) => k.replace(/^gh:/, '')).join(', ')}: ${editor.warning}` : `Not taking the old closing line out of ${url}: ${editor.warning}` }
+    : await ensureClosingRef({ prUrl: url, ref: refs[0], more: refs.slice(1), drop, leave, cwd: ctx.dataDir, env: editor.env, run: io.run, defaultBranch: repo ? await io.defaultBranch(repo.toLowerCase()).catch(() => undefined) : undefined });
   if (r.retry) {
     checked.set(url, { runId, sig, tries });
     if (tries < READ_TRIES) return;
   }
   // What the office added is the only thing it may take out later; what it said it left is not said again.
-  if (r.added && ref) ctx.repo.appendEvent(task.id, 'closing', { url, ref, did: 'added' });
+  for (const ref of r.addedRefs ?? []) ctx.repo.appendEvent(task.id, 'closing', { url, ref, did: 'added' });
   // A line it took out (or found gone) is no longer its own: one that comes back is the author's.
   if (!r.retry && !('warning' in editor)) for (const key of drop) ctx.repo.appendEvent(task.id, 'closing', { url, ref: key, did: 'removed' });
   for (const key of r.kept ?? []) ctx.repo.appendEvent(task.id, 'closing', { url, ref: key, did: 'left' });
   const said = [
-    r.added ? `Added "${closingRef(ref, repo)}" to ${url}` : '',
+    r.addedRefs?.length ? `Added ${r.addedRefs.map((k) => `"${closingRef(k, repo)}"`).join(', ')} to ${url}` : '',
     r.removed?.length ? `Took ${r.removed.map((l) => `"${l}"`).join(', ')} out of ${url}, since the task's issue changed` : '',
   ].filter(Boolean).join('; ');
   const left = r.kept?.length ? `${url} still closes ${r.kept.map((k) => k.replace(/^gh:/, '')).join(', ')}, which the task no longer has: left as it is` : '';

@@ -6,6 +6,7 @@
 import type { KanbanCaller, KanbanContext, KanbanPlugin } from '../../registry.js';
 import { hostOf } from '../../../../shared/hosting/remote.js';
 import type { IssueSourceConfig, NormalizedIssue } from '../../../../shared/kanban/types.js';
+import { ticketKeys } from '../../../../shared/kanban/tickets.js';
 import { KANBAN_LIMITS, type IssueTaskFields, type KanbanServerMsg } from '../../../../shared/kanban/protocol.js';
 import { gh } from '../../../github.js';
 import { createIntegrationTask, fail, ok, taskTitle, type IntegrationTaskInput } from '../util.js';
@@ -394,7 +395,7 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
   const plugin: KanbanPlugin = {
     name: 'issues',
     // An agent's POST /office/tasks/create (this plugin owns it: it alone can look an issue up).
-    hook: { '/office/tasks/create': agentCreateHook(ctx, createFromIssue), '/office/tasks/issue': agentIssueHook(ctx, { io, find }) },
+    hook: { '/office/tasks/create': agentCreateHook(ctx, createFromIssue, find), '/office/tasks/issue': agentIssueHook(ctx, { io, find }) },
     ws: {
       ...browsing.ws,
       ...drafting.ws,
@@ -452,7 +453,8 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
     },
     async taskStarted(taskId, who) {
       const task = ctx.repo.getTask(taskId);
-      if (task?.ticket) await takeIssueForTask(ctx, { patch, io, find }, task.project, task.ticket, who, { status: true });
+      // Every linked issue, one after another (takeIssueForTask catches its own failures, so one never stops the rest).
+      if (task) for (const key of ticketKeys(task)) await takeIssueForTask(ctx, { patch, io, find }, task.project, key, who, { status: true });
     },
     start() {
       setWallProvider({
