@@ -234,3 +234,26 @@ test('after a restart a round whose heads were not checked out still keeps nothi
   await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
   assert.equal(readKept(fx.ctx.filesDir, got.taskId), undefined);
 });
+
+test('Stop, then Retry: the earlier tester\'s workspace of two repositories goes, its pr folder and git\'s entry too', { skip }, async (t) => {
+  const api = path.join(mkdtempSync(path.join(tmpdir(), 'kept-api-')), 'api');
+  makeRepo(api);
+  const fx = await engineFixture({ engine: { prGit: fetched, restartStaggerMs: 50 }, repos: [{ id: 'api', name: 'api', kind: 'git', dir: api, remote: 'acme/api', primary: false }] });
+  t.after(() => fx.close());
+  prBranch(fx.dir, 3);
+  fx.setRules([TESTER('Slow.', { delayMs: 8000 }), MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', uiTest: true }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  const info = fx.workers.get(got.workerId!)!;
+  const root = path.dirname(path.join(fx.dir, info.worktree!.path));
+  git(path.join(root, path.basename(api)), 'worktree', 'add', '--detach', path.join(root, 'pr-3'), 'HEAD');
+  await until('the tester to work', () => fx.workers.get(got.workerId!)?.status === 'working');
+  assert.equal(await fx.engine.stop(got.taskId, ADA), undefined);
+  await fx.waitTask(got.taskId, (x) => x.status === 'waiting' && x.waitingReason === 'stopped', 'the stop', 20_000);
+  fx.setRules([TESTER('Quick.'), MAIN(APPROVED)]);
+  assert.equal(await fx.engine.retry(got.taskId, ADA), undefined);
+  await until('the earlier workspace to be gone', () => !existsSync(path.join(root, 'pr-3')) && !existsSync(path.join(root, path.basename(api))), 20_000);
+  assert.ok(!git(api, 'worktree', 'list').includes('pr-3'), 'no stale entry in the repository');
+  await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
+});

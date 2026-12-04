@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { FloorDef } from '../../building.js';
 import type { Floor } from '../../floor.js';
 import { nextFreeSeat } from '../../../shared/layout.js';
+import type { WorkerInfo } from '../../../shared/protocol.js';
 import type { DepartureIntent, KanbanPrReviewRequest, KanbanTask } from '../../../shared/kanban/types.js';
 import { projectRepos, repoSources } from '../projects.js';
 import { reposText, skillPhase, type ComposeExtra } from './compose.js';
@@ -28,6 +29,15 @@ const ENGINE: DepartureIntent = { by: 'Kanban', reason: 'engine' };
 const REPORT_HEADING = /^#{1,6}\s*(?:UI\s+)?test report\b/im;
 
 /**
+ * Sends a tester home. With `all` its workspace goes whole: the `pr-<n>` worktrees it made inside it too, which the home's removal alone
+ * leaves beside the repositories' worktrees of a workspace of several, with git's entries (a replaced tester and a finished one alike).
+ */
+async function testerHome(floor: Floor, info: WorkerInfo, how: 'keep' | 'all'): Promise<void> {
+  if (how === 'all' && info.worktree) await removeNestedWorktrees(workspaceTrees(floor.dir, new Worktrees(floor.dir), info), worktreeDir(floor.dir, workspaceOf(info)!));
+  await floor.sendHome(info.id, how, ENGINE);
+}
+
+/**
  * Hires the tester: it never carries on an earlier one (a Retry, an office restart or an answer to its question starts the UI test
  * again, with what the user said); the old tester goes home with its worktree first. Like every hire it may be queued.
  */
@@ -42,7 +52,7 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
   const prev = slot(task, 'implementer').workerId ? floor.workers.get(slot(task, 'implementer').workerId!) : undefined;
   // A test starts over: the worktrees an earlier test or review of the task kept (the environment plugin's) are taken away with the earlier tester's.
   await d.ctx.env?.dropKept(task.id);
-  if (prev) await floor.sendHome(prev.id, 'all', ENGINE);
+  if (prev) await testerHome(floor, prev, 'all');
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));
   // An earlier tester's report is not this one's: its files go, so the tester can create the report itself (the office's copies are
   // read-only), and a file that could not be removed is remembered, never to be taken for the new test's report.
@@ -158,9 +168,7 @@ export async function uiEnded(d: PrReviewDeps, task: KanbanTask, live: Live, tex
   if (info) {
     const keep = !!d.ctx.env?.wantsKept(task.id, info, 'tester');
     if (keep) await d.ctx.env!.keep(task.id, info, 'tester');
-    // Gone with the tester: the `pr-<n>` worktrees it made inside its workspace too (the home's removal alone leaves one beside the repositories' worktrees, and git's entry).
-    if (!keep && info.worktree) await removeNestedWorktrees(workspaceTrees(floor!.dir, new Worktrees(floor!.dir), info), worktreeDir(floor!.dir, workspaceOf(info)!));
-    await floor!.sendHome(live.workerId, keep ? 'keep' : 'all', ENGINE);
+    await testerHome(floor!, info, keep ? 'keep' : 'all');
   }
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));
   return { type: 'prUiTested' };
