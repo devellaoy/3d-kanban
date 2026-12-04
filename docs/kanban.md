@@ -588,7 +588,9 @@ the Pull requests tab. Its tabs:
   the worker live again, with Commit…, Discard all and Open PR…. The office's own Changes window measures a worker from the branch the office was opened on; when
   that is another branch than the repository's default base (the project's Base branch setting names
   another), the repository is shown read-only from the office's reading here too, so that Default
-  always means the base branch: Commit…, Discard all and Open PR… are then in the worker's own window. A branch that
+  always means the base branch. The same when the office can't show that the two measure from the same
+  commit. Commit…, Discard all and Open PR… are not offered then, here or in the window **C** opens at the
+  task's worker (it is this same view): the worker commits and opens its pull request itself as the task goes on. A branch that
   shares no history with the task's branch has nothing to compare, and the view says so. The 3D worker window's Task tab has no Changes tab: its header's Changes is it.
 - **Images**: the before and after screenshots of the task's UI changes (see [UI testing](#ui-testing)),
   with their number on the tab. Each view is a row with **Before** and **After** side by side (one under

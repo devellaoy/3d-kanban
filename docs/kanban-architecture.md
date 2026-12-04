@@ -1003,7 +1003,8 @@ For a signed-in browser (the session is checked by the route table in `src/serve
   viewer's own, kept in the browser per task and repository (`agent-office.changes-base`), not task data.
   While a branch other than the default is picked for a repository, the view doesn't follow the worker
   live there: it is the read-only HTTP view, read again with Refresh. The same when the live state's
-  `base` is another branch than the repository's default base in the list (`liveFits` in
+  `base` can't be shown to measure from where the repository's default base in the list does (another
+  branch, or a commit other than the list's `forkCommit`, the merge base of the default base and the head; `liveFits` in
   `changesmodel.ts`: upstream measures from the branch the floor was opened on, not `ProjectRepo.baseBranch`).
 - `GET /api/kanban/tasks/<id>/reports`, `…/reports/<name>[?download=1]` (integrations/reports): the files under
   `kanban/reports/task-<id>/` (no dot files, no links); a name is only looked up in that listing, served as
