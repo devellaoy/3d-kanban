@@ -233,19 +233,45 @@ test('the header’s branch line names what the change is measured against', () 
   assert.equal(branchLine(null, { branch: 'b', error: 'gone' }), '');
 });
 
-test('the live view stands in for All changes only when it is measured against the default base', () => {
+test('the live view stands in for All changes only when it is shown to measure from the default base', () => {
+  const fork = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const release = { base: 'origin/release', forkCommit: fork };
   // The base branch is release, the office was opened on main: the live list is main's, not what Default (origin/release) names.
-  assert.equal(liveFits({ base: 'main' }, 'origin/release'), false);
-  assert.equal(liveFits({ base: 'main' }, 'release'), false);
+  assert.equal(liveFits({ base: 'main' }, release), false);
+  assert.equal(liveFits({ base: 'main' }, { base: 'release', forkCommit: fork }), false);
   // The same branch, whichever copy of it each side names.
-  assert.equal(liveFits({ base: 'main' }, 'origin/main'), true);
-  assert.equal(liveFits({ base: 'release' }, 'release'), true);
-  // No branch to tell apart: on the base branch itself, a worktree measured from the commit it was cut from
-  // (either side's label), a default the office couldn't work out, no state yet, or a checkout git can't read.
-  assert.equal(liveFits({ base: 'HEAD' }, 'origin/release'), true);
-  assert.equal(liveFits({ base: 'a1b2c3d' }, 'origin/release'), true);
-  assert.equal(liveFits({ base: 'main' }, 'a1b2c3d4e5f6'), true);
+  assert.equal(liveFits({ base: 'main' }, { base: 'origin/main', forkCommit: fork }), true);
+  assert.equal(liveFits({ base: 'release' }, { base: 'release' }), true);
+  // Measured from the commit the worktree was cut from: only when the branch left its default base right there.
+  assert.equal(liveFits({ base: 'a1b2c3d' }, release), true);
+  assert.equal(liveFits({ base: 'fffffff' }, release), false);
+  assert.equal(liveFits({ base: 'a1b2c3d' }, { base: 'origin/release' }), false);
+  // Measured from the checkout's own commit (uncommitted work only): only when nothing is committed over the default base.
+  assert.equal(liveFits({ base: 'HEAD', head: fork }, release), true);
+  assert.equal(liveFits({ base: 'HEAD', head: 'f'.repeat(40) }, release), false);
+  assert.equal(liveFits({ base: 'HEAD' }, release), false);
+  // A live branch against a default that is only a commit: not shown to be the same.
+  assert.equal(liveFits({ base: 'main' }, { base: 'a1b2c3d4e5f6', forkCommit: fork }), false);
+  // Nothing to disagree with: a default the office couldn't work out, no state yet, or a checkout git can't read.
+  assert.equal(liveFits({ base: 'main' }, {}), true);
   assert.equal(liveFits({ base: 'main' }, undefined), true);
-  assert.equal(liveFits(null, 'origin/release'), true);
-  assert.equal(liveFits({ base: 'main', error: 'not a git repository' }, 'origin/release'), true);
+  assert.equal(liveFits(null, release), true);
+  assert.equal(liveFits({ base: 'main', error: 'not a git repository' }, release), true);
+});
+
+test('a read still on its way when everything is forgotten never comes back as the fresh answer', () => {
+  // The branch picker's Refresh: the old read answers while nothing new has started yet, then the new one.
+  const r = new LatestReads();
+  const old = r.start('api');
+  r.clear();
+  assert.equal(r.pending('api'), false);
+  assert.equal(r.take('api', old), false);
+  const fresh = r.start('api');
+  assert.equal(r.take('api', fresh), true);
+  // And the other order: the new read starts first, the old answer arrives after it.
+  const a = r.start('api');
+  r.clear();
+  const b = r.start('api');
+  assert.equal(r.take('api', a), false);
+  assert.equal(r.take('api', b), true);
 });

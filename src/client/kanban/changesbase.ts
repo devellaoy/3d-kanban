@@ -9,7 +9,7 @@ import { apiUrl, visiting } from '../multiplayer/visit';
 import { h } from '../ui/dom';
 import { pref, savePref } from '../ui/github/prefs';
 import { getJson } from './api';
-import { baseChoice, baseKey, withBaseChoice } from './changesmodel';
+import { LatestReads, baseChoice, baseKey, withBaseChoice } from './changesmodel';
 import { select } from './ui';
 
 const KEY = 'agent-office.changes-base';
@@ -45,9 +45,8 @@ export class BasePicker {
   private state: BasePickerState = { value: '' };
   /** The options last drawn: the same ones aren't drawn again. */
   private drawn = '';
-  /** The latest read of each repository's branches: an older one's answer is dropped. */
-  private reads = new Map<string, number>();
-  private seq = 0;
+  /** The latest read of each repository's branches: an older one's answer, or one forgotten since, is dropped. */
+  private reads = new LatestReads();
   private gone = false;
 
   constructor(
@@ -81,6 +80,8 @@ export class BasePicker {
   /** Reads the branches again (the view's Refresh). */
   forget() {
     this.lists.clear();
+    // A read still on its way is of the old state: its answer must not come back as the fresh list.
+    this.reads.clear();
   }
 
   destroy() {
@@ -88,8 +89,7 @@ export class BasePicker {
   }
 
   private async load(repo: string) {
-    const token = ++this.seq;
-    this.reads.set(repo, token);
+    const token = this.reads.start(repo);
     this.lists.set(repo, 'loading');
     let got: KanbanBranchList | 'failed';
     try {
@@ -97,8 +97,8 @@ export class BasePicker {
     } catch {
       got = 'failed';
     }
-    // Read again meanwhile (a refresh): the read started last has the last word, whichever answers first.
-    if (this.gone || this.reads.get(repo) !== token) return;
+    // Forgotten or read again meanwhile (a refresh): only the read started last has a say, whichever answers first.
+    if (!this.reads.take(repo, token) || this.gone) return;
     this.lists.set(repo, got);
     if (this.state.repo === repo) this.update(this.state);
   }

@@ -530,7 +530,7 @@ export class ChangesView {
     if (msg.t === 'changes' && msg.state.workerId === live.workerId && msg.state.repo === live.floor) {
       // The office measures a worker from the branch its floor was opened on: when that isn't this repository's
       // default base (what Compare to's Default names, and Per commit goes by), the HTTP view is the one that is.
-      if (!liveFits(msg.state, this.info()?.base)) {
+      if (!liveFits(msg.state, this.info())) {
         this.unfit.add(this.repoId);
         return void this.sync();
       }

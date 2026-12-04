@@ -229,14 +229,19 @@ const bareBranch = (b: string) => b.replace(/^origin\//, '');
 const isCommit = (b: string) => /^[0-9a-f]{7,40}$/.test(b);
 
 /**
- * Whether the live checkout's change is measured against the repository's default base (`defaultBase`:
- * the `base` of the office's repository list, what Compare to's Default names). The office measures a
- * worker's from the branch its floor was opened on, which is another branch when the repository's base
- * branch is set to something else: then All changes would show one branch's changes under the other's
- * name, so the view shows the HTTP answer instead. A base that is no branch name on either side (HEAD,
- * the commit a worktree was cut from), an unknown default and a live error all fit: nothing to tell apart.
+ * Whether the live checkout's change is measured from where the repository's default base has it
+ * (`info`: its entry in the office's repository list, what Compare to's Default names). The office
+ * measures a worker's from the branch its floor was opened on, which is another branch when the
+ * repository's base branch is set to something else: All changes would then show one branch's
+ * changes under the other's name, so the view shows the HTTP answer instead. The live base is a
+ * branch (the same one fits, whichever copy each side names), the commit a worktree was cut from
+ * (fits when the branch left its default base there) or HEAD (the checkout's own commit: fits when
+ * the branch has nothing committed over its default base). What can't be shown to match doesn't fit.
+ * A default the office couldn't work out has nothing to disagree with, nor has no live state or an error.
  */
-export function liveFits(state: Pick<ChangesState, 'base' | 'error'> | null, defaultBase: string | undefined): boolean {
-  if (!state || state.error || !defaultBase || !state.base || state.base === 'HEAD' || isCommit(state.base) || isCommit(defaultBase)) return true;
-  return bareBranch(state.base) === bareBranch(defaultBase);
+export function liveFits(state: Pick<ChangesState, 'base' | 'head' | 'error'> | null, info: Pick<KanbanRepoChangesInfo, 'base' | 'forkCommit'> | undefined): boolean {
+  if (!state || state.error || !info?.base) return true;
+  if (!state.base || state.base === 'HEAD') return !!info.forkCommit && state.head === info.forkCommit;
+  if (isCommit(state.base)) return !!info.forkCommit && info.forkCommit.startsWith(state.base);
+  return !isCommit(info.base) && bareBranch(state.base) === bareBranch(info.base);
 }
