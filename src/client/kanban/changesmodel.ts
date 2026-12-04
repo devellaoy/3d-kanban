@@ -225,23 +225,21 @@ export function repoBlocked(info: Pick<KanbanRepoChangesInfo, 'error' | 'headCom
   return !!info?.error && !(custom && !!info.headCommit);
 }
 
-const bareBranch = (b: string) => b.replace(/^origin\//, '');
-const isCommit = (b: string) => /^[0-9a-f]{7,40}$/.test(b);
-
 /**
- * Whether the live checkout's change is measured from where the repository's default base has it
- * (`info`: its entry in the office's repository list, what Compare to's Default names). The office
- * measures a worker's from the branch its floor was opened on, which is another branch when the
- * repository's base branch is set to something else: All changes would then show one branch's
- * changes under the other's name, so the view shows the HTTP answer instead. The live base is a
- * branch (the same one fits, whichever copy each side names), the commit a worktree was cut from
- * (fits when the branch left its default base there) or HEAD (the checkout's own commit: fits when
- * the branch has nothing committed over its default base). What can't be shown to match doesn't fit.
- * A default the office couldn't work out has nothing to disagree with, nor has no live state or an error.
+ * Whether the live checkout's files are measured from where the repository's default base has them
+ * (`info`: its entry in the office's repository list, what Compare to's Default names and Per commit
+ * goes by). The office measures a worker's from the branch its floor was opened on, its local copy
+ * and origin's together, or from the commit a worktree was cut from: another commit than the default
+ * base's whenever the repository's base branch is another branch, the local branch is ahead of
+ * origin's, or the branch was rebased since. So it goes by the commits, not the names: 'fits' when
+ * the live state measures from the list's fork commit; 'differs' when it doesn't, or that can't be
+ * shown (the view then shows the HTTP answer); 'unknown' when the list was read for another HEAD
+ * than the live one (a commit or a rebase since): it has to be read again first. A default the office
+ * couldn't work out has nothing to disagree with, nor has no live state or one with an error.
  */
-export function liveFits(state: Pick<ChangesState, 'base' | 'head' | 'error'> | null, info: Pick<KanbanRepoChangesInfo, 'base' | 'forkCommit'> | undefined): boolean {
-  if (!state || state.error || !info?.base) return true;
-  if (!state.base || state.base === 'HEAD') return !!info.forkCommit && state.head === info.forkCommit;
-  if (isCommit(state.base)) return !!info.forkCommit && info.forkCommit.startsWith(state.base);
-  return !isCommit(info.base) && bareBranch(state.base) === bareBranch(info.base);
+export function liveFits(state: Pick<ChangesState, 'head' | 'baseCommit' | 'error'> | null, info: Pick<KanbanRepoChangesInfo, 'base' | 'headCommit' | 'forkCommit'> | undefined): 'fits' | 'differs' | 'unknown' {
+  if (!state || state.error || !info?.base) return 'fits';
+  if (!state.head || !state.baseCommit) return 'differs';
+  if (state.head !== info.headCommit) return 'unknown';
+  return info.forkCommit === state.baseCommit ? 'fits' : 'differs';
 }

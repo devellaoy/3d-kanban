@@ -80,7 +80,8 @@ export class ChangesView {
   private listError = '';
   private repoId = '';
   private mode: ChangesMode = 'all';
-  private live: { workerId: string; floor: string | undefined; state: ChangesState | null; release: () => void } | null = null;
+  private live: { workerId: string; floor: string | undefined; state: ChangesState | null; pending?: ChangesState; release: () => void } | null = null;
+  private rechecking = false;
   private whole = new Map<string, KanbanRepoChanges | string>();
   private commits = new Map<string, KanbanCommitList | string>();
   /** Live: how many files the worktree has uncommitted against HEAD (git status only). */
@@ -524,13 +525,42 @@ export class ChangesView {
     this.o.net.send({ t: 'changes.diff', workerId: live.workerId, path: row.path, repo: live.floor });
   }
 
-  private onMsg(msg: ServerMsg) {
+  /** Reads the repository list again for the live state waiting on it, and takes or drops that state by it. */
+  private async recheck() {
+    if (this.rechecking) return;
+    this.rechecking = true;
+    try {
+      for (;;) {
+        const live = this.live;
+        const state = live?.pending;
+        const seq = this.seq;
+        if (this.destroyed || !live || !state) return;
+        const list = await getJson<KanbanChangesList>(`${this.base()}/changes`).catch(() => null);
+        if (this.destroyed || this.live !== live) return;
+        // A Refresh, or a newer state, meanwhile: the list has to be the one read after them.
+        if (seq !== this.seq || live.pending !== state) continue;
+        if (list) this.changes = { ...list, repos: sortRepos(list.repos) };
+        live.pending = undefined;
+        return this.onMsg({ t: 'changes', state }, true);
+      }
+    } finally {
+      this.rechecking = false;
+    }
+  }
+
+  private onMsg(msg: ServerMsg, checked = false) {
     const live = this.live;
     if (this.destroyed || !live) return;
     if (msg.t === 'changes' && msg.state.workerId === live.workerId && msg.state.repo === live.floor) {
-      // The office measures a worker from the branch its floor was opened on: when that isn't this repository's
-      // default base (what Compare to's Default names, and Per commit goes by), the HTTP view is the one that is.
-      if (!liveFits(msg.state, this.info())) {
+      // Taken only when it measures from the commit the default base does (what Compare to's Default names, and
+      // Per commit goes by): else the HTTP view is the one that does. For a HEAD the repository list wasn't read
+      // for (a commit, a rebase), the list is read again first, and the last state taken stays meanwhile.
+      const fit = liveFits(msg.state, this.info());
+      if (fit === 'unknown' && !checked) {
+        live.pending = msg.state;
+        return void this.recheck();
+      }
+      if (fit !== 'fits') {
         this.unfit.add(this.repoId);
         return void this.sync();
       }
