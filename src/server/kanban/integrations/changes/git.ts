@@ -123,12 +123,14 @@ export async function listBranches(cwd: string, limit = 300): Promise<{ branches
   }
 }
 
-/** Whether two commits share history (a branch of unrelated history, such as a pages branch, has no merge base). */
-export async function related(cwd: string, a: string, b: string): Promise<boolean> {
+/** Where two commits' histories part (their merge base); none when they share no history (a pages branch, say). */
+export async function mergeBase(cwd: string, a: string, b: string): Promise<string | undefined> {
   try {
-    return (await git(cwd, ['merge-base', a, b])).code === 0;
+    const r = await git(cwd, ['merge-base', a, b]);
+    const sha = r.stdout.trim().split('\n')[0];
+    return r.code === 0 && /^[0-9a-f]{40,64}$/.test(sha) ? sha : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

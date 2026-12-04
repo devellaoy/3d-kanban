@@ -44,6 +44,8 @@ export interface KanbanRepoChangesInfo {
   /** What the change is measured against (origin/main, main, or the commit the worktree was cut from). */
   base?: string;
   baseCommit?: string;
+  /** Where the branch left its base (their merge base): the commit the change is measured from. */
+  forkCommit?: string;
   branch?: string;
   headCommit?: string;
   /** The branch asked for with `base=`, when one was. */

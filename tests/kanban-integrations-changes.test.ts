@@ -211,6 +211,12 @@ test('base= measures the change against another branch', async () => {
   assert.equal(ch.body.base, 'other');
   assert.equal(ch.body.baseChosen, 'other');
   assert.equal(ch.body.baseCommit, git(dir, 'rev-parse', 'other'));
+  // Where feature left `other` (its first commit), not other's tip: what the change is measured from.
+  assert.equal(ch.body.forkCommit, git(dir, 'merge-base', 'other', 'feature'));
+  assert.notEqual(ch.body.forkCommit, ch.body.baseCommit);
+  // The list names the default base's: the view matches a live checkout's base against it.
+  const listed = await get<KanbanChangesList>(plugin, `${q}/changes`);
+  assert.equal(listed.body.repos[0].forkCommit, git(dir, 'rev-parse', 'main'));
   assert.deepEqual(ch.body.files.map((f) => f.path), ['b.txt']);
   const cs = await get<KanbanCommitList>(plugin, `${q}/commits?repo=proj&base=other`);
   assert.deepEqual(cs.body.commits.map((c) => c.subject), ['second change']);

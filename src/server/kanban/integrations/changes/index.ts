@@ -28,7 +28,7 @@ import { PROJECT_ID_RE, REPO_ID_RE } from '../../../../shared/kanban/protocol.js
 import { repoFloorId } from '../../projects.js';
 import { BRANCH_RE } from '../../repos-file.js';
 import { sendJson } from '../util.js';
-import { HASH_RE, REF_RE, branchOf, commitDiff, commitOf, commitsIn, diffRange, firstCommit, listBranches, originHead, related, uncommittedCount, workingTree } from './git.js';
+import { HASH_RE, REF_RE, branchOf, commitDiff, commitOf, commitsIn, diffRange, firstCommit, listBranches, mergeBase, originHead, uncommittedCount, workingTree } from './git.js';
 import { worktreeDir } from '../../../worktree-home.js';
 
 const ROUTE_RE = /^\/api\/kanban\/tasks\/(\d{1,12})\/(changes|commits|commit|uncommitted|branches)$/;
@@ -76,8 +76,9 @@ async function withChosen(info: KanbanRepoChangesInfo, dir: string, headSha: str
   if (!b) return { info: { ...withHead, error: `The branch ${chosen} isn't in ${repo.name}'s checkout (or on its origin)` }, dir, headSha, worktree };
   const label = b.ref.startsWith('refs/remotes/') ? `origin/${chosen}` : chosen;
   // Nothing to measure from: a diff would fail, and its commits would be the branch's whole history.
-  if (!(await related(dir, b.sha, headSha))) return { info: { ...withHead, error: `${label} shares no history with ${info.branch ?? 'the task’s branch'}, so there is nothing to compare` }, dir, headSha, worktree };
-  return { info: { ...withHead, base: label, baseCommit: b.sha }, dir, baseSha: b.sha, headSha, worktree };
+  const fork = await mergeBase(dir, b.sha, headSha);
+  if (!fork) return { info: { ...withHead, error: `${label} shares no history with ${info.branch ?? 'the task’s branch'}, so there is nothing to compare` }, dir, headSha, worktree };
+  return { info: { ...withHead, base: label, baseCommit: b.sha, forkCommit: fork }, dir, baseSha: b.sha, headSha, worktree };
 }
 
 /** Works out where `repo`'s change is and what it's measured against. */
@@ -93,7 +94,8 @@ export async function locate(ctx: KanbanContext, task: KanbanTask, repo: Project
     if (chosen) return withChosen(info, wt.dir, headSha, chosen, repo, true);
     const baseBranch = repo.baseBranch ?? wt.from ?? (await originHead(wt.dir));
     const b = await firstCommit(wt.dir, [baseBranch && `origin/${baseBranch}`, baseBranch, wt.base]);
-    return { info: { ...info, headCommit: headSha, ...(b ? { base: b.ref === wt.base ? b.ref.slice(0, 12) : b.ref, baseCommit: b.sha } : { error: 'Its base branch is unknown' }) }, dir: wt.dir, baseSha: b?.sha, headSha, worktree: true };
+    const fork = b && (await mergeBase(wt.dir, b.sha, headSha));
+    return { info: { ...info, headCommit: headSha, ...(b ? { base: b.ref === wt.base ? b.ref.slice(0, 12) : b.ref, baseCommit: b.sha, ...(fork ? { forkCommit: fork } : {}) } : { error: 'Its base branch is unknown' }) }, dir: wt.dir, baseSha: b?.sha, headSha, worktree: true };
   }
   const dir = repo.dir;
   if (!existsSync(dir)) return { info: { ...base, error: `${dir} isn't there` }, worktree: false };
@@ -107,7 +109,8 @@ export async function locate(ctx: KanbanContext, task: KanbanTask, repo: Project
   const baseBranch = repo.baseBranch ?? (await originHead(dir)) ?? (await branchOf(dir));
   const b = await firstCommit(dir, [baseBranch && `origin/${baseBranch}`, baseBranch]);
   if (!b) return { info: { ...info, headCommit: head.sha, error: 'Its base branch is unknown' }, dir, headSha: head.sha, worktree: false };
-  return { info: { ...info, headCommit: head.sha, base: b.ref, baseCommit: b.sha }, dir, baseSha: b.sha, headSha: head.sha, worktree: false };
+  const fork = await mergeBase(dir, b.sha, head.sha);
+  return { info: { ...info, headCommit: head.sha, base: b.ref, baseCommit: b.sha, ...(fork ? { forkCommit: fork } : {}) }, dir, baseSha: b.sha, headSha: head.sha, worktree: false };
 }
 
 export function createChangesPlugin(ctx: KanbanContext, opts: ChangesOptions = {}): KanbanPlugin {
