@@ -28,6 +28,8 @@ export function commentDrafts() {
   return {
     keep: (id: string, text: string) => void (text.trim() ? held.set(id, text) : held.delete(id)),
     of: (id: string) => held.get(id) ?? '',
+    /** A comment was posted: its draft goes, unless a newer one was typed meanwhile. */
+    sent: (id: string, text: string) => void (held.get(id)?.trim() === text.trim() && held.delete(id)),
   };
 }
 

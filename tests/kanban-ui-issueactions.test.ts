@@ -120,4 +120,11 @@ test('a comment being written is kept per task and issue, and an emptied box kee
   // Sent (the box is empty when its issue is left): nothing comes back.
   drafts.keep('7\ndemo\nUYT-1', '  ');
   assert.equal(drafts.of('7\ndemo\nUYT-1'), '');
+  // Sent after its issue was left: the kept draft goes only when it is what was sent.
+  drafts.keep('7\ndemo\nUYT-1', 'sent text ');
+  drafts.sent('7\ndemo\nUYT-1', 'sent text');
+  assert.equal(drafts.of('7\ndemo\nUYT-1'), '');
+  drafts.keep('7\ndemo\nUYT-2', 'newer draft');
+  drafts.sent('7\ndemo\nUYT-2', 'another');
+  assert.equal(drafts.of('7\ndemo\nUYT-2'), 'newer draft', 'a newer draft stays');
 });

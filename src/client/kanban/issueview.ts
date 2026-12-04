@@ -40,7 +40,7 @@ export const issueMeta = (it: Pick<NormalizedIssue, 'source' | 'updatedAt'>): st
  * assignee actions and the details (epic, labels, source, task) in `rail`; the window's header shows
  * the key, the status and the source.
  */
-export function issueView(api: KanbanApi, projectId: string, first: NormalizedIssue, openTask: (id: number) => void, opts: { reload?: () => Promise<NormalizedIssue | undefined>; title?: boolean; whole?: boolean; split?: boolean } = {}): IssueView {
+export function issueView(api: KanbanApi, projectId: string, first: NormalizedIssue, openTask: (id: number) => void, opts: { reload?: () => Promise<NormalizedIssue | undefined>; title?: boolean; whole?: boolean; split?: boolean; onCommentSent?: (text: string) => void } = {}): IssueView {
   let it = first;
   // Whether the body held was read whole; one that came with a reload was read on its own, so it is.
   let whole = opts.whole ?? (!!opts.reload || first.body.length < LIST_BODY);
@@ -65,8 +65,8 @@ export function issueView(api: KanbanApi, projectId: string, first: NormalizedIs
   const onChanged = () => void reload();
   // In a window the status and the assignee go to the rail, and the comments stay under the description.
   const panels = opts.split
-    ? [issueActions(api, projectId, actionIssue(it), { sections: ['status', 'assignee'], openTask, onChanged }), issueActions(api, projectId, actionIssue(it), { sections: ['comments'], openTask, onChanged })]
-    : [issueActions(api, projectId, actionIssue(it), { openTask, onChanged })];
+    ? [issueActions(api, projectId, actionIssue(it), { sections: ['status', 'assignee'], openTask, onChanged }), issueActions(api, projectId, actionIssue(it), { sections: ['comments'], openTask, onChanged, onCommentSent: opts.onCommentSent })]
+    : [issueActions(api, projectId, actionIssue(it), { openTask, onChanged, onCommentSent: opts.onCommentSent })];
   // A Jira issue's sub-tasks, between the description and the comments (issuechildren.ts).
   const children = issueChildren(api, projectId, it, { openTask });
   const url = safeUrl(it.url);

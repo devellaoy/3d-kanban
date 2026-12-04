@@ -174,7 +174,7 @@ test('a task with two work items: each is linked and completed once', async () =
   assert.deepEqual(workItemsFor({ host: 'azure', owner: 'contoso', name: 'Web' } as never, ['ab:contoso/Web#42', 'ab:contoso/Web#43'], ''), [42, 43]);
 });
 
-test('work items with the same number in different organizations are each completed once; an old event with only the id still counts', async () => {
+test('work items with the same number in different organizations are each completed once; an old event with only the id blocks none of them', async () => {
   const ctx = azureProject();
   const FAB = 'azure:fabrikam/Web/api';
   const FAB_PR = 'https://dev.azure.com/fabrikam/Web/_git/api/pullrequest/9';
@@ -193,12 +193,19 @@ test('work items with the same number in different organizations are each comple
   assert.deepEqual(completed.sort(), ['contoso/Web#42', 'fabrikam/Web#42']);
   await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
   assert.equal(completed.length, 2, 'not again after a restart');
-  // An event written before the organization was recorded (only `id`) still counts for an item with that number.
-  const old = ctx.repo.createTask({ project: 'web', title: 'B', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', ticket: 'ab:contoso/Web#42' });
+  // An event written before the organization was recorded (only `id`) is the item's when the task has one #42 ...
+  const single = ctx.repo.createTask({ project: 'web', title: 'S', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', ticket: 'ab:contoso/Web#42' });
+  ctx.repo.upsertPrLink(single.id, { repoId: 'web', repo: AZ, number: 7, url: AZ_PR(7), state: 'MERGED' });
+  ctx.repo.appendEvent(single.id, COMPLETED_EVENT, { id: 42, state: 'Closed' });
+  await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
+  assert.equal(completed.length, 2, 'a task completed before the upgrade is not completed again');
+  // ... and no organization's when it has two: it blocks neither.
+  const old = ctx.repo.createTask({ project: 'web', title: 'B', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 't', tickets: [{ key: 'ab:contoso/Web#42' }, { key: 'ab:fabrikam/Web#42' }] });
   ctx.repo.upsertPrLink(old.id, { repoId: 'web', repo: AZ, number: 7, url: AZ_PR(7), state: 'MERGED' });
+  ctx.repo.upsertPrLink(old.id, { repoId: 'web', repo: FAB, number: 9, url: FAB_PR, state: 'MERGED' });
   ctx.repo.appendEvent(old.id, COMPLETED_EVENT, { id: 42, state: 'Closed' });
   await checkWorkItems(ctx, 'web', merged, workItemMarks(), deps);
-  assert.equal(completed.length, 2, 'the old event stands for the item');
+  assert.deepEqual(completed.slice(2).sort(), ['contoso/Web#42', 'fabrikam/Web#42'], "the other organization's item is completed too (an already completed one is harmless to ask again)");
 });
 
 test("prompts: a note on office-pr only for repositories elsewhere, and the work item's AB# line", () => {

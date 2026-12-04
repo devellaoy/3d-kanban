@@ -321,34 +321,36 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
     const more = (opts.task?.tickets ?? opts.input?.tickets ?? []).map((t) => t.key);
     if (tooManyTickets([{ key }, ...more.map((k) => ({ key: k }))])) return TOO_MANY_TICKETS;
     // Any of the request's issues may have its task already (the primary looked up first); only a hit on the primary may start it.
-    let existing: KanbanTask | undefined;
-    let onPrimary = true;
-    for (const [i, k] of [key, ...more].entries()) {
-      existing = ctx.repo.findTaskByTicket(project, k);
-      if (existing) { onPrimary = i === 0; break; }
-    }
-    if (existing && opts.task) return { result: { taskId: existing.id, existed: true } };
-    if (existing) {
-      // Made before (on the kanban, or a start that failed): one in To do starts now, at the desk asked for; any other (running, done, archived) is only named.
-      if (!opts.start || !onPrimary || existing.status !== 'todo') {
-        return { result: { taskId: existing.id, existed: true } };
+    // Not async: the lookup and what follows it must not give another request a turn in between.
+    const answerExisting = (): { result: IssueTaskResult } | Promise<{ result: IssueTaskResult }> | undefined => {
+      let existing: KanbanTask | undefined;
+      let onPrimary = true;
+      for (const [i, k] of [key, ...more].entries()) {
+        existing = ctx.repo.findTaskByTicket(project, k);
+        if (existing) { onPrimary = i === 0; break; }
       }
-      const err = await ctx.engine.start(existing.id, who, startOpts);
-      ctx.taskChanged(existing.id);
-      wallChanged(project);
-      const failed = typeof err === 'string' && err;
-      const r: IssueTaskResult = { taskId: existing.id, existed: true, ...(failed ? { startError: failed } : { started: true }) };
+      if (!existing) return undefined;
+      const id = existing.id;
+      // Made before (on the kanban, or a start that failed): one in To do starts now, at the desk asked for; any other (running, done, archived) is only named.
+      if (opts.task || !opts.start || !onPrimary || existing.status !== 'todo') return { result: { taskId: id, existed: true } };
       // Its issue is taken by the engine's start hook (taskStarted), as for any task that starts.
-      return { result: r };
-    }
+      return ctx.engine.start(id, who, startOpts).then((err) => {
+        ctx.taskChanged(id);
+        wallChanged(project);
+        const failed = typeof err === 'string' && err;
+        return { result: { taskId: id, existed: true, ...(failed ? { startError: failed } : { started: true }) } };
+      });
+    };
+    const found = answerExisting();
+    if (found) return found;
     let issue = find(project, key) ?? (await browsing.load(project, key));
     if (!issue && opts.refresh !== false) issue = (await refresh(project)).items.find((i) => i.key === key);
     if (!issue) return `${key} isn't among the project's issues (any more)`;
+    // The lookup above awaited: someone may have made one of the issues' tasks meanwhile (createBoardTask is synchronous up to creating it).
+    const raced = answerExisting();
+    if (raced) return raced;
     if (opts.task) {
       const form = opts.task;
-      // The lookup above awaited: someone may have made this issue's task meanwhile (createBoardTask is synchronous up to creating it).
-      const raced = ctx.repo.findTaskByTicket(project, issue.key);
-      if (raced) return { result: { taskId: raced.id, existed: true } };
       const note = form.description?.trim().slice(0, KANBAN_LIMITS.description);
       const description = (note ? `${note}\n\n${issueDescription(issue)}` : issueDescription(issue)).slice(0, KANBAN_LIMITS.description);
       const made = await createBoardTask(

@@ -357,7 +357,13 @@ test('a task made or edited to link more than 20 distinct issues is refused', as
   assert.equal(typeof ok, 'object');
   const task = (ok as { task: KanbanTask }).task;
   assert.equal(task.tickets!.length, 20);
-  assert.equal(taskUpdateFrom(ctx, task, { ticket: 'NEW-1' }), 'A task links to 20 issues at most');
+  // A new primary replaces the old one, so a full list stays at 20: the new key in front, the other 19 kept.
+  const up = taskUpdateFrom(ctx, task, { ticket: 'NEW-1' });
+  assert.equal(typeof up, 'object');
+  const stored = ctx.repo.updateTask(task.id, up as never)!.tickets!.map((x) => x.key);
+  assert.equal(stored.length, 20);
+  assert.equal(stored[0], 'NEW-1');
+  assert.ok(stored.slice(1).every((k, i) => k === `K-${i + 1}`), 'the other 19 stay');
   assert.equal(typeof taskUpdateFrom(ctx, task, { ticket: 'K-3' }), 'object', 'a key it has already is no new issue');
 });
 
@@ -375,6 +381,22 @@ test('creating a task from an issue answers the task that has it as its second i
   await create(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: 'gh:o/app#2' } as never);
   assert.deepEqual(c.got.at(-1), { t: 'kanban.ok', taskId: id, existed: true });
   assert.equal(ctx.repo.listTasks('app').length, 1);
+});
+
+test('a request that awaits the issue answers the task another request made for its additional issue meanwhile', async () => {
+  const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
+  ctx.settings.setProject('app', { issueSources: [{ id: 's', kind: 'github-repo', repos: ['o/app'], filters: {} }] as IssueSourceConfig[] });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const issues = createIssues(ctx, { gh: async (args) => (await gate, ghList('o/app', Number(/#?(\d+)$/.exec(args.join(' '))?.[1] ?? 1))) });
+  const c = client();
+  const first = issues.plugin.ws!['kanban.issues.createTask']!(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: 'gh:o/app#1', task: { tickets: [{ key: 'gh:o/app#2' }] } } as never);
+  // While the first awaits its fetch, another request makes the task of its additional issue.
+  const other = await createIntegrationTask(ctx, { project: 'app', title: 'B', description: '', ticket: 'gh:o/app#2' }, WHO);
+  release();
+  await first;
+  assert.deepEqual(c.got.at(-1), { t: 'kanban.ok', taskId: other.task.id, existed: true });
+  assert.equal(ctx.repo.listTasks('app').length, 1, 'no second task for the issue');
 });
 
 test('the board is built once until its cards may change, and follows tasks made, retitled or deleted', async (t) => {

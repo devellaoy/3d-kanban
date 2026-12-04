@@ -26,6 +26,8 @@ export interface IssueActionsOpts {
   sections?: readonly IssueSection[];
   /** Where a #123 in a comment goes. */
   openTask?: (id: number) => void;
+  /** The comment text that was posted. */
+  onCommentSent?: (text: string) => void;
   /** After a change made from here went through (`moved`: the status choice it took). */
   onChanged?: (what: 'status' | 'assignee' | 'comment', moved?: IssueTransition) => void;
 }
@@ -232,6 +234,7 @@ export function issueActions(api: KanbanApi, project: string, first: ActionIssue
       ta.disabled = false;
       if (!ok) return ta.focus();
       ta.value = '';
+      opts.onCommentSent?.(text);
       opts.onChanged?.('comment');
       load();
     };

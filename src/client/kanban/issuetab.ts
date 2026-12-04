@@ -98,7 +98,7 @@ export function mountIssueTab(api: KanbanApi, openTask: (id: number) => void): {
         if (!issue || !current(k)) return;
         const refresh = btn('Refresh', { icon: 'refresh-cw', size: 'sm', attrs: { title: 'Read the issue from its source again', 'data-focus': 'issue-refresh' } });
         const reload = () => load(project, ticket, true);
-        view = issueView(api, project, issue, openTask, { reload, title: true, whole: true });
+        view = issueView(api, project, issue, openTask, { reload, title: true, whole: true, onCommentSent: (text) => drafts.sent(id, text) });
         shownId = id;
         const box = commentBox();
         if (box) box.value = drafts.of(id);
