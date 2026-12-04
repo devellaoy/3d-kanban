@@ -139,7 +139,7 @@ window changes the status (the work item type's own states), comments and the as
 The source reads with the office's Azure DevOps token for that organisation (an admin sets it); a card's actions use yours, else the office's.
 
 **Closing it on merge.** A task whose ticket is a work item (made from an Azure Boards card, or
-`office-tasks create --ticket ab:org/project#123`):
+`office-tasks create --ticket ab:org/project#123`; a task can link several, and each Azure Boards item gets its own `AB#n` line and is completed on its own when its pull request merges):
 
 1. The *Open pull requests* prompt asks for `AB#123` in the description of each pull request on Azure
    DevOps (the *Pull requests · linking the work item* prompt).

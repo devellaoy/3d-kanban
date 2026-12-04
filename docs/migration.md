@@ -81,7 +81,7 @@ on this machine.
 | `done` | `done` |
 | `history` | `archived` |
 | `agentTool` claude / codex | the same; `copilot` (or none) becomes the office's default tool, counted in the report |
-| `ticketId`, `taskType`, `usePlan`, `review`, `model`, `effort`, `summary`, `branchName` | the task's ticket, type, plan and review switches, model, effort, summary, branch |
+| `ticketId`, `taskType`, `usePlan`, `review`, `model`, `effort`, `summary`, `branchName` | the task's ticket (its primary issue; a task can link several, the rest are not part of this API), type, plan and review switches, model, effort, summary, branch |
 | `worktreePath`, `sessionId` | noted in a system comment on the task, for reference; they aren't used |
 
 Runtime state (`runStatus`, pids, worktree slots, retries, pending resumes) is reset.
@@ -137,7 +137,7 @@ the `kanban-task-refs` skill and scripts written for ai-kanban keep working:
   and never includes a terminal.
 - A minimal `/api/v1`: `GET /api/v1/projects`, `GET /api/v1/tasks?ticketId=&q=&status=&projectId=&scope=&limit=&offset=`,
   `GET /api/v1/tasks/:id`, `POST /api/v1/tasks` (`{title, description, projectId, ticketId?, start?, taskType?, usePlan?}`,
-  idempotent on `ticketId` within the project) and `POST /api/v1/tasks/:id/start`. Loopback only;
+  idempotent on `ticketId` within the project; `ticketId` matches any issue a task links to, and a task answers `ticketId` (the primary) and `ticketIds` (all)) and `POST /api/v1/tasks/:id/start`. Loopback only;
   once an API key is set in ⚙️ Settings → Kanban (only its sha256 is kept), every request must
   send it as `Authorization: Bearer <key>` or `X-API-Key: <key>`. `projectId` is a floor id.
 - **Starting a task needs an API key.** Without one, `POST /api/v1/tasks {start: true}` and

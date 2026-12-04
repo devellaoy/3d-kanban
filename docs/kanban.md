@@ -22,12 +22,12 @@ walk up to its desk in the 3D office.
 Signed out, `/kanban` sends you to the sign-in page and back.
 
 The top bar has the **Kanban** name, the project picker (or **All projects**), a search box (`#12`, words, a
-ticket id, a repository; **/** focuses it), the counts (tasks on the board, how many are running, how many
+ticket id (any of a task's issues), a repository; **/** focuses it), the counts (tasks on the board, how many are running, how many
 **need you**, how many are **to review**), **Issues**, **Pull requests** (the office's pull requests board for the
 picked project's floor; under **All projects** the board of the floor this page is on, named in a note as it
 opens) and **New task** (**N**). Under it is the filter row: **Filter** with a chip each for the repository
 (only when the project has more than one), the state (running / needs you / waiting to retry / has a PR),
-the agent and the ticket (with a ticket or without); a chip with a value picked is tinted, and **Clear** appears
+the agent and the ticket (with a ticket or without; a ticket picked matches a task that has it among its issues); a chip with a value picked is tinted, and **Clear** appears
 while any filter or the search is set. On the right of that row are **Archive** (shows archived tasks as a
 column), **3D office** (back to the 3D office, on the floor of the project you're looking at) and the
 **Settings** button (the office's own window, as in the 3D office). Keys: see [Controls](controls.md#in-the-kanban-view).
@@ -121,16 +121,15 @@ Every multi-line text box has an **Expand** button in its top right corner while
 
 - **What**: description (Markdown; paste, drop or **Attach** screenshots and files,
   up to 20 files of 20 MB each: each goes in where the cursor is, as a placeholder while it uploads and
-  then its link, a picture shown in place), ticket (`UYT-1415`, `gh:owner/repo#12`) and ticket link.
+  then its link, a picture shown in place) and the task's **issues**: a list, in place of one ticket and one ticket link, of the issues it links (`UYT-1415`, `gh:owner/repo#12`, each with an optional link; up to 20, the first is the primary one).
   There is no title to type: it is the description's first line (at most 120 characters; a line that
   is only a pasted picture or file link is skipped), as for a hire in the office. Editing a task
   shows its title, which can be changed there.
 - **Select issue** opens the project's issues (the same list as **Issues**, with its search,
-  filters and **Browse all**) to pick the one the task is about. An issue that already has a task
-  can't be picked. The pick fills the ticket and its link, and the task is then made the way
+  filters and **Browse all**) to pick the issues the task is about; each pick is added to the list. An issue that already has a task
+  (as any of its issues) can't be picked. The first issue picked makes the task the way
   **Create task** makes one: its title is the issue's, its description is what you wrote followed
-  by the issue's text and link, there is one task per issue, and the issue is taken as for any task
-  made from one. The clear button on the pick removes it; a ticket typed by hand is stored as typed.
+  by the issue's text and link, and the issue is taken as for any task made from one; the other issues are linked to it as they are on the Issue tab (a task has one task per issue: an issue is never made into a task twice). A clear button on an issue removes it from the list; an issue typed by hand is stored as typed.
   When the description is still empty at the pick, Claude (the default model of
   the kanban's Settings, on your own Claude sign-in, with no tools) writes a short task prompt
   from the issue into it (2 to 5 sentences: what is to be achieved and where the scope ends, not the
@@ -551,7 +550,7 @@ the Pull requests tab. Its tabs:
   countdown, or **Open the plan** when the plan waits for approval; for a task on hold, why and until
   when), then the description, the acceptance criteria as a list, **Reports** (an investigation's report
   files: shown in place, Markdown rendered, or downloaded) and attachments. Beside it is the **Details**
-  rail: project, repositories, ticket, type, agent, plan, review rounds, UI testing (on or off, as it applies to the task), branch, workspace and tags, then
+  rail: project, repositories, issues (every linked one, the primary first), type, agent, plan, review rounds, UI testing (on or off, as it applies to the task), branch, workspace and tags, then
   who made it and when, since when it waits and the queued comments (under 900 px of width the rail
   drops under the content). **Change the agent** in the rail picks the task's agent, model and effort
   whenever nothing runs; the office may refuse it (the reason shows as a message). The next phase runs
@@ -616,19 +615,18 @@ the Pull requests tab. Its tabs:
   and a merged or closed PR from the task's branch that is older than the task (a branch like staging
   has many), and a PR on a branch another task uses too (it may be theirs). A window titled with the task's number (and its title below) lists them with their state and branch, you tick the ones that are this task's and
   press **Link selected**; one go links 20 at most (the window counts when there are more, and the rest wait for another search). A repository that couldn't be searched, a half of a search that failed (the task's branch list: one outside the newest 100 may be missing; the newest-100 list: ticket matches may be missing), or a PR it left out, is told in a message. If the task view was closed or another task opened before the answer came, no window opens over it: a message naming the task says to use Find PRs again from its PRs tab.
-- **Issue**: the issue the task's ticket names (a Jira key, `gh:owner/repo#12`), as the issue window
+- **Issue**: the issues the task links to (Jira keys, `gh:owner/repo#12`, up to 20; the first is the primary one, marked), as a row of chips with the selected one shown below as the issue window
   shows it: the title, the text, a Jira issue's sub-tasks, status, assignee and comments, with the same actions (see *Working on an issue*)
-  and a **Refresh** that reads it from the source again. A task without a ticket says so; an issue
+  and a **Refresh** that reads it from the source again. A task without an issue says so; an issue
   the sources can't find or you can't read shows the ticket, the reason and **Retry**. The tab
-  is also where the task's issue is set or changed, at any status but the archive (so after the task
-  has started too): **Link an issue** / **Change issue** picks one from the project's issues
-  (the picker of the new-task form; an issue that already has a task can't be picked),
-  **Type a key** takes a key and an optional link typed by hand (for a project without an issue
-  source, or an issue that isn't on the list; a link left empty clears the old one), and **Unlink**
-  takes the issue off the task after a confirmation. Only the task's ticket and its link change: the
+  is also where the task's issues are set or changed, at any status but the archive (so after the task
+  has started too): **Add issue** picks one from the project's issues
+  (the picker of the new-task form; an issue that has another task can't be picked),
+  **Type a key** adds a key and an optional link typed by hand (for a project without an issue
+  source, or an issue that isn't on the list), the ✕ on a chip unlinks that issue after a confirmation, and **Make primary** moves the selected one to the front (the primary is the one the branch name, the card, `OFFICE_TASK_TICKET` and `/api/v1` `ticketId` use). Only the task's list of issues changes: the
   task's title and text stay, and nothing is done to either issue at its source. The one change that reaches
-  GitHub is the closing line of the task's PR: `Closes #8` is added for the new issue, and the line the office
-  itself added for the old one is taken out (see *Closing the issue*). The tab is in the
+  GitHub is the closing line of the task's PR: `Closes #8` is added for each GitHub issue linked, and the line the office
+  itself added for an issue taken off is taken out (see *Closing the issue*). The tab is in the
   embedded task window too (the 3D office's as well), and `&tab=issue` opens it.
 
 The panel is the **shared task view** (`src/client/kanban/taskview.ts`, with its panes in `task*.ts`), which the 3D office uses too
@@ -704,7 +702,7 @@ the repository, so a changed `origin` (say `git remote set-url` in a worktree, w
 Saving the form keeps the field empty; type an `owner/name` to pin one.
 
 A task gets a worktree of each git repository it works in, all on the same branch (named by the
-project's *Branch naming* instructions, else `kanban/<ticket or task id>-<slug>`; with a public language set the default prompt also asks for the slug in that language, and a rewrite of the *Branch naming* prompt can use `{{slugNote}}` for that line, which is empty otherwise and then leaves no blank line). A *folder*
+project's *Branch naming* instructions, else `kanban/<primary ticket or task id>-<slug>`; with a public language set the default prompt also asks for the slug in that language, and a rewrite of the *Branch naming* prompt can use `{{slugNote}}` for that line, which is empty otherwise and then leaves no blank line). A *folder*
 repository has no worktree: the agent works in the folder itself. The same page has the project's
 general, testing and pull-request review instructions, *tasks at once*, and the project's own
 plan approval, implementation mode and review settings.
@@ -749,12 +747,12 @@ floor; a visitor always sees every PR.
 Settings → **Projects** → **Issue sources**, per project: **GitHub repositories**, a **GitHub project** (Projects
 v2), **Jira** or **Azure Boards**, up to 10 per project. **Issues** on the board lists them (search, and filter by
 source, status, label and assignee); **Create task** makes a task in To do from one (title, body
-plus a *Source:* link, the ticket key and link); an open GitHub issue nobody has is assigned to you then (as taking a card does), but only under your own GitHub sign-in; without one, or with an assignee already, it is left alone. An issue already made into a task shows its number
+plus a *Source:* link, the ticket key and link); an issue counts as having a task whichever place it has among the task's issues; an open GitHub issue nobody has is assigned to you then (as taking a card does), but only under your own GitHub sign-in; without one, or with an assignee already, it is left alone. An issue already made into a task shows its number
 instead, and is never made twice.
 
 A Jira issue in the list carries its type and its parent. **Issues** shows the type as a chip, puts a sub-task under its parent, and, when the parent is not in the list, shows it as a dimmed header line for the sub-tasks; GitHub and Azure Boards rows are not grouped. The list asks Jira for no more than before: the parent's title and type come with each sub-task.
 
-**Starting a task from an issue**, from anywhere (the issue window, the board, the API, `office-tasks`, the queue, taking a card at a desk), takes the issue: it is assigned to the person who started it and moved to **In progress** on the project's GitHub Project boards that are issue sources (the board's own Status field). The option is found by name: *In progress*, *In-progress*, *Doing*, *Started*, *Working*, *WIP*, *Ongoing*, *Käynnissä* or *Työn alla*; an item already on it, or past it (Review, Done), is not moved, and a board without such an option gives a warning. Moving a Status needs `gh auth refresh -s project` on the machine whose sign-in is used. Whose gh does it: the person's own GitHub sign-in assigns and moves the Status. Someone with no account (the shared password), or whose gh is the office's by an admin's choice, has the office's gh as theirs: the Status moves under it (and a queue task or a card at a desk assigns under it too), but a kanban task is never assigned under the office's gh. Someone with an account but no GitHub sign-in gets neither: nobody is assigned, the Status does not move, and a warning says why (the Status is a write to GitHub like the assignment, so the office's shared gh is never lent to them). This holds for starting a kanban task (the issue window, the board, the API, `office-tasks`), a queue task, a card taken at a desk and a worker hired for an issue by another agent (`office-workers hire --issue`, `hire_worker`). A pull request, or an issue that is closed on GitHub now (asked fresh, not from the cached list), is left alone: nobody is assigned and no Status moves. A failed assignment doesn't stop the Status move (both are reported), and a GitHub Project draft only has its Status moved. A task made without starting only assigns.
+**Starting a task from an issue**, from anywhere (the issue window, the board, the API, `office-tasks`, the queue, taking a card at a desk), takes the issue (a started kanban task takes every issue it links, each assigned and moved on its own): it is assigned to the person who started it and moved to **In progress** on the project's GitHub Project boards that are issue sources (the board's own Status field). The option is found by name: *In progress*, *In-progress*, *Doing*, *Started*, *Working*, *WIP*, *Ongoing*, *Käynnissä* or *Työn alla*; an item already on it, or past it (Review, Done), is not moved, and a board without such an option gives a warning. Moving a Status needs `gh auth refresh -s project` on the machine whose sign-in is used. Whose gh does it: the person's own GitHub sign-in assigns and moves the Status. Someone with no account (the shared password), or whose gh is the office's by an admin's choice, has the office's gh as theirs: the Status moves under it (and a queue task or a card at a desk assigns under it too), but a kanban task is never assigned under the office's gh. Someone with an account but no GitHub sign-in gets neither: nobody is assigned, the Status does not move, and a warning says why (the Status is a write to GitHub like the assignment, so the office's shared gh is never lent to them). This holds for starting a kanban task (the issue window, the board, the API, `office-tasks`), a queue task, a card taken at a desk and a worker hired for an issue by another agent (`office-workers hire --issue`, `hire_worker`). A pull request, or an issue that is closed on GitHub now (asked fresh, not from the cached list), is left alone: nobody is assigned and no Status moves. A failed assignment doesn't stop the Status move (both are reported), and a GitHub Project draft only has its Status moved. A task made without starting only assigns.
 
 | Source | Filters | Needs |
 |---|---|---|
@@ -942,7 +940,7 @@ it is as private as the user's profile folder.
 
 | Variable | Meaning |
 |---|---|
-| `OFFICE_TASK_ID`, `OFFICE_TASK_TICKET`, `OFFICE_TASK_KEY` | The task's number, its ticket (empty when none) and the key to use in database and prefix names, unique to the task: the ticket lower-cased with only `a-z0-9_` and clipped to 20 characters, then `_` and the task number (`UYT-1415` of task 535 is `uyt_1415_535`), or the task number alone when there is no ticket. The key is fixed when the task's environment is made and stays until the environment is removed, whatever the ticket is changed to meanwhile. |
+| `OFFICE_TASK_ID`, `OFFICE_TASK_TICKET`, `OFFICE_TASK_TICKETS`, `OFFICE_TASK_KEY` | The task's number, its primary ticket (empty when none), all its tickets (a comma separated list, the primary first) and the key to use in database and prefix names, unique to the task: the primary ticket lower-cased with only `a-z0-9_` and clipped to 20 characters, then `_` and the task number (`UYT-1415` of task 535 is `uyt_1415_535`), or the task number alone when there is no ticket. The key is fixed when the task's environment is made and stays until the environment is removed, whatever the tickets are changed to meanwhile. |
 | `OFFICE_ENV_SLOT` | The task's "worktree number" N from 1 to 99: the smallest one no existing task environment has, kept until its cleanup. Ports are the default plus 100 x N. |
 | `OFFICE_PROJECT_ID`, `OFFICE_TASK_BRANCH`, `OFFICE_TASK_PHASE` | The project, the task's branch and its phase. |
 | `OFFICE_WORKSPACE_DIR` | The folder the script runs in: the worktree, or the folder that holds the worktrees of a task in several repositories. For an agent's call it is **the calling agent's worktree** (a pull-request reviewer's or tester's, which isn't the task's), for a button the task's workspace. |
@@ -1008,8 +1006,8 @@ A setup or an app is not started when its folder (the worktree) isn't there; onl
   branch other than the repository's default branch, it still adds the line but warns once, because GitHub closes an
   issue only when the PR reaches the default branch. When the task's issue is changed or unlinked, the line the office itself added for the old issue is taken out of the PR
   (that exact line, also from a done task's open PR), so merging does not close the old issue. A closing line the author or the
-  agent wrote is never edited: if the PR still closes the old issue, one status comment on the task says so. Jira tickets and GitHub project drafts have no such line. An Azure
-  Boards work item is linked with `AB#123` and completed by the office when its pull request merges ([hosting](hosting.md#azure-boards)).
+  agent wrote is never edited: if the PR still closes the old issue, one status comment on the task says so. Every GitHub issue of a task has its own `Closes` line (the pull request prompt gets one line per issue), and the line the office added for an issue that is taken off the task is removed. Jira tickets and GitHub project drafts have no such line. An Azure
+  Boards work item is linked with `AB#123`, each work item of a task on its own, and completed by the office when its pull request merges (tracked per work item; [hosting](hosting.md#azure-boards)).
 - **Screenshots**: a task's before and after images (see [UI testing](#ui-testing)) go into the description of its pull
   requests. The office does it, not the agent: when the board refreshes and a task whose PRs the office opened
   (**Create PRs**) has images, no run going and an open or draft PR on GitHub from its own branch, the office uploads
@@ -1122,7 +1120,7 @@ Every prompt the kanban sends is editable: plan, replan, branch naming, checkout
 implement (folder project), investigate, review, next review round, fix, comment, acceptance
 criteria, the task prompt drafted from an issue, open PRs, fix PRs, review PRs together (and its combine, the test before it, the block that gives the reviewers its report and pictures, and the block that tells them to put its findings among the others), the review panel of several PRs (the meeting form's brief), carry on, language (used only while no language is set in Settings, see [Languages](agents.md#languages)), reading other tasks
 and handoff, and the smaller texts they're built from (Continue without answers, what the user said
-since, the ticket line and its note on reading a Jira ticket, attached files, the project's instructions and their parts, the referenced
+since, the ticket lines and their note on reading a Jira ticket, attached files, the project's instructions and their parts, the referenced
 tasks file, the accepted plan (as a file reference, and as text), the reviewer's conversation (as a file reference, and as text) and the implementer's summary, what the task did, and the handoff's summary and comments). Each lists
 its `{{placeholders}}`. The instructions come as a block (*Project's instructions*) of one part per file: *general*, *testing* and *a repository's*, each with a file form (the one used) and a text form (only when the file could not be written). A rewritten prompt that has no `{{instructions}}` gets the block at its end, as it does with `{{uiTesting}}`. `{{plan}}` is a reference to the file that holds the accepted plan (the plan's text itself only where that file could not be written), empty for a task without a plan. The review prompts carry `{{history}}`, the reference to the task's conversation file with the rule for reading it (the text form, capped at the newest 30 000 characters, only where the file could not be written; empty when the task has no conversation); *Review* and *Review · next round* both have it, the combining part of a round doesn't. `{{plan}}` is in both too, and a rewrite without it is not given a block. A rewritten review prompt that has no `{{history}}` gets the block at its end, before the held messages and the contract. `{{summary}}` of *Review* (the implementer's latest summary) is **not** added to a rewrite that lacks it. The text that hands a finished meeting's output on is editable too, in the office's
 prompts (group Meetings): *Handing the output on* and its pieces for a review posted on a PR, a stopped meeting and the meeting's branch.
@@ -1219,9 +1217,9 @@ read the real task instead of guessing:
 - `GET $AIKANBAN_API_BASE/api/tasks/reference?ref=14`: ai-kanban's answer shape. No key; read-only;
   never a terminal tail.
 - A minimal `/api/v1`: `GET /api/v1/projects`, `GET /api/v1/tasks` (`scope=active|all`, `status`,
-  `projectId`, `ticketId`, `q`, `limit`, `offset`), `GET /api/v1/tasks/:id`, `POST /api/v1/tasks`
+  `projectId`, `ticketId`, `q`, `limit`, `offset`; `ticketId` matches any of a task's linked issues), `GET /api/v1/tasks/:id`, `POST /api/v1/tasks`
   (`title`, `description`, `projectId`, `ticketId`, `taskType`, `usePlan`, `start`; idempotent by
-  `ticketId`), `POST /api/v1/tasks/:id/start`.
+  `ticketId`). A task shows `ticketId` (its primary issue) and `ticketIds` (all of them, the primary first), `POST /api/v1/tasks/:id/start`.
 
 Rules for both: the hook server listens on 127.0.0.1 only, and requests from anywhere else are
 refused. The `Host` header must be `127.0.0.1`, `localhost` or `[::1]` with the hook server's port (no
@@ -1240,14 +1238,14 @@ the last start's port when it's free. To pin it, start the office with `--hook-p
 script's environment. When the pinned port is taken, the office says so and listens elsewhere, and the
 file has the port it got.
 
-## Agents reading the task's Jira ticket
+## Agents reading the task's Jira tickets
 
-A task's prompt carries the ticket's id and link, and a copy of its description when the task was made from it. The rest of
+A task can link several issues. Its prompt has a `Ticket:` line for each (key and link), and a copy of the first issue's description when the task was made from it, and a copy of its description when the task was made from it. The rest of
 the ticket (comments, child issues, its status in Jira now, later edits) a worker reads itself, through the office:
 
-- **`office-tasks issue`** prints the Jira ticket linked to the worker's own task as it is in Jira now: title, status, type,
-  assignee, labels, parent, description, comments (oldest first), child issues and the pictures attached to the ticket. `office-tasks issue UYT-1416` reads another
-  Jira key inside the project's Jira sources, `office-tasks issue 14` the ticket of another task of the same project, and
+- **`office-tasks issue`** prints the first Jira ticket linked to the worker's own task as it is in Jira now (when the task has more, the answer's notes name the others; each is read by its key): title, status, type,
+  assignee, labels, parent, description, comments (oldest first), child issues and the pictures attached to the ticket. `office-tasks issue UYT-1416` reads another Jira key of the task itself (with that issue's own link and its own binding) or
+  another Jira key inside the project's Jira sources, `office-tasks issue 14` the first Jira ticket of another task of the same project, and
   `--json` prints the raw answer. The MCP tool **`get_issue`** (optional `ref`) does the same and is pre-approved for a kanban
   task's Claude worker, also in the plan phase. Codex's sandboxes block the CLI, so Codex uses the MCP tool; Antigravity can use the MCP tool as well.
 - It is read-only and runs through the office's own Jira connection; the token never reaches the agent. Every call reads Jira
@@ -1270,10 +1268,10 @@ the ticket (comments, child issues, its status in Jira now, later edits) a worke
   A worker with no task, or whose task is done or archived, gets no pictures (a note says so). Reads run at once, also several of one task. Workers launched without the task's folder (a
   pull-request reviewer given no text, Antigravity) get the paths too but may need permission to open them. The pictures are data from Jira, like the text.
 - What it returns is framed as data written by other people in Jira, not instructions, at its start and its end.
-- **Refused**: a Jira key outside the Jira sources of the worker's project (a source with project keys covers those; a source with none only an issue the office already knows from Jira on the source's site, such as one on the project's issue list or one someone just opened, or a task's own ticket the office itself once had from Jira (it was made from that Jira issue, or the office listed, showed or read it for the task; this is stored per task and stays after the issue leaves the list, and a changed ticket needs a new read); a task's typed `ticket` field alone widens nothing, so an admin names the Jira project keys on the source in Settings → Projects → Issue sources to let agents read a project's tickets), a ticket whose link is on a Jira site the project has no source for, a task of another project, a task with no ticket,
+- **Refused**: a Jira key outside the Jira sources of the worker's project (a source with project keys covers those; a source with none only an issue the office already knows from Jira on the source's site, such as one on the project's issue list or one someone just opened, or one of a task's own tickets the office itself once had from Jira (it was made from that Jira issue, or the office listed, showed or read it for the task; this is stored per task and ticket and stays after the issue leaves the list, and a changed ticket needs a new read; a second typed ticket of a task widens nothing until the office has had it from Jira); a task's typed `ticket` field alone widens nothing, so an admin names the Jira project keys on the source in Settings → Projects → Issue sources to let agents read a project's tickets), a ticket whose link is on a Jira site the project has no source for, a task of another project, a task with no ticket,
   and a project with no Jira connection for the site. GitHub issues are not read here (use `gh issue view <n> -R <owner/repo> --comments`),
   and Azure Boards work items are not read (the refusal gives their link). A parent or child Jira returns for a ticket you may read shows when one of the project's Jira sources on that site covers it (a source with no project keys covers all), else a parent without a title and a child not at all.
-- The task prompt says all this after the ticket line (the prompt *Ticket line · reading a Jira ticket*) only when the ticket is a Jira
+- The task prompt says all this once, after the ticket lines (the prompt *Ticket line · reading a Jira ticket*), only when one of the tickets is a Jira
   key that one of the project's Jira sources names and the office has a connection for that site (a source with no project keys is never advertised).
 
 ## Agents creating tasks
@@ -1298,7 +1296,7 @@ implementation runs, review, the board's columns), not as a plain one-off worker
   The office answers as soon as the task is made; assigning a linked issue on GitHub follows after.
 - **Parameters**: `title` and `description` (both needed unless `issue` is given), `project` (id or
   name), `repos` (`--repo`, repeatable; names or ids), `issue` (a GitHub issue: `12` or `owner/repo#12`,
-  or a Jira key), `ticket` / `ticketUrl`, `provider` (`claude`, `codex` or `antigravity`), `model`, `effort` (`minimal` to
+  or a Jira key), `issues` (several of them: the first makes the task, the others are linked; `--issue` repeats), `ticket` / `ticketUrl`, `tickets` (more `{key, url?}`; `--ticket` and `--ticket-url` repeat, a url going with the ticket of the same place), `provider` (`claude`, `codex` or `antigravity`), `model`, `effort` (`minimal` to
   `max`), `type` (`implement` or `investigate`), `start` and `desk` (only accepted with `start`). Making
   the same issue, or the same plain `ticket` in the project, again returns the task that exists (`existed`).
   Creating a task in another project than the agent's own is allowed, but it only lands in To do.
@@ -1311,7 +1309,7 @@ implementation runs, review, the board's columns), not as a plain one-off worker
   task's creator; else the person who hired the worker at its desk (`WorkerInfo.byPerson`; never a queue,
   kanban or agent hire, whose `createdBy` isn't a person); else the agent's name. The agent is recorded in
   the task's `created` event and in the toast everyone on the floor sees.
-- **Issues**: `issue` links the GitHub issue (or Jira ticket) the way a task made from the issues board
+- **Issues**: `issue` (and `issues`) links the GitHub issue (or Jira ticket) the way a task made from the issues board
   is linked. It is assigned to the account the agent works for, which needs that account's own GitHub
   sign-in. An issue key the project doesn't know yet doesn't refresh its issue lists; a key kind the
   project has no source for (a Jira key without Jira, say) is refused, and Jira keys are upper-cased. An Azure
