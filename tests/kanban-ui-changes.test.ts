@@ -1,10 +1,11 @@
 // The task's Changes view (kanban/changesview.ts) without the DOM (kanban/changesmodel.ts): one row
 // shape for upstream's live files and the office's, the modes a repository offers, the repository ↔
-// floor id mapping of upstream's Changes messages, when the live data can stand in, and the PR badge.
+// floor id mapping of upstream's Changes messages, when the live data can stand in, the PR badge, and
+// the branch picked to compare against (its storage, its query, what it lets through).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LatestReads, branchMoved, changesModes, floorOfRepo, httpNeeds, liveFloor, liveRow, prOfRepo, uncommittedNow, repoOfFloor, sortRepos, stepRow, taskRow } from '../src/client/kanban/changesmodel.js';
+import { BASE_CHOICES_MAX, LatestReads, baseChoice, baseKey, baseQuery, branchLine, branchMoved, repoBlocked, withBaseChoice, changesModes, floorOfRepo, httpNeeds, liveFloor, liveRow, prOfRepo, uncommittedNow, repoOfFloor, sortRepos, stepRow, taskRow } from '../src/client/kanban/changesmodel.js';
 import { buildTree, treeOrder } from '../src/client/ui/filetree.js';
 import { FileListState } from '../src/client/kanban/changeslistmodel.js';
 import { parseRepoFloorId, repoFloorId } from '../src/shared/kanban/repofloor.js';
@@ -193,4 +194,41 @@ test('a file picked in the list is in sight when the tree comes back', () => {
   s.setMode('tree', rows, 'A', 'api/src/x.ts');
   assert.deepEqual([...s.shut('A')], ['web']);
   assert.deepEqual(s.order(rows).map((r) => r.path), ['api/src/x.ts', 'api/y.ts', 'web/z.ts']);
+});
+
+test('the branch picked to compare against is kept per office, task and repository', () => {
+  assert.equal(baseKey(undefined, 7, 'web'), ':7:web');
+  assert.equal(baseKey('octo', 7, 'web'), 'octo:7:web');
+  let map = withBaseChoice(null, ':7:web', 'release');
+  assert.equal(baseChoice(map, ':7:web'), 'release');
+  assert.equal(baseChoice(map, ':7:api'), '');
+  assert.equal(baseChoice('junk', ':7:web'), '');
+  // Picked again, it is the newest; '' takes it out.
+  map = withBaseChoice(withBaseChoice(map, ':8:web', 'a'), ':7:web', 'b');
+  assert.deepEqual(Object.entries(map), [[':8:web', 'a'], [':7:web', 'b']]);
+  assert.deepEqual(withBaseChoice(map, ':8:web', ''), { ':7:web': 'b' });
+  // Past the cap the oldest go.
+  for (let i = 0; i < BASE_CHOICES_MAX + 5; i++) map = withBaseChoice(map, `:${100 + i}:web`, 'x');
+  assert.equal(Object.keys(map).length, BASE_CHOICES_MAX);
+  assert.equal(baseChoice(map, ':7:web'), '');
+  assert.equal(baseChoice(map, `:${100 + BASE_CHOICES_MAX + 4}:web`), 'x');
+});
+
+test('a read names the branch picked, and a picked branch gets past an unknown default base', () => {
+  assert.equal(baseQuery('web'), 'repo=web');
+  assert.equal(baseQuery('web', ''), 'repo=web');
+  assert.equal(baseQuery('web', 'feature/a b'), 'repo=web&base=feature%2Fa%20b');
+  assert.equal(repoBlocked(undefined, true), false);
+  assert.equal(repoBlocked({}, false), false);
+  assert.equal(repoBlocked({ error: 'Its base branch is unknown', headCommit: 'abc' }, false), true);
+  assert.equal(repoBlocked({ error: 'Its base branch is unknown', headCommit: 'abc' }, true), false);
+  // No branch of the task's to compare: picked or not, nothing to read.
+  assert.equal(repoBlocked({ error: 'It has no branch yet' }, true), true);
+});
+
+test('the header’s branch line names what the change is measured against', () => {
+  // The header's branch line: the live checkout's, else the answer's (none with an error).
+  assert.equal(branchLine({ state: { branch: 'b', base: 'main' } }, undefined), 'b · vs main');
+  assert.equal(branchLine(null, { branch: 'b', base: 'origin/release' }), 'b · vs origin/release');
+  assert.equal(branchLine(null, { branch: 'b', error: 'gone' }), '');
 });
