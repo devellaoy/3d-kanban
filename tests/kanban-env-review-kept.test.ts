@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createEnvPlugin } from '../src/server/kanban/integrations/env/index.js';
 import { publishScripts, readKept } from '../src/server/kanban/integrations/env/store.js';
@@ -25,6 +25,16 @@ const APPROVED = 'Looks right.\nREVIEW: APPROVED';
 const inReview = (x: KanbanTask) => x.status === 'review' && x.runState === 'idle';
 const same = (a: string | undefined, b: string) => !!a && (existsSync(a) ? realpathSync(a) : a) === (existsSync(b) ? realpathSync(b) : b);
 const branchLeft = (fx: EngineFixture, wt: string) => git(fx.dir, 'branch', '--list', 'office/*').includes(path.basename(wt));
+/** A fetch that works: the pull request's head is a local branch `office-pr/<n>` (what the fetch would have made), so the reviewer's worktree is cut from it. */
+const fetched = async () => undefined;
+function prBranch(dir: string, n: number) {
+  const was = git(dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  git(dir, 'checkout', '-q', '-b', `office-pr/${n}`);
+  writeFileSync(path.join(dir, `pr${n}.txt`), `pull request ${n}\n`);
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-q', '-m', `PR ${n}`);
+  git(dir, 'checkout', '-q', was);
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function until(what: string, fn: () => boolean, timeout = 30_000) {
@@ -36,8 +46,8 @@ async function until(what: string, fn: () => boolean, timeout = 30_000) {
 }
 
 /** An office with the env plugin on the engine's context and scripts published, whose cleanup needs its workspace folder to be there. */
-async function office(t: Parameters<typeof envRig>[0]) {
-  const fx = await engineFixture({ engine: { prGit: noFetch, restartStaggerMs: 50 } });
+async function office(t: Parameters<typeof envRig>[0], prGit: typeof noFetch = noFetch) {
+  const fx = await engineFixture({ engine: { prGit, restartStaggerMs: 50 } });
   t.after(() => fx.close());
   const rig = envRig(t);
   const dir = path.join(rig.root, 'published');
@@ -85,7 +95,8 @@ test('a review with a test keeps the tester\'s worktree when its environment ran
 });
 
 test('a review without a test keeps the reviewer\'s worktree, a Retry takes the earlier one away, and deleting the task removes the last', { skip }, async (t) => {
-  const { fx, env } = await office(t);
+  const { fx, env } = await office(t, fetched);
+  prBranch(fx.dir, 3);
   fx.setRules([MAIN(APPROVED)]);
   const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude' }, ADA);
   assert.ok(typeof got !== 'string', String(got));
@@ -118,7 +129,8 @@ test('a review without a test keeps the reviewer\'s worktree, a Retry takes the 
 });
 
 test('a tester that did not run the environment in a folder of its own is sent home with its worktree removed, as before', { skip }, async (t) => {
-  const { fx, env } = await office(t);
+  const { fx, env } = await office(t, fetched);
+  prBranch(fx.dir, 3);
   fx.setRules([TESTER('Nothing to run.'), MAIN(APPROVED)]);
   const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', uiTest: true }, ADA);
   assert.ok(typeof got !== 'string', String(got));
@@ -129,4 +141,50 @@ test('a tester that did not run the environment in a folder of its own is sent h
   await until('the tester\'s worktree to be removed', () => !existsSync(wt) && !branchLeft(fx, wt), 15_000);
   // No tester's worktree is kept, so the reviewer's is (the review of a project with scripts): it has its own record.
   assert.equal(readKept(fx.ctx.filesDir, got.taskId)?.kind, 'reviewer');
+});
+
+test('a run alive in the kept worktree is stopped when a Retry drops it, and the next Run starts in the new folder', { skip }, async (t) => {
+  const { fx, env } = await office(t, fetched);
+  prBranch(fx.dir, 3);
+  fx.setRules([MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude' }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  const id = got.taskId;
+  const done = await fx.waitTask(id, inReview, 'the review column', 40_000);
+  const first = readKept(fx.ctx.filesDir, id)!;
+  const ws = env.core.browserWorkspace(done);
+  assert.ok(typeof ws === 'object');
+  if (typeof ws === 'string') return;
+  assert.ok(typeof env.core.run(done, 'app', ws) !== 'string');
+  assert.equal((await env.core.runner.waitFor(id, 'app', ['ready', 'failed'], 30_000)).status, 'ready');
+  const stale = env.core.runner.latestRunId(id, 'app');
+
+  fx.repo.updateTask(id, { status: 'waiting', waitingReason: 'stopped', runState: 'idle' });
+  assert.equal(await fx.engine.retry(id, ADA), undefined);
+  const again = await fx.waitTask(id, inReview, 'the review column again', 40_000);
+  const second = readKept(fx.ctx.filesDir, id)!;
+  assert.notEqual(second.worktree.path, first.worktree.path);
+  assert.notEqual(env.core.runner.state(id, 'app').status, 'ready', 'the app of the dropped folder was stopped');
+  const next = env.core.browserWorkspace(again);
+  assert.ok(typeof next === 'object' && same(next.dir, path.join(fx.dir, second.worktree.path)));
+  if (typeof next === 'string') return;
+  const run = env.core.run(again, 'app', next);
+  assert.ok(typeof run !== 'string', String(run));
+  if (typeof run !== 'string') assert.notEqual(run.runId, stale, 'a new run, not the stale one joined');
+  assert.equal((await env.core.runner.waitFor(id, 'app', ['ready', 'failed'], 30_000)).workspace && same(env.core.runner.state(id, 'app').workspace, next.dir), true);
+});
+
+test('a review whose heads were not checked out (a fork\'s pull request) keeps nothing: the worktree is the base branch, never run silently', { skip }, async (t) => {
+  const { fx, env } = await office(t, fetched);
+  fx.setRules([MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ ...(pr(3) as object), fork: true } as never], tool: 'claude' }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  const wt = path.join(fx.dir, fx.workers.get(got.workerId!)!.worktree!.path);
+  const done = await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
+  assert.equal(readKept(fx.ctx.filesDir, got.taskId), undefined);
+  await until('the worktree to be removed', () => !existsSync(wt), 15_000);
+  assert.notEqual(env.core.view(got.taskId)?.runnable, true);
+  assert.equal(typeof env.core.browserWorkspace(done), 'string');
 });

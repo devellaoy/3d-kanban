@@ -3,9 +3,8 @@
 // archived, reset or deleted. reconcile() decides from the card and the files alone, so it is cheap and
 // idempotent, and runs one at a time per task.
 
-import { existsSync } from 'node:fs';
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
-import { ENV_ACTIVE, taskEnded, type EnvCore } from './core.js';
+import { ENV_ACTIVE, cleanupDir, taskEnded, type EnvCore } from './core.js';
 import { wsDirs, type EnvWorkspace } from './params.js';
 import { hasTaskEnv, isPrepared, projectScripts, readTaskState, removeTaskEnv, stateProject, taskScripts } from './store.js';
 
@@ -116,7 +115,7 @@ export class EnvLifecycle {
       const st = readTaskState(ctx.filesDir, taskId);
       const snap = taskScripts(ctx.filesDir, taskId);
       if (st?.dirty && st.params && snap) {
-        const r = this.core.startCleanup(taskId, snap, [st.workspace, st.lastWorkspace?.dir].find((d) => d && existsSync(d)) ?? ctx.filesDir, st.params);
+        const r = this.core.startCleanup(taskId, snap, cleanupDir(st, ctx.filesDir), st.params);
         if (typeof r === 'string') throw new Error(r);
         if (await this.kept(taskId, project, r.runId)) return;
       } else await runner.stopAll(taskId);

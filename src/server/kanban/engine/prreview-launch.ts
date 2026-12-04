@@ -76,6 +76,8 @@ export class PrReviews {
   private lines = new Map<number, string>();
   /** A main reviewer's solo run's whole text, by task: its run row keeps only the first SUMMARY_MAX characters, and the round's fallback posts the review whole. Cleared when the round is published. */
   private solo = new Map<number, string>();
+  /** Whether a pull request's head was checked out in the main reviewer's worktree of each task's latest round (not known after an office restart: then nothing is kept). */
+  private checked = new Map<number, boolean>();
 
   constructor(private d: PrReviewDeps) {}
 
@@ -142,7 +144,7 @@ export class PrReviews {
    */
   async homeCleanup(task: KanbanTask, info: WorkerInfo): Promise<'keep' | 'all'> {
     const how = homeCleanup(task, info);
-    if (how === 'keep' || info.kanban?.seat || !this.last(task.id) || !this.d.ctx.env?.wantsKept(task.id, info, 'reviewer')) return how;
+    if (how === 'keep' || info.kanban?.seat || !this.last(task.id) || !this.checked.get(task.id) || !this.d.ctx.env?.wantsKept(task.id, info, 'reviewer')) return how;
     await this.d.ctx.env.keep(task.id, info, 'reviewer');
     return 'keep';
   }
@@ -255,6 +257,7 @@ export class PrReviews {
     // The pull requests' heads, fetched: the reviewer's worktree is cut from the first one of each repository. Awaited before the desk is picked, so
     // no await lies between picking it and the hire (two reviews started together would pick the same desk).
     const heads = await headsP;
+    this.checked.set(task.id, heads.checkedOut.size > 0); // the reviewer's worktree is run later only when a pull request's head is in it
     const desk = nextFreeSeat((id) => floor.workers.deskOccupied(id), floor.workers.wing?.() ?? 0, floor.workers.removed?.())?.id;
     if (!desk) {
       // Taken while its bases and heads were fetched: back to the queue.

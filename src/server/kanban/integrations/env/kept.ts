@@ -13,6 +13,7 @@ import { Worktrees, workspaceOf } from '../../../worktrees.js';
 import { realish, worktreeDir } from '../../../worktree-home.js';
 import { clearWorkspace, removeTrees, workspaceTrees, type WorkspaceTree } from '../../../workers/worktree.js';
 import type { KanbanContext, KanbanEnvApi } from '../../registry.js';
+import type { EnvRunner } from './runner.js';
 import { wsDirs, taskWorkspace, type EnvWorkspace } from './params.js';
 import { projectScripts, readKept, readTaskState, removeKept, writeKept, type KeptWorkspace } from './store.js';
 
@@ -27,7 +28,8 @@ const within = (root: string, dir: string) => {
 type Kind = KeptWorkspace['kind'];
 
 export class KeptWorkspaces implements KanbanEnvApi {
-  constructor(private readonly ctx: KanbanContext) {}
+  /** `runner`: a getter, the runner is made after this (core.ts); what runs in a folder is stopped before the folder goes. */
+  constructor(private readonly ctx: KanbanContext, private readonly runner: () => EnvRunner) {}
 
   /** The folder a kept workspace is in: its root (the worktree itself, or the folder holding the worktrees of several repositories). */
   private rootOf(dir: string, info: Pick<WorkerInfo, 'worktree' | 'repos'>): string {
@@ -78,6 +80,9 @@ export class KeptWorkspaces implements KanbanEnvApi {
     const k = readKept(this.ctx.filesDir, taskId);
     if (!k || (kind && k.kind !== kind)) return;
     try {
+      // An app or setup that runs in the folders (or waits for them) is stopped and awaited first: a live start script is joined by the next Run whatever its folder.
+      // All the task's non-cleanup runs, not only those in these folders: a kept workspace is the only one such a task runs in.
+      await this.runner().stopAll(taskId, (s) => s.kind !== 'cleanup');
       const trees = workspaceTrees(k.dir, new Worktrees(k.dir), k);
       const root = this.rootOf(k.dir, k);
       await this.removeNested(trees, root);

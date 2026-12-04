@@ -18,7 +18,7 @@ import type { KanbanContext, KanbanHookCaller } from '../../registry.js';
 import { KeptWorkspaces } from './kept.js';
 import { envKey, envParams, taskFields, taskWorkspace, wsDirs, type EnvTaskFields, type EnvWorkspace } from './params.js';
 import { EnvRunner, type EnvRunRequest, type EnvStarted } from './runner.js';
-import { allocateSlot, contentHash, getInfo, hasTaskEnv, isPrepared, projectScripts, readProjectRecord, readTaskState, removeTaskEnv, stateProject, taskScripts, updateTaskState, writeSnapshot, type ScriptSet } from './store.js';
+import { allocateSlot, contentHash, getInfo, hasTaskEnv, isPrepared, projectScripts, readProjectRecord, readTaskState, removeTaskEnv, stateProject, taskScripts, updateTaskState, writeSnapshot, type ScriptSet, type TaskEnvState } from './store.js';
 
 /** How long a start script waits for the setup it needs (the runner's own limit is 30 minutes). */
 const SETUP_WAIT_MS = 31 * 60_000;
@@ -28,6 +28,9 @@ export const ENV_ACTIVE: ReadonlySet<string> = new Set(['in_progress', 'waiting'
 
 /** The task's card calls for its environment to be cleaned up and removed (done, archived, or in To do without a workspace): nothing new runs for it. */
 export const taskEnded = (task: Pick<KanbanTask, 'status' | 'workspace'>): boolean => task.status === 'done' || task.status === 'archived' || (task.status === 'todo' && !task.workspace);
+
+/** Where a cleanup of an environment that may exist starts: the folder it was made in while that is there (a kept worktree may be gone), else `fallback`. */
+export const cleanupDir = (st: Pick<TaskEnvState, 'workspace' | 'lastWorkspace'> | undefined, fallback: string): string => [st?.workspace, st?.lastWorkspace?.dir].find((d) => d && existsSync(d)) ?? fallback;
 
 /** What a run needs once its slot, scripts and variables are settled. */
 export interface PreparedEnv {
@@ -55,7 +58,7 @@ export class EnvCore {
   private failures = new Map<number, number>();
 
   constructor(readonly ctx: KanbanContext, runnerOpts: Partial<ConstructorParameters<typeof EnvRunner>[0]> = {}) {
-    this.kept = new KeptWorkspaces(ctx);
+    this.kept = new KeptWorkspaces(ctx, () => this.runner);
     this.runner = new EnvRunner({ filesDir: ctx.filesDir, baseEnv: (id) => this.baseEnv(id), onChange: (id) => this.changed(id), ...runnerOpts });
   }
 
@@ -273,7 +276,7 @@ export class EnvCore {
       // What may exist is cleaned where and with what it was made, whoever asks and from whichever worktree; a clean environment has
       // nothing to be faithful to, its cleanup goes where it is asked for.
       if (!was?.dirty) return this.startCleanup(task.id, p.set, ws.dir, p.params);
-      return this.startCleanup(task.id, p.set, was.workspace ?? was.lastWorkspace?.dir ?? ws.dir, was.params ?? p.params);
+      return this.startCleanup(task.id, p.set, cleanupDir(was, ws.dir), was.params ?? p.params);
     }
     if (p.foreign) {
       const cleanup = p.set.manifest.scripts.find((s) => s.kind === 'cleanup')?.id ?? 'cleanup';
