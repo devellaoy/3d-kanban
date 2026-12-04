@@ -10,7 +10,9 @@ import path from 'node:path';
 import { createEnvPlugin } from '../src/server/kanban/integrations/env/index.js';
 import { publishScripts, readKept } from '../src/server/kanban/integrations/env/store.js';
 import type { KanbanTask } from '../src/shared/kanban/types.js';
-import { ADA, engineFixture, type EngineFixture, type Rule } from './kanban-engine-fixture.js';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { ADA, engineFixture, makeRepo, type EngineFixture, type Rule } from './kanban-engine-fixture.js';
 import { envRig } from './kanban-env-rig.js';
 
 const skip = process.platform === 'win32'; // the scripts are sh ones
@@ -131,14 +133,17 @@ test('a review without a test keeps the reviewer\'s worktree, a Retry takes the 
 test('a tester that did not run the environment in a folder of its own is sent home with its worktree removed, as before', { skip }, async (t) => {
   const { fx, env } = await office(t, fetched);
   prBranch(fx.dir, 3);
-  fx.setRules([TESTER('Nothing to run.'), MAIN(APPROVED)]);
+  fx.setRules([TESTER('Nothing to run.', { delayMs: 1500 }), MAIN(APPROVED)]);
   const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', uiTest: true }, ADA);
   assert.ok(typeof got !== 'string', String(got));
   if (typeof got === 'string') return;
   const wt = path.join(fx.dir, fx.workers.get(got.workerId!)!.worktree!.path);
+  // The tester leaves its pr folder where it is (the prompt says so), without running the environment there: the office removes it with the rest.
+  git(wt, 'worktree', 'add', '--detach', path.join(wt, 'pr-3'), 'HEAD');
   assert.equal(env.core.kept.has(got.taskId, 'tester'), false);
   await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
   await until('the tester\'s worktree to be removed', () => !existsSync(wt) && !branchLeft(fx, wt), 15_000);
+  assert.ok(!git(fx.dir, 'worktree', 'list').includes('pr-3'), 'no entry of the pr folder is left in git');
   // No tester's worktree is kept, so the reviewer's is (the review of a project with scripts): it has its own record.
   assert.equal(readKept(fx.ctx.filesDir, got.taskId)?.kind, 'reviewer');
 });
@@ -187,4 +192,45 @@ test('a review whose heads were not checked out (a fork\'s pull request) keeps n
   await until('the worktree to be removed', () => !existsSync(wt), 15_000);
   assert.notEqual(env.core.view(got.taskId)?.runnable, true);
   assert.equal(typeof env.core.browserWorkspace(done), 'string');
+});
+
+test('the same in a workspace of two repositories: a pr folder beside the worktrees goes with the tester, and nothing stays registered', { skip }, async (t) => {
+  const api = path.join(mkdtempSync(path.join(tmpdir(), 'kept-api-')), 'api');
+  makeRepo(api);
+  const fx = await engineFixture({ engine: { prGit: fetched, restartStaggerMs: 50 }, repos: [{ id: 'api', name: 'api', kind: 'git', dir: api, remote: 'acme/api', primary: false }] });
+  t.after(() => fx.close());
+  prBranch(fx.dir, 3);
+  fx.setRules([TESTER('Nothing to run.', { delayMs: 1500 }), MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', uiTest: true }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  const info = fx.workers.get(got.workerId!)!;
+  const root = path.dirname(path.join(fx.dir, info.worktree!.path));
+  git(path.join(root, path.basename(api)), 'worktree', 'add', '--detach', path.join(root, 'pr-3'), 'HEAD');
+  await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
+  await until('the workspace to be gone', () => !existsSync(path.join(root, 'pr-3')), 15_000);
+  assert.ok(!git(api, 'worktree', 'list').includes('pr-3'), 'no stale entry in the repository');
+});
+
+test('an office restart between the start of a review and its end does not lose that the head was checked out: the reviewer\'s worktree is still kept', { skip }, async (t) => {
+  const { fx } = await office(t, fetched);
+  prBranch(fx.dir, 3);
+  fx.setRules([MAIN(APPROVED, { delayMs: 2500 })]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude' }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  fx.restartEngine();
+  await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
+  assert.equal(readKept(fx.ctx.filesDir, got.taskId)?.kind, 'reviewer');
+});
+
+test('after a restart a round whose heads were not checked out still keeps nothing', { skip }, async (t) => {
+  const { fx } = await office(t, fetched);
+  fx.setRules([MAIN(APPROVED, { delayMs: 2500 })]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [{ ...(pr(3) as object), fork: true } as never], tool: 'claude' }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  fx.restartEngine();
+  await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
+  assert.equal(readKept(fx.ctx.filesDir, got.taskId), undefined);
 });

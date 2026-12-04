@@ -1,7 +1,8 @@
 // A worker's own worktree, or its workspace across repositories: their folder names, what's kept
 // of them in workers.json, making them, keeping each worker's branch up to date, noticing one deleted
 // from under a worker and putting it back, and what becomes of them when the worker goes home.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { existsSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { WorkerInfo, WorkerRepo } from '../../shared/protocol.js';
@@ -101,6 +102,38 @@ export async function removeTrees(trees: WorkspaceTree[], how: 'worktree' | 'all
     return error && `${t.name}: ${error}`;
   }));
   return errors.filter((e): e is string => !!e);
+}
+
+const execFileP = promisify(execFile);
+
+/** `dir` is `root` or in it. */
+const within = (root: string, dir: string) => {
+  const rel = path.relative(root, dir);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+/**
+ * The worktrees an agent made inside a workspace itself (the pull-request tester's `git worktree add --detach ./pr-<n>`, from whichever
+ * repository): git knows them by the repository they were made from, so each repository of `trees` is asked, and those inside `root`
+ * other than the workspace's own go (--force: the folder is the office's), folder and git's entry both. Never throws.
+ */
+export async function removeNestedWorktrees(trees: WorkspaceTree[], root: string): Promise<void> {
+  const own = new Set(trees.map((t) => realish(worktreeDir(t.dir, t.ref.path!))));
+  const realRoot = realish(root);
+  for (const dir of new Set(trees.map((t) => t.dir))) {
+    let listed: string;
+    try {
+      listed = (await execFileP('git', ['worktree', 'list', '--porcelain'], { cwd: dir, encoding: 'utf8', timeout: 15_000 })).stdout;
+    } catch {
+      continue;
+    }
+    for (const line of listed.split('\n')) {
+      if (!line.startsWith('worktree ')) continue;
+      const abs = realish(line.slice('worktree '.length).trim());
+      if (own.has(abs) || !within(realRoot, abs)) continue;
+      await execFileP('git', ['worktree', 'remove', '--force', '--force', abs], { cwd: dir, timeout: 30_000 }).catch(() => undefined);
+    }
+  }
 }
 
 /** The worktrees of one floor's workers (see WorkerContext). */

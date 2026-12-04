@@ -18,6 +18,9 @@ import { slot, slotPatch } from './slot.js';
 import { typeable } from './turnhold.js';
 import { ensureUiImagesDir, keepUiTestReport, ownUiTestReport, resetUiTestReport, uiImagesDir } from './uitesting.js';
 import { instructionReadDirs } from './launchdirs.js';
+import { removeNestedWorktrees, workspaceTrees } from '../../workers/worktree.js';
+import { Worktrees, workspaceOf } from '../../worktrees.js';
+import { worktreeDir } from '../../worktree-home.js';
 import { grantDir } from '../uploads.js';
 
 const ENGINE: DepartureIntent = { by: 'Kanban', reason: 'engine' };
@@ -155,6 +158,8 @@ export async function uiEnded(d: PrReviewDeps, task: KanbanTask, live: Live, tex
   if (info) {
     const keep = !!d.ctx.env?.wantsKept(task.id, info, 'tester');
     if (keep) await d.ctx.env!.keep(task.id, info, 'tester');
+    // Gone with the tester: the `pr-<n>` worktrees it made inside its workspace too (the home's removal alone leaves one beside the repositories' worktrees, and git's entry).
+    if (!keep && info.worktree) await removeNestedWorktrees(workspaceTrees(floor!.dir, new Worktrees(floor!.dir), info), worktreeDir(floor!.dir, workspaceOf(info)!));
     await floor!.sendHome(live.workerId, keep ? 'keep' : 'all', ENGINE);
   }
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));

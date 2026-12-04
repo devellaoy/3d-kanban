@@ -3,21 +3,17 @@
 // that as the implementer's worktree in some 25 places): the record is the env plugin's own (store.ts KeptWorkspace), kept beside the
 // task's environment folder, and the plugin's lifecycle is what takes the worktrees away once the environment is cleaned up.
 
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type { WorkerInfo } from '../../../../shared/protocol.js';
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
 import { Worktrees, workspaceOf } from '../../../worktrees.js';
 import { realish, worktreeDir } from '../../../worktree-home.js';
-import { clearWorkspace, removeTrees, workspaceTrees, type WorkspaceTree } from '../../../workers/worktree.js';
+import { clearWorkspace, removeNestedWorktrees, removeTrees, workspaceTrees } from '../../../workers/worktree.js';
 import type { KanbanContext, KanbanEnvApi } from '../../registry.js';
 import type { EnvRunner } from './runner.js';
 import { wsDirs, taskWorkspace, type EnvWorkspace } from './params.js';
 import { projectScripts, readKept, readTaskState, removeKept, writeKept, type KeptWorkspace } from './store.js';
-
-const execFileP = promisify(execFile);
 
 /** `dir` is `root` or in it. */
 const within = (root: string, dir: string) => {
@@ -85,7 +81,7 @@ export class KeptWorkspaces implements KanbanEnvApi {
       await this.runner().stopAll(taskId, (s) => s.kind !== 'cleanup');
       const trees = workspaceTrees(k.dir, new Worktrees(k.dir), k);
       const root = this.rootOf(k.dir, k);
-      await this.removeNested(trees, root);
+      await removeNestedWorktrees(trees, root);
       const errors = await removeTrees(trees, 'all');
       if (errors.length) console.error(`agent-office: task #${taskId}'s kept worktrees weren't all removed: ${errors.join('; ')}`);
       clearWorkspace(root);
@@ -96,29 +92,6 @@ export class KeptWorkspaces implements KanbanEnvApi {
       return;
     }
     removeKept(this.ctx.filesDir, taskId);
-  }
-
-  /**
-   * The worktrees the tester made inside the workspace (`git worktree add --detach ./pr-<n>`, in whichever repository): git knows them
-   * by the repository they were made from, so each repository is asked, and those inside the workspace go (with --force: the folder is the office's).
-   */
-  private async removeNested(trees: WorkspaceTree[], root: string): Promise<void> {
-    const own = new Set(trees.map((t) => realish(worktreeDir(t.dir, t.ref.path!))));
-    const realRoot = realish(root);
-    for (const dir of new Set(trees.map((t) => t.dir))) {
-      let listed: string;
-      try {
-        listed = (await execFileP('git', ['worktree', 'list', '--porcelain'], { cwd: dir, encoding: 'utf8', timeout: 15_000 })).stdout;
-      } catch {
-        continue;
-      }
-      for (const line of listed.split('\n')) {
-        if (!line.startsWith('worktree ')) continue;
-        const abs = realish(line.slice('worktree '.length).trim());
-        if (own.has(abs) || !within(realRoot, abs)) continue;
-        await execFileP('git', ['worktree', 'remove', '--force', '--force', abs], { cwd: dir, timeout: 30_000 }).catch(() => undefined);
-      }
-    }
   }
 
   /** A kept reviewer's workspace as a button runs in it (the shape of the task's own, see taskWorkspace), when its folders are there. */
