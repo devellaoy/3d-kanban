@@ -71,14 +71,17 @@ export class KeptWorkspaces implements KanbanEnvApi {
   /**
    * Removes the kept worktrees (the `pr-<n>` ones the tester made inside them first), their office/* branches and the record; only
    * the one of `kind` when it is given. Never throws: what could not be removed stays on record (so the lifecycle tries again) and is logged.
+   * The task's apps and setups are stopped and awaited first, with or without a record: called as a review's worktree is replaced, an
+   * interrupted tester or reviewer that never had one kept may have an app running in a folder that is about to be removed (a live start
+   * script is joined by the next Run whatever its folder). Only a record of another `kind` (the tester's, kept while the review runs) leaves everything alone.
    */
   async dropKept(taskId: number, kind?: Kind): Promise<void> {
     const k = readKept(this.ctx.filesDir, taskId);
-    if (!k || (kind && k.kind !== kind)) return;
+    if (k && kind && k.kind !== kind) return;
+    // All the task's non-cleanup runs, not only those in these folders: a review task runs in nothing else.
+    await this.runner().stopAll(taskId, (s) => s.kind !== 'cleanup').catch(() => undefined);
+    if (!k) return;
     try {
-      // An app or setup that runs in the folders (or waits for them) is stopped and awaited first: a live start script is joined by the next Run whatever its folder.
-      // All the task's non-cleanup runs, not only those in these folders: a kept workspace is the only one such a task runs in.
-      await this.runner().stopAll(taskId, (s) => s.kind !== 'cleanup');
       const trees = workspaceTrees(k.dir, new Worktrees(k.dir), k);
       const root = this.rootOf(k.dir, k);
       await removeNestedWorktrees(trees, root);

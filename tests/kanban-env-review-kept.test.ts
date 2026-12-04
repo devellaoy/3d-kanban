@@ -48,8 +48,8 @@ async function until(what: string, fn: () => boolean, timeout = 30_000) {
 }
 
 /** An office with the env plugin on the engine's context and scripts published, whose cleanup needs its workspace folder to be there. */
-async function office(t: Parameters<typeof envRig>[0], prGit: typeof noFetch = noFetch) {
-  const fx = await engineFixture({ engine: { prGit, restartStaggerMs: 50 } });
+async function office(t: Parameters<typeof envRig>[0], prGit: typeof noFetch = noFetch, repos?: Parameters<typeof engineFixture>[0] extends infer O ? (O extends { repos?: infer R } ? R : never) : never) {
+  const fx = await engineFixture({ engine: { prGit, restartStaggerMs: 50 }, ...(repos ? { repos } : {}) });
   t.after(() => fx.close());
   const rig = envRig(t);
   const dir = path.join(rig.root, 'published');
@@ -238,8 +238,7 @@ test('after a restart a round whose heads were not checked out still keeps nothi
 test('Stop, then Retry: the earlier tester\'s workspace of two repositories goes, its pr folder and git\'s entry too', { skip }, async (t) => {
   const api = path.join(mkdtempSync(path.join(tmpdir(), 'kept-api-')), 'api');
   makeRepo(api);
-  const fx = await engineFixture({ engine: { prGit: fetched, restartStaggerMs: 50 }, repos: [{ id: 'api', name: 'api', kind: 'git', dir: api, remote: 'acme/api', primary: false }] });
-  t.after(() => fx.close());
+  const { fx, env } = await office(t, fetched, [{ id: 'api', name: 'api', kind: 'git', dir: api, remote: 'acme/api', primary: false }]);
   prBranch(fx.dir, 3);
   fx.setRules([TESTER('Slow.', { delayMs: 8000 }), MAIN(APPROVED)]);
   const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', uiTest: true }, ADA);
@@ -249,11 +248,26 @@ test('Stop, then Retry: the earlier tester\'s workspace of two repositories goes
   const root = path.dirname(path.join(fx.dir, info.worktree!.path));
   git(path.join(root, path.basename(api)), 'worktree', 'add', '--detach', path.join(root, 'pr-3'), 'HEAD');
   await until('the tester to work', () => fx.workers.get(got.workerId!)?.status === 'working');
+  // As the tester would: its app started from the environment in the pr folder.
+  const prDir = path.join(root, 'pr-3');
+  const started = env.core.run(fx.task(got.taskId), 'app', { dir: prDir, repos: [{ id: 'proj', dir: prDir, mainDir: fx.dir }] });
+  assert.ok(typeof started !== 'string', String(started));
+  assert.equal((await env.core.runner.waitFor(got.taskId, 'app', ['ready', 'failed'], 30_000)).status, 'ready');
+  const stale = env.core.runner.latestRunId(got.taskId, 'app');
   assert.equal(await fx.engine.stop(got.taskId, ADA), undefined);
   await fx.waitTask(got.taskId, (x) => x.status === 'waiting' && x.waitingReason === 'stopped', 'the stop', 20_000);
   fx.setRules([TESTER('Quick.'), MAIN(APPROVED)]);
   assert.equal(await fx.engine.retry(got.taskId, ADA), undefined);
   await until('the earlier workspace to be gone', () => !existsSync(path.join(root, 'pr-3')) && !existsSync(path.join(root, path.basename(api))), 20_000);
   assert.ok(!git(api, 'worktree', 'list').includes('pr-3'), 'no stale entry in the repository');
-  await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
+  assert.notEqual(env.core.runner.state(got.taskId, 'app').status, 'ready', 'the app of the removed folder was stopped');
+  const done = await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
+  const ws = env.core.browserWorkspace(done);
+  assert.ok(typeof ws === 'object', String(ws));
+  if (typeof ws === 'string') return;
+  const next = env.core.run(done, 'app', ws);
+  assert.ok(typeof next !== 'string', String(next));
+  if (typeof next !== 'string') assert.notEqual(next.runId, stale, 'a new run, not the old one joined');
+  assert.equal((await env.core.runner.waitFor(got.taskId, 'app', ['ready', 'failed'], 30_000)).status, 'ready');
+  assert.ok(same(env.core.runner.state(got.taskId, 'app').workspace, ws.dir), 'running in the new folder');
 });

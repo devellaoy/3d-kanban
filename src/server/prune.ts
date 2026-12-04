@@ -23,7 +23,7 @@ there still lists it, and pruning each project clears them out after.
 Options:
   -n, --dry-run   Show what would be removed and change nothing
   -f, --force     Remove leftovers even when they hold work
-      --home <dir>  The office's home when it was started with --home (default: $AGENT_OFFICE_HOME, else ~/agent-office; an
+      --home <dir>  An existing folder: the office's home when it was started with --home (default: $AGENT_OFFICE_HOME, else ~/agent-office; an
                   office started in [dir] itself is found too). Worktrees a kanban task keeps for its environment are listed there.
   -h, --help      Show this help
 `;
@@ -74,7 +74,19 @@ export async function prune(argv: string[]): Promise<number> {
       return 0;
     } else if (a === '-n' || a === '--dry-run') dryRun = true;
     else if (a === '-f' || a === '--force') force = true;
-    else if (a === '--home' && argv[i + 1]) home = argv[++i];
+    else if (a === '--home') {
+      // Its value is never an option (`--home --dry-run` would take the dry run for a folder and remove for real), and the folder is there: a typo must not unprotect kept worktrees.
+      const value = argv[++i];
+      if (!value || value.startsWith('-')) {
+        console.error('agent-office prune: --home needs a directory');
+        return 2;
+      }
+      if (!existsSync(value)) {
+        console.error(`agent-office prune: --home directory not found: ${value}`);
+        return 2;
+      }
+      home = value;
+    }
     else if (a.startsWith('-')) {
       console.error(`agent-office prune: unknown option ${a}\n`);
       process.stderr.write(HELP);

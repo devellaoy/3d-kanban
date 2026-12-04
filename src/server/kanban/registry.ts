@@ -138,7 +138,7 @@ export interface KanbanEnvApi {
   wantsKept(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>, kind: 'tester' | 'reviewer'): boolean;
   /** Records the worker's worktrees as the task's kept ones (an earlier record of other worktrees is dropped first). */
   keep(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>, kind: 'tester' | 'reviewer'): Promise<void>;
-  /** Removes the task's kept worktrees and record, only the one of `kind` when given. Never throws. */
+  /** Removes the task's kept worktrees and record, only the one of `kind` when given; the task's apps and setups are stopped first even when nothing is kept (call it before a replaced worker's worktree is removed). Never throws. */
   dropKept(taskId: number, kind?: 'tester' | 'reviewer'): Promise<void>;
 }
 
