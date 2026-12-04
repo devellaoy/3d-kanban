@@ -131,6 +131,8 @@ a.gh-check-name:hover { text-decoration: underline; }
 .gh-merge-title { margin: 0; font-size: var(--fs-md); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 .gh-merge-title small { display: block; margin-top: 2px; font: var(--fs-xs) var(--font-mono); color: var(--muted); }
 .gh-merge-body textarea.inp { resize: vertical; }
+/* The review choices GitHub won't take on your own pull request: visibly off, beyond the kit's muted text. */
+.gh-merge-body .segmented > button:disabled { opacity: .45; }
 .gh-note { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 12px; color: var(--text-2); background: var(--paper-2); border: var(--bw-sm) solid var(--ink); border-radius: var(--radius-sm); }
 .gh-note > svg { flex: none; margin-top: 1px; }
 .gh-merge-result { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: var(--paper-2); border: var(--bw-sm) solid var(--ink); border-radius: var(--radius-sm); }

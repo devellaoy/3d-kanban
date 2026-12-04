@@ -75,6 +75,7 @@ test("the floor's PR board for a repository on Azure DevOps comes from its provi
     assert.deepEqual(last.items.map((p) => `${p.repo}#${p.number}:${p.state}:${p.headRefName}:${p.url}`), [`${AZ}#7:OPEN:feat/x:${AZ_PR(7)}`, `${AZ}#5:MERGED:feat/y:${AZ_PR(5)}`]);
     assert.match(String((issues.at(-1) as GhState<unknown>).note), /Issue sources/);
     assert.match(String(await board.merge(7, 'squash', false, false)), /Merging isn't available from the office for Azure DevOps repositories/);
+    assert.match(String(await board.submitReview(7, 'APPROVE', '', undefined)), /Reviewing isn't available from the office for Azure DevOps repositories/);
     assert.match(String((await board.setLabels('pull', 7, ['x'], [])).error), /Labels isn't available/);
     assert.deepEqual(await board.repoLabels(), []);
     assert.ok(!s.calls.some((c) => /github/.test(c)));

@@ -88,6 +88,10 @@ Back to the [README](../README.md).
   `server/github.ts` (`pullDetail` reads the history beside its other reads, `reply` and `resolveThread`; the line-comment mapping moved
   to `reviewCommentOf`), `hosting/hosted-board.ts` (refuses both), `ws/handlers/github.ts` (`gh.reply`, `gh.resolve`),
   `shared/protocol/github.ts` and the two multiplayer tables.
+- The PR window's Submit review (#561): `server/github-review.ts` is new; the seams in upstream's files are `server/github.ts`
+  (`submitReview`, `headRefOid` in the detail, and `gh()`'s error carrying gh's stdout, where `gh api` prints GitHub's reasons), `server/github-history.ts` (`GhRun` takes an env), `hosting/hosted-board.ts` (refuses), `ws/handlers/github.ts` (`gh.review`),
+  `shared/protocol/github.ts`, the two multiplayer tables, and on the client `ui/github/review.ts`, `ui/github/review-model.ts`, `ui/github/api.ts` (`getDiff`, with the diff's commit from `http/routes/github.ts`'s `x-gh-head`), `ui/github/pull-window.ts` and
+  `ui/github/pull-rail.ts`.
 - When #219 merges upstream, syncing it means resolving the same hunks once more (the SHAs differ). Upstream #220
   (the `settings.ts` ceiling in `size.test.ts`) and #221 (party dimming against the lamp boost in `lamplight`) are
   likely to conflict later.

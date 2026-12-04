@@ -1050,7 +1050,7 @@ A setup or an app is not started when its folder (the worktree) isn't there; onl
 - **Reviewing pull requests** (**Review** and **Review panel** in a PR window, and the PRs tab's **Review these N PRs together**): the PR window first asks
   which PRs go with it. PRs on the same branch in the project's other repositories, or of the same task,
   come ticked; any other open PR of the project can be added (at most 20). **Review this PR** with just the
-  one ticked, **Just this PR** and **Review N PRs together** are the same thing: a review is always a kanban task. Upstream's single-PR flow
+  one ticked, **Just this PR** and **Review N PRs together** are the same thing: a review is always a kanban task. The footer's **Submit review** is a different thing: your own GitHub review (approve, request changes or comment), posted at once with no worker. GitHub takes only a comment review on a pull request the same account opened, so to approve the pull requests the office's workers open, sign in to your own GitHub under **Your sign-ins**. Upstream's single-PR flow
   (its *Review* prompt, `pull.review`) is only for a floor with no kanban project, or a PR the kanban can't place.
   - **Review** is a kanban task done by the reviewers of the kanban's review settings (the main reviewer and
     the additional reviewers, with their models, efforts and focuses). A reviewer is hired in a worktree of its own

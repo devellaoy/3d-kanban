@@ -147,6 +147,17 @@ function addCloseButton(content: HTMLElement, close: () => void) {
   content.append(x);
 }
 
+/**
+ * Leaves `own` window for good, from a dialog on top of it whose ✕ or Esc was pressed. In the office
+ * every window under it goes too (the board or task window it was opened from), since any window left
+ * open keeps the mouse from the game; the kanban and 2D pages have no mouse-look to give back, so there
+ * only `own` closes and what it was opened from stays.
+ */
+export function leaveWindows(own: Modal) {
+  if (document.body.matches('.kanban, .lite')) own.close();
+  else closeAllModals();
+}
+
 export function closeAllModals() {
   while (stack.length) stack[stack.length - 1].close();
 }

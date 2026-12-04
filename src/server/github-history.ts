@@ -5,7 +5,7 @@
 import type { GhReviewComment, GhThread, GhTimelineEvent } from '../shared/protocol.js';
 
 /** gh from server/github.ts (passed in rather than imported, which would be circular). */
-export type GhRun = (args: string[], cwd: string, timeout?: number) => Promise<string>;
+export type GhRun = (args: string[], cwd: string, timeout?: number, env?: Record<string, string>) => Promise<string>;
 
 /** Pages of 100 read before the rest is left to GitHub (`cut`). */
 const MAX_EVENT_PAGES = 5;

@@ -127,7 +127,7 @@ What the office does for you:
   and resolves the threads it settled, the ones it only answered included.
 - **Multi-PR reviews, review panels and meetings** across repositories ([features](docs/features.md)). The PR window's **Review** is a
   kanban task of its own with the pull request's head checked out for the reviewers of the review settings, and can post the review on
-  the PRs and test the change first (a UI in a browser, an API by its endpoints and through the UIs that use it) ([docs/kanban.md](docs/kanban.md#pull-requests)); **Review panel** opens the meeting form.
+  the PRs and test the change first (a UI in a browser, an API by its endpoints and through the UIs that use it) ([docs/kanban.md](docs/kanban.md#pull-requests)); **Review panel** opens the meeting form. **Submit review** in the footer is your own GitHub review (approve, request changes or comment), not a worker's.
 - **UI testing**: the implementer tests the UI change (or a backend change that alters what a UI shows) in a real browser and saves before and after screenshots, the reviewer looks at them, and they go
   into the pull request description ([docs/kanban.md](docs/kanban.md#ui-testing)).
 - **Languages**: the conversation language, the public language and the code comment language

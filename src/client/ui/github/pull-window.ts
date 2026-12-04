@@ -2,7 +2,7 @@ import './windows.css';
 import type { GhPull, GhPullDetail, GhReviewComment } from '../../../shared/protocol';
 import type { Net } from '../../net';
 import { store } from '../../state';
-import { h } from '../dom';
+import { h, leaveWindows } from '../dom';
 import { icon, iconButton } from '../icons';
 import { outLink, prPill, segmented } from '../kit';
 import { modalShell, openShell } from '../shell';
@@ -11,7 +11,7 @@ import { tabCount, tabStrip } from '../tabs';
 import { prOwner } from '../../kanban/prowner';
 import { ghLabel, ghUrl, sameItem } from './ghrepo';
 import { hostLabel, hostOfUrl } from '../../../shared/hosting/remote';
-import { getJson, getText } from './api';
+import { getDiff, getJson } from './api';
 import { commentBox } from './comment-box';
 import { conflicted, hostedMergeStatus, mergeBox, mergeStatus, openMerge } from './merge';
 import { commentCard, errorBox, nodes, reviewBadge, spinnerRow, stateOf } from './pieces';
@@ -20,6 +20,7 @@ import { fixAndMergePrompt, fixConflictsPrompt, type BoardActions } from './prom
 import { buildTree, treeOrder, type TreeDir } from '../filetree';
 import { looksGenerated, parseDiff, renderFileDiff, repliesOf, Reviewed, STATUS_WORD, type DiffFile } from './pulldiff';
 import { pullFooter, pullRail } from './pull-rail';
+import { reviewedHead } from './review-model';
 import { ThreadsUi } from './thread';
 import { commitsBlock, eventRow, historyCut, historyError } from './timeline';
 import { groupCommits, takeThreadChange, timelineItems, type ThreadChange } from './timeline-model';
@@ -44,6 +45,8 @@ export function openPull(first: GhPull, net: Net, actions: BoardActions) {
   let detailError = '';
   let files: DiffFile[] | null = null;
   let diffError = '';
+  /** The commit the diff on screen is of ('' while it isn't known), see reviewedHead. */
+  let diffHead = '';
   let tab: 'conversation' | 'files' = pref<string>(TAB_KEY, '') === 'files' ? 'files' : 'conversation';
   let mode: 'tree' | 'list' = pref<string>(FILES_KEY, '') === 'list' ? 'list' : 'tree';
   let filter = '';
@@ -126,6 +129,8 @@ export function openPull(first: GhPull, net: Net, actions: BoardActions) {
       handToWorker,
       merge: () => detail && openMerge(it, detail, net, handToWorker, loadAll),
       reload: loadAll,
+      head: reviewedHead(detail?.headRefOid, diffHead),
+      leave: () => leaveWindows(modal),
       relabel: (labels: GhPull['labels']) => ((it = { ...it, labels }), renderFrame()),
     };
     shell.rail!.replaceChildren(...pullRail(side));
@@ -452,6 +457,7 @@ export function openPull(first: GhPull, net: Net, actions: BoardActions) {
     const g = ++generation;
     detailError = '';
     diffError = '';
+    diffHead = '';
     renderConv();
     getJson<GhPullDetail>(ghUrl(`/api/gh/pull?number=${it.number}`, repo))
       .then((d) => {
@@ -467,9 +473,10 @@ export function openPull(first: GhPull, net: Net, actions: BoardActions) {
       })
       .catch((err) => g === generation && (detailError = (err as Error).message))
       .finally(() => g === generation && (renderFrame(), renderConv()));
-    getText(ghUrl(`/api/gh/pull/diff?number=${it.number}`, repo))
-      .then((text) => {
+    getDiff(ghUrl(`/api/gh/pull/diff?number=${it.number}`, repo))
+      .then(({ text, head }) => {
         if (g !== generation) return;
+        diffHead = head;
         files = parseDiff(text);
       })
       .catch((err) => g === generation && (diffError = (err as Error).message))
@@ -487,7 +494,7 @@ export function openPull(first: GhPull, net: Net, actions: BoardActions) {
     it = detail ? { ...fresh, state: fresh.state === 'OPEN' ? detail.state : fresh.state } : fresh;
     renderFrame();
   });
-  openShell(shell, {
+  const modal = openShell(shell, {
     doing: `🔀 reading PR ${label}`,
     onClose: () => {
       unsub();
