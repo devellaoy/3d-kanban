@@ -1,0 +1,132 @@
+// A pull-request review's task keeps its worktrees after the review so a person can run the project's environment scripts from the
+// task's Environment tab (integrations/env/kept.ts): the tester's when its environment ran in a `pr-<n>` folder inside it, else the
+// main reviewer's. The task never gets a workspace of its own; the environment's cleanup, a Retry or the task's deletion take them away.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
+import path from 'node:path';
+import { createEnvPlugin } from '../src/server/kanban/integrations/env/index.js';
+import { publishScripts, readKept } from '../src/server/kanban/integrations/env/store.js';
+import type { KanbanTask } from '../src/shared/kanban/types.js';
+import { ADA, engineFixture, type EngineFixture, type Rule } from './kanban-engine-fixture.js';
+import { envRig } from './kanban-env-rig.js';
+
+const skip = process.platform === 'win32'; // the scripts are sh ones
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd, stdio: 'pipe' }).toString().trim();
+const noFetch = async () => {
+  throw new Error('no network');
+};
+const pr = (n: number) => ({ repo: 'acme/proj', number: n, title: `PR ${n}`, base: 'main', fork: false }) as never;
+const TESTER = (reply: string, more: Partial<Rule> = {}): Rule => ({ when: 'Test what these pull requests change', reply, ...more });
+const MAIN = (reply: string, more: Partial<Rule> = {}): Rule => ({ when: 'Review these pull requests', reply, ...more });
+const APPROVED = 'Looks right.\nREVIEW: APPROVED';
+const inReview = (x: KanbanTask) => x.status === 'review' && x.runState === 'idle';
+const same = (a: string | undefined, b: string) => !!a && (existsSync(a) ? realpathSync(a) : a) === (existsSync(b) ? realpathSync(b) : b);
+const branchLeft = (fx: EngineFixture, wt: string) => git(fx.dir, 'branch', '--list', 'office/*').includes(path.basename(wt));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function until(what: string, fn: () => boolean, timeout = 30_000) {
+  const end = Date.now() + timeout;
+  while (!fn()) {
+    if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+    await sleep(40);
+  }
+}
+
+/** An office with the env plugin on the engine's context and scripts published, whose cleanup needs its workspace folder to be there. */
+async function office(t: Parameters<typeof envRig>[0]) {
+  const fx = await engineFixture({ engine: { prGit: noFetch, restartStaggerMs: 50 } });
+  t.after(() => fx.close());
+  const rig = envRig(t);
+  const dir = path.join(rig.root, 'published');
+  const published = publishScripts(fx.ctx.filesDir, 'proj', rig.draft(dir, { cleanup: 'cd "$OFFICE_WORKSPACE_DIR" || exit 1' }), dir);
+  assert.ok(typeof published !== 'string', String(published));
+  const env = createEnvPlugin(fx.ctx, { aliveMs: 50, killGraceMs: 300 });
+  t.after(() => env.stop?.());
+  return { fx, rig, env };
+}
+
+test('a review with a test keeps the tester\'s worktree when its environment ran in a pr folder, runs there, and the cleanup then removes it', { skip }, async (t) => {
+  const { fx, rig, env } = await office(t);
+  fx.setRules([TESTER('Tested it.', { delayMs: 3000 }), MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', uiTest: true }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  const id = got.taskId;
+  const wt = path.join(fx.dir, fx.workers.get(got.workerId!)!.worktree!.path);
+  // What the tester does: the pull request's head in a worktree of its own inside its workspace, the environment set up there.
+  const prDir = path.join(wt, 'pr-3');
+  git(wt, 'worktree', 'add', '--detach', prDir, 'HEAD');
+  const ran = env.core.run(fx.task(id), 'setup', { dir: prDir, repos: [{ id: 'proj', dir: prDir, mainDir: fx.dir }] });
+  assert.ok(typeof ran !== 'string', String(ran));
+  if (typeof ran === 'string') return;
+  assert.equal((await env.core.runner.waitRun(id, ran.runId, 30_000)).status, 'ok');
+
+  const done = await fx.waitTask(id, inReview, 'the review column', 40_000);
+  assert.equal(done.workspace, undefined, 'the kept worktree never becomes the task\'s');
+  assert.ok(existsSync(wt) && existsSync(prDir), 'the tester\'s worktree stays');
+  assert.equal(readKept(fx.ctx.filesDir, id)?.kind, 'tester');
+  const ws = env.core.browserWorkspace(done);
+  assert.ok(typeof ws === 'object' && same(ws.dir, prDir), `a button runs in the pr folder, not the target branch: ${JSON.stringify(ws)}`);
+  const view = env.core.view(id);
+  assert.equal(view?.runnable, true);
+  assert.ok(same(view?.runsIn, prDir));
+  assert.equal(fx.workers.list().length, 0);
+
+  // Done: the environment's cleanup runs in the folder (it would fail if it was gone), and then the worktrees and the record go.
+  fx.repo.updateTask(id, { status: 'done' });
+  await env.lifecycle.reconcile(id);
+  assert.ok(rig.seen().some((s) => s.startsWith('cleanup:') && s.endsWith(prDir)), rig.seen().join(' | '));
+  assert.ok(!existsSync(wt) && !existsSync(prDir) && !branchLeft(fx, wt));
+  assert.ok(!git(fx.dir, 'worktree', 'list').includes('pr-3'));
+  assert.equal(readKept(fx.ctx.filesDir, id), undefined);
+});
+
+test('a review without a test keeps the reviewer\'s worktree, a Retry takes the earlier one away, and deleting the task removes the last', { skip }, async (t) => {
+  const { fx, env } = await office(t);
+  fx.setRules([MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude' }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  const id = got.taskId;
+  const first = path.join(fx.dir, fx.workers.get(got.workerId!)!.worktree!.path);
+  const done = await fx.waitTask(id, inReview, 'the review column', 40_000);
+  assert.equal(done.workspace, undefined);
+  assert.equal(readKept(fx.ctx.filesDir, id)?.kind, 'reviewer');
+  assert.ok(existsSync(first), 'the reviewer\'s worktree stays');
+  const ws = env.core.browserWorkspace(done);
+  assert.ok(typeof ws === 'object' && same(ws.dir, first));
+  const view = env.core.view(id);
+  assert.equal(view?.runnable, true);
+  assert.ok(same(view?.runsIn, first));
+
+  // A Retry reviews again in a new worktree (the task is stopped by hand here: a finished review has no Retry of its own): the earlier one is dropped, and the new one kept when it ends.
+  fx.repo.updateTask(id, { status: 'waiting', waitingReason: 'stopped', runState: 'idle' });
+  assert.equal(await fx.engine.retry(id, ADA), undefined);
+  await until('the first worktree to go', () => !existsSync(first), 30_000);
+  await fx.waitTask(id, inReview, 'the review column again', 40_000);
+  const second = readKept(fx.ctx.filesDir, id);
+  assert.ok(second && !same(path.join(fx.dir, second.worktree.path), first) && existsSync(path.join(fx.dir, second.worktree.path)));
+
+  // Deleting the task: the lifecycle takes the kept worktree away though the task is gone.
+  fx.repo.deleteTask(id);
+  await env.lifecycle.reconcile(id, true);
+  assert.ok(!existsSync(path.join(fx.dir, second.worktree.path)));
+  assert.equal(readKept(fx.ctx.filesDir, id), undefined);
+});
+
+test('a tester that did not run the environment in a folder of its own is sent home with its worktree removed, as before', { skip }, async (t) => {
+  const { fx, env } = await office(t);
+  fx.setRules([TESTER('Nothing to run.'), MAIN(APPROVED)]);
+  const got = await fx.engine.reviewPrs({ project: 'proj', prs: [pr(3)], tool: 'claude', uiTest: true }, ADA);
+  assert.ok(typeof got !== 'string', String(got));
+  if (typeof got === 'string') return;
+  const wt = path.join(fx.dir, fx.workers.get(got.workerId!)!.worktree!.path);
+  assert.equal(env.core.kept.has(got.taskId, 'tester'), false);
+  await fx.waitTask(got.taskId, inReview, 'the review column', 40_000);
+  await until('the tester\'s worktree to be removed', () => !existsSync(wt) && !branchLeft(fx, wt), 15_000);
+  // No tester's worktree is kept, so the reviewer's is (the review of a project with scripts): it has its own record.
+  assert.equal(readKept(fx.ctx.filesDir, got.taskId)?.kind, 'reviewer');
+});

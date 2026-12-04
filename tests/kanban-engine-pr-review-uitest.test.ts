@@ -134,6 +134,7 @@ test('uiTest: a task of its own, the tester first (an implementer in a fresh wor
   assert.equal(done.workspace, undefined, 'its worktree never became the task’s');
   assert.equal(done.branch, undefined);
   assert.equal(fx.workers.list().length, 0);
+  // No env plugin here (and the environment was never used): nothing is kept, the worktree goes as always (tests/kanban-env-review-kept.test.ts has the kept ones).
   await until('the tester’s worktree and branch to be removed', () => !existsSync(wt) && !branchLeft(fx, wt), 15_000);
   const comments = fx.repo.listComments(id).comments;
   assert.ok(comments.some((c) => c.kind === 'result' && /Saved the pictures of the login view/.test(c.text)), 'its reply is a result comment of the task');
