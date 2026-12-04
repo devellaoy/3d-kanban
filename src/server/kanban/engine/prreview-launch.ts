@@ -7,6 +7,7 @@ import type { Floor } from '../../floor.js';
 import { nextFreeSeat } from '../../../shared/layout.js';
 import type { KanbanCaller, KanbanContext } from '../registry.js';
 import type { DepartureIntent, KanbanComment, KanbanRun, KanbanPrReviewRequest, KanbanRole, KanbanTask, KanbanTool } from '../../../shared/kanban/types.js';
+import type { WorkerInfo } from '../../../shared/protocol.js';
 import type { ReviewPanelPart } from '../../../shared/kanban/review.js';
 import { sameRepo } from '../../../shared/floors.js';
 import { projectRepos, repoSources } from '../projects.js';
@@ -135,6 +136,17 @@ export class PrReviews {
     return { taskId, workerId };
   }
 
+  /**
+   * How a worker of the task goes home (workspace.ts homeCleanup), except that the main reviewer of a pull-request review keeps its worktrees
+   * when the environment plugin wants them for the task's Environment tab (they are recorded there, and removed with the task's environment).
+   */
+  async homeCleanup(task: KanbanTask, info: WorkerInfo): Promise<'keep' | 'all'> {
+    const how = homeCleanup(task, info);
+    if (how === 'keep' || info.kanban?.seat || !this.last(task.id) || !this.d.ctx.env?.wantsKept(task.id, info, 'reviewer')) return how;
+    await this.d.ctx.env.keep(task.id, info, 'reviewer');
+    return 'keep';
+  }
+
   /** The request of the task's latest pull-request review (for a Retry), as reviewPrs recorded it. */
   last(taskId: number): KanbanPrReviewRequest | undefined {
     const req = this.lastEvent(taskId)?.request;
@@ -207,6 +219,7 @@ export class PrReviews {
     const req = via.prReview ?? this.last(task.id);
     if (!req?.prs.length) return 'There are no pull requests to review: pick them again';
     this.solo.delete(task.id); // a new round: nothing of an older one's text
+    await this.d.ctx.env?.dropKept(task.id, 'reviewer'); // a Retry: the worktrees the last review kept go; a tester's (this review follows its test) stay
     const review = this.d.reviewSettings(task), tool: KanbanTool = req.tool ?? review.tool, same = !req.tool || req.tool === review.tool;
     const model = req.model ?? (same ? review.model : undefined), effort = req.effort ?? (same ? review.effort : undefined);
     const adapter = this.d.adapters[tool], involved = prReviewRepoIds(def, req.prs);

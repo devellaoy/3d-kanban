@@ -10,6 +10,7 @@ import type { KanbanRepository } from './db/repository.js';
 import type { KanbanSecrets } from './secrets.js';
 import type { KanbanSettingsStore } from './settings.js';
 import type { KanbanClientMsg, KanbanClientType, KanbanServerMsg } from '../../shared/kanban/protocol.js';
+import type { WorkerInfo } from '../../shared/protocol.js';
 import type { LanguageSettings } from '../../shared/language.js';
 import type { PromptId } from '../../shared/prompts.js';
 import type { KanbanPrBriefRequest, KanbanPrReviewRequest, KanbanTask, KanbanTool, KanbanTaskCard, PrRef, ProjectRepo } from '../../shared/kanban/types.js';
@@ -127,6 +128,20 @@ export interface KanbanRunAs {
   why(which: 'claude'): string;
 }
 
+/**
+ * What the engine asks of the environment plugin about a pull-request review's worktrees, which the review's task keeps on disk so its
+ * Environment tab can run the project's scripts (a worker sent home with 'keep' once `keep` has recorded them). The plugin removes them
+ * when the task's environment is cleaned up (see integrations/env/kept.ts).
+ */
+export interface KanbanEnvApi {
+  /** Whether the worker's worktrees should be kept for the task: a tester's when its environment ran in a folder inside them, a reviewer's when the project has scripts and no tester's are kept. */
+  wantsKept(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>, kind: 'tester' | 'reviewer'): boolean;
+  /** Records the worker's worktrees as the task's kept ones (an earlier record of other worktrees is dropped first). */
+  keep(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>, kind: 'tester' | 'reviewer'): Promise<void>;
+  /** Removes the task's kept worktrees and record, only the one of `kind` when given. Never throws. */
+  dropKept(taskId: number, kind?: 'tester' | 'reviewer'): Promise<void>;
+}
+
 /** What prForWorker answers to hand "O" back to upstream's draft PR. */
 export const PR_FALLBACK = 'fallback';
 
@@ -218,6 +233,8 @@ export interface KanbanContext {
   engine: KanbanEngineApi;
   pulls: KanbanPullsApi;
   refs: KanbanRefsApi;
+  /** The environment plugin's part, set when it is there (a stand-in context or an office without it keeps nothing: a review's worktrees go home with it). */
+  env?: KanbanEnvApi;
   /** A task's card as the board shows it now (review rounds and tool from the settings), or undefined when there's no such task. */
   card(taskId: number): KanbanTaskCard | undefined;
   /**

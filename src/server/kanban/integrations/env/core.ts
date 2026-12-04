@@ -15,6 +15,7 @@ import { isFolderProject, taskRepos } from '../../engine/compose.js';
 import { childEnv } from '../../../workers/env.js';
 import { kanbanWorkerEnv } from '../../workers.js';
 import type { KanbanContext, KanbanHookCaller } from '../../registry.js';
+import { KeptWorkspaces } from './kept.js';
 import { envKey, envParams, taskFields, taskWorkspace, wsDirs, type EnvTaskFields, type EnvWorkspace } from './params.js';
 import { EnvRunner, type EnvRunRequest, type EnvStarted } from './runner.js';
 import { allocateSlot, contentHash, getInfo, hasTaskEnv, isPrepared, projectScripts, readProjectRecord, readTaskState, removeTaskEnv, stateProject, taskScripts, updateTaskState, writeSnapshot, type ScriptSet } from './store.js';
@@ -46,12 +47,15 @@ export interface TaskScripts {
 
 export class EnvCore {
   readonly runner: EnvRunner;
+  /** The worktrees a pull-request review's task keeps (kept.ts): the last place a button runs in for a task that has no workspace of its own. */
+  readonly kept: KeptWorkspaces;
   /** A project's leftover cleanups changed (set by the plugin: its browsers get the project's status). */
   projectChanged?: (project: string) => void;
   /** How often each task's cleanup had failed when a run last changed: a change of it is a change of the project's leftovers. */
   private failures = new Map<number, number>();
 
   constructor(readonly ctx: KanbanContext, runnerOpts: Partial<ConstructorParameters<typeof EnvRunner>[0]> = {}) {
+    this.kept = new KeptWorkspaces(ctx);
     this.runner = new EnvRunner({ filesDir: ctx.filesDir, baseEnv: (id) => this.baseEnv(id), onChange: (id) => this.changed(id), ...runnerOpts });
   }
 
@@ -102,6 +106,8 @@ export class EnvCore {
     if (!set || (!st && !task)) return undefined;
     const scripts = set.manifest.scripts.map((s) => ({ ...s, run: this.runner.state(taskId, s.id) }));
     const cleanup = scripts.find((s) => s.kind === 'cleanup')?.run ?? { status: 'idle' as const };
+    // Where a button would run now (browserWorkspace), the task's own workspace first: the browser shows the folder, and nothing runs where there is none.
+    const ws = task && !taskEnded(task) ? this.browserWorkspace(task) : undefined;
     return {
       taskId,
       slot: st?.slot ?? 0,
@@ -114,8 +120,7 @@ export class EnvCore {
       cleanup,
       cleanupFailures: st?.cleanupFailures ?? 0,
       scriptsNewer: !!snap && !!latest && cur?.from !== 'newest' && contentHash(snap) !== contentHash(latest),
-      // As browserWorkspace decides, the cheap parts first: this is made on every change of a run, and asking what kind of project it is reads the checkouts.
-      ...(task && !taskEnded(task) && (task.workspace || st?.lastWorkspace || this.ownWorkspace(task)) ? { runnable: true } : {}),
+      ...(typeof ws === 'object' ? { runnable: true, runsIn: ws.dir } : {}),
       ...(task && taskEnded(task) ? { ended: true } : {}),
     };
   }
@@ -175,12 +180,16 @@ export class EnvCore {
     return taskWorkspace(def, task);
   }
 
-  /** Where a button runs: the task's workspace, else the last one the task's environment used; or why there is none. */
+  /**
+   * Where a button runs: the task's workspace, else the last one the task's environment used while it is still there, else the worktrees
+   * a pull-request review's reviewer kept (never a kept tester's own root: that is the target branch); or why there is none.
+   */
   browserWorkspace(task: KanbanTask): EnvWorkspace | string {
     const own = this.ownWorkspace(task);
     if (own) return own;
     const last = readTaskState(this.ctx.filesDir, task.id)?.lastWorkspace;
-    return last ?? `Task #${task.id} has no workspace yet`;
+    if (last && wsDirs(last).every((d) => existsSync(d))) return last;
+    return this.kept.reviewerWorkspace(task) ?? `Task #${task.id} has no workspace yet`;
   }
 
   // --- Runs ---------------------------------------------------------------------------------------

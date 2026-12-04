@@ -37,6 +37,8 @@ export async function launchUi(d: PrReviewDeps, req: KanbanPrReviewRequest, task
   const involved = projectRepos(def).filter((r) => !r.primary && r.kind === 'git').map((r) => r.id);
 
   const prev = slot(task, 'implementer').workerId ? floor.workers.get(slot(task, 'implementer').workerId!) : undefined;
+  // A test starts over: the worktrees an earlier test or review of the task kept (the environment plugin's) are taken away with the earlier tester's.
+  await d.ctx.env?.dropKept(task.id);
   if (prev) await floor.sendHome(prev.id, 'all', ENGINE);
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));
   // An earlier tester's report is not this one's: its files go, so the tester can create the report itself (the office's copies are
@@ -138,7 +140,9 @@ export function uiTestReport(own: string | undefined, reply: string): string {
 /**
  * The tester's turn ended with its reply. Its report (uiTestReport) is one text: it replaces whatever is at the report's path as
  * the office's own copy, which the reviewers read, and it is the `result` comment of the task. The tester goes home with its
- * worktree removed (a worker that is not a reviewer would keep it), and the review starts. Returns the machine event for that.
+ * worktree removed (a worker that is not a reviewer would keep it), unless the task's environment ran in a folder inside it: then the
+ * environment plugin keeps it (`env.wantsKept`) so a person can run that environment from the task's Environment tab. The review starts.
+ * Returns the machine event for that.
  */
 export async function uiEnded(d: PrReviewDeps, task: KanbanTask, live: Live, text: string, say: (kind: 'result', text: string) => void): Promise<{ type: 'prUiTested' }> {
   const report = uiTestReport(ownUiTestReport(d.ctx.repo, d.ctx.filesDir, task.id), text);
@@ -147,7 +151,12 @@ export async function uiEnded(d: PrReviewDeps, task: KanbanTask, live: Live, tex
   // What was kept goes in a task event, so a file that could not be replaced is never named to the reviewers: they get the text.
   keepUiTestReport(d.ctx.repo, d.ctx.filesDir, task.id, report);
   const floor = d.ctx.floor(live.floorId);
-  if (floor?.workers.get(live.workerId)) await floor.sendHome(live.workerId, 'all', ENGINE);
+  const info = floor?.workers.get(live.workerId);
+  if (info) {
+    const keep = !!d.ctx.env?.wantsKept(task.id, info, 'tester');
+    if (keep) await d.ctx.env!.keep(task.id, info, 'tester');
+    await floor!.sendHome(live.workerId, keep ? 'keep' : 'all', ENGINE);
+  }
   d.update(task.id, slotPatch('implementer', { workerId: null, sessionId: null }));
   return { type: 'prUiTested' };
 }

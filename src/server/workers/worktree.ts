@@ -66,6 +66,43 @@ export function lostMessage(info: WorkerInfo, missing: string[] = []): string {
   return `${info.name}'s worktree ${workspaceOf(info)}${missing.length ? ` (${missing.join(', ')})` : ''} was deleted outside agent-office — rebuild it or send ${info.name} home from its desk`;
 }
 
+/** One worktree of a workspace: its folder's name, the repository's git plumbing, the worktree in that repository's terms and the commit its merged pull request delivered, when known. */
+export interface WorkspaceTree {
+  name: string;
+  dir: string;
+  trees: Worktrees;
+  ref: WorktreeRef;
+  landed?: string;
+}
+
+/**
+ * Each worktree a worker across repositories has, its own floor's first (`floorDir`, `floorTrees`): its folder in the
+ * workspace, git plumbing for its repository, its worktree in that repository's terms, and the
+ * commit its merged pull request delivered, when known. Also for a workspace that outlived its worker (the kanban keeps a review's).
+ */
+export function workspaceTrees(floorDir: string, floorTrees: Worktrees, info: Pick<WorkerInfo, 'worktree' | 'repos'>, landed?: string, landedRepos?: Record<string, string | undefined>): WorkspaceTree[] {
+  const wt = info.worktree!;
+  return [
+    { name: path.basename(wt.path), dir: floorDir, trees: floorTrees, ref: wt, landed },
+    ...(info.repos ?? []).map((r) => ({
+      name: r.name,
+      dir: r.dir,
+      trees: new Worktrees(r.dir),
+      ref: { path: path.relative(realish(r.dir), worktreeDir(floorDir, r.path)), branch: r.branch, base: r.base },
+      landed: landedRepos?.[r.floor],
+    })),
+  ];
+}
+
+/** Removes each of a workspace's worktrees (and with 'all' their branches); what went wrong, one line per worktree that could not be. */
+export async function removeTrees(trees: WorkspaceTree[], how: 'worktree' | 'all'): Promise<string[]> {
+  const errors = await Promise.all(trees.map(async (t) => {
+    const error = await t.trees.remove(t.ref, how);
+    return error && `${t.name}: ${error}`;
+  }));
+  return errors.filter((e): e is string => !!e);
+}
+
 /** The worktrees of one floor's workers (see WorkerContext). */
 export class WorkerTrees {
   constructor(private ctx: WorkerContext) {}
@@ -150,32 +187,15 @@ export class WorkerTrees {
     }
     if (cleanup === 'keep') return { note: `Kept ${name}'s worktrees and branch ${branch} in ${where}` };
     const how = cleanup;
-    const errors = (await Promise.all(trees.map(async (t) => {
-      const error = await t.trees.remove(t.ref, how);
-      return error && `${t.name}: ${error}`;
-    }))).filter(Boolean);
+    const errors = await removeTrees(trees, how);
     if (errors.length) return { error: `Couldn't delete all of ${name}'s worktrees: ${errors.join('; ')}` };
     clearWorkspace(worktreeDir(this.ctx.dir, workspaceOf(info)!));
     return { note: how === 'all' ? `Deleted ${name}'s worktrees and branch ${branch} in ${where}` : `Deleted ${name}'s worktrees in ${where} and kept branch ${branch}` };
   }
 
-  /**
-   * Each worktree a worker across repositories has, its own floor's first: its folder in the
-   * workspace, git plumbing for its repository, its worktree in that repository's terms, and the
-   * commit its merged pull request delivered, when known.
-   */
-  private treesOf(info: WorkerInfo, landed?: string, landedRepos?: Record<string, string | undefined>): { name: string; dir: string; trees: Worktrees; ref: WorktreeRef; landed?: string }[] {
-    const wt = info.worktree!;
-    return [
-      { name: path.basename(wt.path), dir: this.ctx.dir, trees: this.ctx.trees, ref: wt, landed },
-      ...(info.repos ?? []).map((r) => ({
-        name: r.name,
-        dir: r.dir,
-        trees: new Worktrees(r.dir),
-        ref: { path: path.relative(realish(r.dir), worktreeDir(this.ctx.dir, r.path)), branch: r.branch, base: r.base },
-        landed: landedRepos?.[r.floor],
-      })),
-    ];
+  /** Each worktree a worker across repositories has (see workspaceTrees). */
+  private treesOf(info: WorkerInfo, landed?: string, landedRepos?: Record<string, string | undefined>): WorkspaceTree[] {
+    return workspaceTrees(this.ctx.dir, this.ctx.trees, info, landed, landedRepos);
   }
 
   /**

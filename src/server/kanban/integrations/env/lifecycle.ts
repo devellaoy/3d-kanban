@@ -3,6 +3,7 @@
 // archived, reset or deleted. reconcile() decides from the card and the files alone, so it is cheap and
 // idempotent, and runs one at a time per task.
 
+import { existsSync } from 'node:fs';
 import type { KanbanTask } from '../../../../shared/kanban/types.js';
 import { ENV_ACTIVE, taskEnded, type EnvCore } from './core.js';
 import { wsDirs, type EnvWorkspace } from './params.js';
@@ -46,6 +47,9 @@ export class EnvLifecycle {
   release(taskId: number): Promise<string | undefined> {
     return this.core.release(taskId, async () => {
       while (this.chains.has(taskId)) await this.chains.get(taskId);
+    }).then(async (project) => {
+      await this.core.kept.dropKept(taskId);
+      return project;
     });
   }
 
@@ -56,14 +60,13 @@ export class EnvLifecycle {
     const hasEnv = hasTaskEnv(ctx.filesDir, taskId);
     const project = task?.project ?? stateProject(readTaskState(ctx.filesDir, taskId));
     const scripts = project ? projectScripts(ctx.filesDir, project) : undefined;
-    if (!hasEnv && !scripts) return;
+    // A pull-request review's kept worktrees follow the task as an environment does: they go with the task, and with its environment's cleanup.
+    const keeps = this.core.kept.has(taskId);
+    if (!hasEnv && !scripts && !keeps) return;
     // The row is the truth: a removal message for a task that is back (or was never gone) changes nothing.
-    if (!task) {
+    if (!task || this.ended(task)) {
       if (hasEnv) await this.cleanup(taskId, project, retry);
-      return;
-    }
-    if (this.ended(task)) {
-      if (hasEnv) await this.cleanup(taskId, project, retry);
+      else if (keeps) await this.core.kept.dropKept(taskId);
       return;
     }
     if (task.status === 'on_hold') {
@@ -113,11 +116,12 @@ export class EnvLifecycle {
       const st = readTaskState(ctx.filesDir, taskId);
       const snap = taskScripts(ctx.filesDir, taskId);
       if (st?.dirty && st.params && snap) {
-        const r = this.core.startCleanup(taskId, snap, st.workspace ?? st.lastWorkspace?.dir ?? ctx.filesDir, st.params);
+        const r = this.core.startCleanup(taskId, snap, [st.workspace, st.lastWorkspace?.dir].find((d) => d && existsSync(d)) ?? ctx.filesDir, st.params);
         if (typeof r === 'string') throw new Error(r);
         if (await this.kept(taskId, project, r.runId)) return;
       } else await runner.stopAll(taskId);
       removeTaskEnv(ctx.filesDir, taskId);
+      await this.core.kept.dropKept(taskId); // only now: the cleanup runs in the folder
       this.core.push(taskId);
       if (project) this.core.projectChanged?.(project);
     } finally {
