@@ -182,6 +182,8 @@ export interface GhPullDetail {
   repo: GhRepoInfo;
   /** Who gh is signed in as on the server, and so who comments from the office appear from ('' if unknown). */
   viewer: string;
+  /** GitHub only: the head commit as it was read just now (the board card's may be a poll old); a review is pinned to it. */
+  headRefOid?: string;
   /** GitHub only: what happened to the PR, its comments and reviews included as `ref`s, in GitHub's order. */
   events?: GhTimelineEvent[];
   /** GitHub only: the line-comment threads and whether each is resolved. */
@@ -208,6 +210,10 @@ export const GH_COMMENT_MAX = 65536;
 /** Longer than any label name: GitHub stops at 50 characters, and JS counts an emoji as two. */
 export const GH_LABEL_MAX = 100;
 
+/** What a review submitted from the PR window says (GitHub's review events). */
+export type GhReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT';
+export const GH_REVIEW_EVENTS: readonly GhReviewEvent[] = ['APPROVE', 'REQUEST_CHANGES', 'COMMENT'];
+
 export type GitHubClientMsg =
   | { t: 'gh.refresh' }
   /** Merge a pull request; the answer comes back as gh.merged. */
@@ -221,6 +227,8 @@ export type GitHubClientMsg =
   | { t: 'gh.resolve'; number: number; repo?: string; thread: string; resolved: boolean }
   /** Close an issue, or a pull request without merging it; the answer comes back as gh.closed. */
   | { t: 'gh.close'; kind: 'issue' | 'pull'; number: number; repo?: string; comment?: string; reason?: GhCloseReason; deleteBranch?: boolean }
+  /** Submit a review on a PR (approve it, request changes, or only comment), as whoever asks; answered with gh.reviewed. `commit` is the head commit that was looked at. */
+  | { t: 'gh.review'; number: number; repo?: string; event: GhReviewEvent; body?: string; commit?: string }
   /** Put labels on an issue or PR and take others off, as the server's gh account; answered with gh.labeled. */
   | { t: 'gh.labels'; kind: 'issue' | 'pull'; number: number; repo?: string; add: string[]; remove: string[] };
 
@@ -238,5 +246,7 @@ export type GitHubServerMsg =
   | { t: 'gh.resolved'; number: number; repo?: string; thread: string; resolved?: boolean; error?: string }
   /** Sent to whoever asked to close it. */
   | { t: 'gh.closed'; kind: 'issue' | 'pull'; number: number; repo?: string; error?: string }
+  /** Sent to whoever submitted the review. */
+  | { t: 'gh.reviewed'; number: number; repo?: string; error?: string }
   /** Sent to whoever changed them: the labels it has now, or why they didn't change. */
   | { t: 'gh.labeled'; kind: 'issue' | 'pull'; number: number; repo?: string; labels?: GhLabel[]; error?: string };

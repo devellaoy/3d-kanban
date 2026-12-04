@@ -1,7 +1,7 @@
-// The floor's GitHub boards: refreshing them, and merging, commenting on, closing and labeling
+// The floor's GitHub boards: refreshing them, and merging, commenting on, reviewing, closing and labeling
 // issues and pull requests, as whoever asks (see withGitHub).
 import type { GitHubClientMsg } from '../../../shared/protocol.js';
-import { GH_COMMENT_MAX, GH_LABEL_MAX } from '../../../shared/protocol.js';
+import { GH_COMMENT_MAX, GH_LABEL_MAX, GH_REVIEW_EVENTS } from '../../../shared/protocol.js';
 import { num, str } from '../../office/input.js';
 import { ghRepoOf, notInProject } from '../../kanban/office.js';
 import { refreshWall } from '../../kanban/integrations/issues/wall.js';
@@ -117,6 +117,32 @@ export const githubHandlers = {
       c,
       github,
       (as) => void github.resolveThread(n, thread, resolved, as).then(answer),
+      (error) => answer({ error }),
+    );
+  },
+  'gh.review'(ctx, c, msg) {
+    const who = c.peer.name;
+    const floor = here(ctx, c);
+    const n = num(msg.number);
+    if (!floor || !Number.isSafeInteger(n) || n <= 0) return;
+    const event = GH_REVIEW_EVENTS.find((e) => e === msg.event);
+    if (!event) return;
+    const ghRepo = ghRepoOf((msg as { repo?: unknown }).repo);
+    const answer = (rest: object = {}) => ctx.sendTo(c, { t: 'gh.reviewed', number: n, ...(ghRepo ? { repo: ghRepo } : {}), ...rest } as never);
+    const body = typeof msg.body === 'string' ? msg.body.trim() : '';
+    const commit = typeof msg.commit === 'string' && /^[0-9a-f]{40}$/.test(msg.commit) ? msg.commit : undefined;
+    if (body.length > GH_COMMENT_MAX) return answer({ error: `GitHub takes comments of up to ${GH_COMMENT_MAX} characters` });
+    if (!body && event !== 'APPROVE') return answer({ error: 'The review needs a comment' });
+    const github = floor.githubFor(ghRepo);
+    if (!github) return answer({ error: notInProject(ghRepo) });
+    ctx.withRepoHost(
+      c,
+      github,
+      (as) =>
+        void github.submitReview(n, event, body, commit, as).then((error) => {
+          answer({ error });
+          if (!error) ctx.toastFloor(floor, event === 'APPROVE' ? `${who} approved PR #${n}` : event === 'REQUEST_CHANGES' ? `${who} requested changes on PR #${n}` : `${who} reviewed PR #${n}`);
+        }),
       (error) => answer({ error }),
     );
   },

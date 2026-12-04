@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { commentWithPictures } from './ghattach.js';
-import type { GhCheck, GhCloseReason, GhComment, GhIssue, GhIssueDetail, GhLabel, GhMergeMethod, GhPull, GhPullDetail, GhRepoInfo, GhReviewComment, GhState } from '../shared/protocol.js';
+import type { GhCheck, GhCloseReason, GhComment, GhIssue, GhIssueDetail, GhLabel, GhMergeMethod, GhPull, GhPullDetail, GhRepoInfo, GhReviewComment, GhReviewEvent, GhState } from '../shared/protocol.js';
 import { openedFromOfficeBy } from '../shared/officepr.js';
 import type { GhAs } from './signins.js';
 import { checkoutRepo, repoApi, repoFlag } from './ghrepo.js';
@@ -10,6 +10,7 @@ import { hostedRepoOf, type HostedRepo } from './hosting/board.js';
 import type { HostAs } from './hosting/provider.js';
 import { HostedBoard } from './hosting/hosted-board.js';
 import { GhAssets, type GhAssetResult } from './ghassets.js';
+import { submitReview } from './github-review.js';
 import { readHistory, resolveMutation, resolvedOf, reviewCommentOf, threadIsOf, REVIEW_COMMENT_JQ, THREAD_OWNER_QUERY } from './github-history.js';
 
 const REFRESH_MS = 90_000;
@@ -32,7 +33,7 @@ export function gh(args: string[], cwd: string, timeout = 30_000, env?: Record<s
       if (err) {
         const msg = (stderr || err.message || '').trim().split('\n').slice(-2).join(' ');
         const signedOut = env && /auth login|not logged in|authentication/i.test(msg);
-        reject(new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'GitHub CLI (gh) is not installed on the server' : signedOut ? 'Your GitHub sign-in stopped working — sign in again (☰ → 🔐 Your sign-ins)' : friendly(msg)));
+        reject(Object.assign(new Error((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'GitHub CLI (gh) is not installed on the server' : signedOut ? 'Your GitHub sign-in stopped working — sign in again (☰ → 🔐 Your sign-ins)' : friendly(msg)), { stdout })); // stdout: `gh api` prints GitHub's answer there (see github-review.ts)
       } else resolve(stdout);
     });
   });
@@ -201,7 +202,7 @@ export class GitHub {
    * GitHub login of whoever asked, when they're signed in to their own; else it's the office's.
    */
   async pullDetail(n: number, me?: string): Promise<GhPullDetail> {
-    const fields = 'number,body,state,isDraft,reviewDecision,headRefName,baseRefName,mergeable,mergeStateStatus,commits,comments,reviews,statusCheckRollup';
+    const fields = 'number,body,state,isDraft,reviewDecision,headRefName,baseRefName,mergeable,mergeStateStatus,headRefOid,commits,comments,reviews,statusCheckRollup';
     const jq = `.[] | ${REVIEW_COMMENT_JQ}`;
     const [view, lines, repo, viewer, history] = await Promise.all([
       this.gh(['pr', 'view', String(n), ...repoFlag(this.target), '--json', fields], this.dir),
@@ -229,6 +230,7 @@ export class GitHub {
       mergeable: p.mergeable ?? 'UNKNOWN',
       mergeStateStatus: p.mergeStateStatus ?? 'UNKNOWN',
       commits: (p.commits ?? []).length,
+      ...(typeof p.headRefOid === 'string' ? { headRefOid: p.headRefOid } : {}),
       comments: commentsOf(p.comments),
       // A line comment also makes an empty COMMENTED review; the comment itself is shown instead.
       reviews: commentsOf(p.reviews).filter((r) => r.body.trim() || r.state !== 'COMMENTED'),
@@ -323,6 +325,13 @@ export class GitHub {
     const url = (await this.gh(['api', '--method', 'POST', repoApi(this.target, `pulls/${n}/reviews`), '-F', `body=@${file}`, '-f', 'event=COMMENT', '--jq', '.html_url'], this.dir, 60_000, as?.env)).trim();
     void this.refreshPulls();
     return url;
+  }
+
+  /** Submits a review (approve, request changes or comment). Returns an error. */
+  async submitReview(n: number, event: GhReviewEvent, body: string, commit: string | undefined, as?: GhAs): Promise<string | undefined> {
+    const error = await submitReview(this.gh, this.target, n, event, body, commit, this.dir, as?.env);
+    if (!error) void this.refreshPulls();
+    return error;
   }
 
   /** Merges a PR, or with `auto` has GitHub merge it once its requirements pass. Returns an error. */

@@ -135,6 +135,7 @@ export const CLIENT_MSG_CLASS = {
   'gh.reply': 'deny',
   'gh.resolve': 'deny',
   'gh.close': 'deny',
+  'gh.review': 'deny',
   'gh.labels': 'deny',
   'queue.add': 'deny',
   'queue.remove': 'deny',

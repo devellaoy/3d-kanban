@@ -481,6 +481,12 @@ test('settings, accounts, sign-ins and the boards answer as before', async () =>
 
   a.send({ t: 'gh.merge', number: 0, method: 'squash', deleteBranch: false });
   a.send({ t: 'gh.close', kind: 'nope', number: 3 });
+  a.send({ t: 'gh.review', number: 3, event: 'NOPE', body: 'x' });
+  a.send({ t: 'gh.review', number: 0, event: 'COMMENT', body: 'x' });
+  a.send({ t: 'gh.review', number: 3, event: 'REQUEST_CHANGES', body: '  ' });
+  assert.deepEqual(await a.take('gh.reviewed'), { t: 'gh.reviewed', number: 3, error: 'The review needs a comment' });
+  a.send({ t: 'gh.review', number: 3, repo: 'o/r', event: 'COMMENT', body: 'x'.repeat(GH_COMMENT_MAX + 1) });
+  assert.deepEqual(await a.take('gh.reviewed'), { t: 'gh.reviewed', number: 3, repo: 'o/r', error: `GitHub takes comments of up to ${GH_COMMENT_MAX} characters` });
   a.send({ t: 'gh.comment', kind: 'issue', number: 3, body: '  ' });
   assert.deepEqual(await a.take('gh.commented'), { t: 'gh.commented', kind: 'issue', number: 3, error: 'The comment is empty' });
   a.send({ t: 'gh.reply', number: 3, to: 77, body: '  ' });
@@ -545,7 +551,7 @@ test('settings, accounts, sign-ins and the boards answer as before', async () =>
   // The last word: nothing else came back for any of it.
   a.send({ t: 'ping', at: 44 });
   assert.equal((await a.take('pong')).at, 44);
-  assert.deepEqual([...a.pending('toast'), ...a.pending('gh.merged'), ...a.pending('gh.closed')], []);
+  assert.deepEqual([...a.pending('toast'), ...a.pending('gh.merged'), ...a.pending('gh.closed'), ...a.pending('gh.reviewed')], []);
   a.send({ t: 'machine.limit', limit: null });
   await a.take('machine', (m) => m.state.limit === undefined);
   await a.close();

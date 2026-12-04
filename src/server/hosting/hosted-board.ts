@@ -5,7 +5,7 @@
 // or closing from the office) says so instead.
 
 import { readFile } from 'node:fs/promises';
-import type { GhCloseReason, GhComment, GhIssue, GhIssueDetail, GhLabel, GhMergeMethod, GhPull, GhPullDetail, GhRepoInfo, GhReviewComment, GhState } from '../../shared/protocol.js';
+import type { GhCloseReason, GhComment, GhIssue, GhIssueDetail, GhLabel, GhMergeMethod, GhPull, GhPullDetail, GhRepoInfo, GhReviewComment, GhReviewEvent, GhState } from '../../shared/protocol.js';
 import { hostLabel, orgOf } from '../../shared/hosting/remote.js';
 import { hostCredentials } from './index.js';
 import { hostedCard, hostedComment, hostedDiff, hostedPullDetail, hostedPulls, notOnHost, type HostedRepo } from './board.js';
@@ -98,6 +98,10 @@ export class HostedBoard {
     const host = hostCredentials()?.as(owner, this.hosted.host, orgOf(this.hosted)) ?? `Posting the review needs ${hostLabel(this.hosted.host)} credentials (${SIGN_INS})`;
     if (typeof host === 'string') throw new Error(host);
     return (await hostedComment(this.hosted, n, await readFile(file, 'utf8'), host)) ?? '';
+  }
+
+  submitReview(_n: number, _event: GhReviewEvent, _body: string, _commit: string | undefined): Promise<string | undefined> {
+    return Promise.resolve(notOnHost('Reviewing', this.hosted.host));
   }
 
   merge(_n: number, _method: GhMergeMethod, _deleteBranch: boolean, _auto: boolean): Promise<string | undefined> {

@@ -104,6 +104,7 @@ export const SERVER_MSG_OUT = {
   'gh.replied': 'drop',
   'gh.resolved': 'drop',
   'gh.closed': 'drop',
+  'gh.reviewed': 'drop',
   'gh.labeled': 'drop',
   'floor.repos': 'drop',
   'floor.added': 'drop',
