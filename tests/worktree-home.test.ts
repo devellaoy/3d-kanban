@@ -639,21 +639,30 @@ test('unbuiltWorkspaces names the linked workspace packages whose main is not ma
   assert.deepEqual(unbuiltWorkspaces(path.join(dir, 'nowhere')), []);
 });
 
-test('prune keeps a worktree a task keeps for its environment (a pull-request review), and says which task, even with --force', async (t) => {
+test('prune keeps a worktree a task keeps for its environment, found in the office\'s own home (not in the repository), and prunes a same-named branch of an unrelated repository', async (t) => {
   const { dir } = fixture(t);
+  const other = fixture(t);
+  const home = mkdtempSync(path.join(tmpdir(), 'agent-office-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
   const made = new Worktrees(dir).create('pip-11');
   if (typeof made === 'string') return assert.fail(made);
-  const kept = path.join(dir, '.agent-office', 'kanban', 'env', 'kept');
+  git(other.dir, 'branch', made.branch); // only a branch of the same name, in a repository no task keeps anything of
+  const kept = path.join(home, '.agent-office', 'kanban', 'env', 'kept');
   mkdirSync(kept, { recursive: true });
   writeFileSync(path.join(kept, '77.json'), JSON.stringify({ kind: 'reviewer', project: 'proj', dir, worktree: { path: made.path, branch: made.branch } }));
-  const lines: string[] = [];
-  const log = console.log;
-  console.log = (...a: unknown[]) => void lines.push(a.join(' '));
-  try {
-    assert.equal(await prune([dir, '--force']), 0);
-  } finally {
-    console.log = log;
-  }
+  const run = async (target: string) => {
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...a: unknown[]) => void lines.push(a.join(' '));
+    try {
+      assert.equal(await prune([target, '--force', '--home', home]), 0);
+    } finally {
+      console.log = log;
+    }
+    return lines.join('\n');
+  };
+  assert.match(await run(dir), /kept\s+office\/pip-11\s+kept for task #77's environment/);
   assert.ok(existsSync(path.join(dir, made.path, 'a.txt')));
-  assert.match(lines.join('\n'), /kept\s+office\/pip-11\s+kept for task #77's environment/);
+  assert.match(await run(other.dir), /removed\s+office\/pip-11/);
+  assert.equal(git(other.dir, 'branch', '--list', made.branch), '');
 });

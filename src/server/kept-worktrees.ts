@@ -7,15 +7,21 @@ import path from 'node:path';
 import { realish, worktreeDir } from './worktree-home.js';
 
 export interface KeptHold {
+  /** One entry per kept worktree: the repository it belongs to (the record's project folder, or a repository of its `repos`) and its office/* branch. */
+  trees: { repoDir: string; branch: string }[];
   taskId: number;
   /** The folders it holds, absolute and real: the workspace's root (the worktree itself, or the folder holding several) and each worktree. */
   roots: string[];
-  branches: string[];
 }
 
-/** The kept worktrees of the office whose project folder is `officeDir`, one per task. Empty when there are none. */
-export function keptHolds(officeDir: string): KeptHold[] {
-  const folder = path.join(officeDir, '.agent-office', 'kanban', 'env', 'kept');
+/** The kept worktrees recorded in the offices whose data is in `officeDirs` (see config.ts officeDirsFor), one per task. Empty when there are none. */
+export function keptHolds(officeDirs: string[]): KeptHold[] {
+  const out: KeptHold[] = [];
+  for (const officeDir of officeDirs) out.push(...keptIn(path.join(officeDir, '.agent-office', 'kanban', 'env', 'kept')));
+  return out;
+}
+
+function keptIn(folder: string): KeptHold[] {
   let names: string[];
   try {
     names = readdirSync(folder);
@@ -27,12 +33,13 @@ export function keptHolds(officeDir: string): KeptHold[] {
     const id = /^(\d+)\.json$/.exec(n)?.[1];
     if (!id) continue;
     try {
-      const k = JSON.parse(readFileSync(path.join(folder, n), 'utf8')) as { dir?: string; worktree?: { path?: string; branch?: string }; repos?: { path?: string; branch?: string }[] };
+      const k = JSON.parse(readFileSync(path.join(folder, n), 'utf8')) as { dir?: string; worktree?: { path?: string; branch?: string }; repos?: { path?: string; branch?: string; dir?: string }[] };
       if (!k.dir || !k.worktree?.path) continue;
       const trees = [k.worktree, ...(k.repos ?? [])].filter((t) => t.path);
       const abs = trees.map((t) => realish(worktreeDir(k.dir!, t.path!)));
       const root = k.repos?.length ? path.dirname(abs[0]) : abs[0];
-      out.push({ taskId: Number(id), roots: [...new Set([root, ...abs])], branches: trees.flatMap((t) => (t.branch ? [t.branch] : [])) });
+      const repoDirs = [k.dir, ...(k.repos ?? []).map((r) => r.dir ?? k.dir!)];
+      out.push({ taskId: Number(id), roots: [...new Set([root, ...abs])], trees: trees.flatMap((t, i) => (t.branch ? [{ repoDir: realish(repoDirs[i]), branch: t.branch }] : [])) });
     } catch {
       // not a record
     }
@@ -47,4 +54,10 @@ export function keptTaskOf(holds: KeptHold[], abs: string): number | undefined {
     const rel = path.relative(r, real);
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   }))?.taskId;
+}
+
+/** The task that keeps `branch` of the repository in `repoDir` (a same-named branch of another repository is nobody's). */
+export function keptBranchTask(holds: KeptHold[], repoDir: string, branch: string): number | undefined {
+  const real = realish(repoDir);
+  return holds.find((h) => h.trees.some((t) => t.repoDir === real && t.branch === branch))?.taskId;
 }

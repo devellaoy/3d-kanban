@@ -2,7 +2,8 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { keptHolds, keptTaskOf } from './kept-worktrees.js';
+import { officeDirsFor } from './config.js';
+import { keptBranchTask, keptHolds, keptTaskOf } from './kept-worktrees.js';
 import { WORKSPACE_FILES, Worktrees, describeWork, gitError } from './worktrees.js';
 import { LEGACY_WORKTREES_DIR, officeOfWorktree, realish, worktreeDir, worktreeHomes } from './worktree-home.js';
 
@@ -22,6 +23,8 @@ there still lists it, and pruning each project clears them out after.
 Options:
   -n, --dry-run   Show what would be removed and change nothing
   -f, --force     Remove leftovers even when they hold work
+      --home <dir>  The office's home when it was started with --home (default: $AGENT_OFFICE_HOME, else ~/agent-office; an
+                  office started in [dir] itself is found too). Worktrees a kanban task keeps for its environment are listed there.
   -h, --help      Show this help
 `;
 
@@ -63,12 +66,15 @@ export async function prune(argv: string[]): Promise<number> {
   let dir = process.cwd();
   let dryRun = false;
   let force = false;
-  for (const a of argv) {
+  let home: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
     if (a === '-h' || a === '--help') {
       process.stdout.write(HELP);
       return 0;
     } else if (a === '-n' || a === '--dry-run') dryRun = true;
     else if (a === '-f' || a === '--force') force = true;
+    else if (a === '--home' && argv[i + 1]) home = argv[++i];
     else if (a.startsWith('-')) {
       console.error(`agent-office prune: unknown option ${a}\n`);
       process.stderr.write(HELP);
@@ -99,7 +105,7 @@ export async function prune(argv: string[]): Promise<number> {
   }
 
   // A pull-request review's task keeps its worktrees for its Environment tab: the task, not a worker, holds them.
-  const holds = keptHolds(dir);
+  const holds = keptHolds(officeDirsFor(dir, home));
   const heldWhy = (taskId: number) => `kept for task #${taskId}'s environment: finish or archive the task to remove it`;
   const trees = new Worktrees(dir);
   const { worktrees, branches, strays, elsewhere } = await trees.list();
@@ -159,7 +165,7 @@ export async function prune(argv: string[]): Promise<number> {
       keep(branch, `checked out at ${abs}`);
       continue;
     }
-    const holder = keptTaskOf(keptHolds(office), abs);
+    const holder = keptTaskOf(keptHolds(officeDirsFor(office, home)), abs);
     if (holder !== undefined) {
       keep(branch, `${heldWhy(holder)}, in ${abs}`);
       continue;
@@ -180,9 +186,9 @@ export async function prune(argv: string[]): Promise<number> {
   }
   for (const branch of branches) {
     if (withWorktree.has(branch)) continue;
-    const heldBranch = holds.find((h) => h.branches.includes(branch));
-    if (heldBranch) {
-      keep(branch, heldWhy(heldBranch.taskId));
+    const heldBranch = keptBranchTask(holds, dir, branch);
+    if (heldBranch !== undefined) {
+      keep(branch, heldWhy(heldBranch));
       continue;
     }
     const owner = ownerOfBranch.get(branch);
