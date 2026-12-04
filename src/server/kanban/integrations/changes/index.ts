@@ -9,6 +9,10 @@
 //   GET /api/kanban/tasks/<id>/commits?repo=<repoId>        → KanbanCommitList
 //   GET /api/kanban/tasks/<id>/commit?repo=<repoId>&hash=<sha> → KanbanCommitChanges
 //   GET /api/kanban/tasks/<id>/uncommitted?repo=<repoId>     → KanbanUncommitted (git status only)
+//   GET /api/kanban/tasks/<id>/branches?repo=<repoId>        → KanbanBranchList (what a change can be compared against)
+//
+// `changes`, `commits` and `commit` take an optional `base=<branch>`: the change is then measured
+// against that branch (origin's, else the local one) instead of the repository's default base.
 //
 // Git runs read-only, with argument lists and timeouts. The only network is a `git fetch` of the
 // project's checkout, started in the background at most every few minutes and never waited for: the
@@ -19,14 +23,15 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { KanbanContext, KanbanPlugin } from '../../registry.js';
-import type { KanbanChangesList, KanbanCommitChanges, KanbanCommitList, KanbanRepoChanges, KanbanUncommitted, KanbanRepoChangesInfo, KanbanTask, ProjectRepo } from '../../../../shared/kanban/types.js';
+import type { KanbanBranchList, KanbanChangesList, KanbanCommitChanges, KanbanCommitList, KanbanRepoChanges, KanbanUncommitted, KanbanRepoChangesInfo, KanbanTask, ProjectRepo } from '../../../../shared/kanban/types.js';
 import { PROJECT_ID_RE, REPO_ID_RE } from '../../../../shared/kanban/protocol.js';
 import { repoFloorId } from '../../projects.js';
+import { BRANCH_RE } from '../../repos-file.js';
 import { sendJson } from '../util.js';
-import { HASH_RE, REF_RE, branchOf, commitDiff, commitOf, commitsIn, diffRange, firstCommit, originHead, uncommittedCount, workingTree } from './git.js';
+import { HASH_RE, REF_RE, branchOf, commitDiff, commitOf, commitsIn, diffRange, firstCommit, listBranches, mergeBase, originHead, uncommittedCount, workingTree } from './git.js';
 import { worktreeDir } from '../../../worktree-home.js';
 
-const ROUTE_RE = /^\/api\/kanban\/tasks\/(\d{1,12})\/(changes|commits|commit|uncommitted)$/;
+const ROUTE_RE = /^\/api\/kanban\/tasks\/(\d{1,12})\/(changes|commits|commit|uncommitted|branches)$/;
 /** A checkout is fetched at most this often. */
 const FETCH_EVERY_MS = 5 * 60_000;
 const FETCH_TIMEOUT_MS = 60_000;
@@ -64,8 +69,20 @@ function worktreeOf(ctx: KanbanContext, task: KanbanTask, repo: ProjectRepo): { 
   return existsSync(dir) ? { dir, base: w.base, branch: w.branch, from: w.from } : undefined;
 }
 
+/** The change measured against the branch the user chose (origin's, else the local one). */
+async function withChosen(info: KanbanRepoChangesInfo, dir: string, headSha: string, chosen: string, repo: ProjectRepo, worktree: boolean): Promise<Located> {
+  const b = await firstCommit(dir, [`refs/remotes/origin/${chosen}`, `refs/heads/${chosen}`]);
+  const withHead = { ...info, headCommit: headSha, baseChosen: chosen };
+  if (!b) return { info: { ...withHead, error: `The branch ${chosen} isn't in ${repo.name}'s checkout (or on its origin)` }, dir, headSha, worktree };
+  const label = b.ref.startsWith('refs/remotes/') ? `origin/${chosen}` : chosen;
+  // Nothing to measure from: a diff would fail, and its commits would be the branch's whole history.
+  const fork = await mergeBase(dir, b.sha, headSha);
+  if (!fork) return { info: { ...withHead, error: `${label} shares no history with ${info.branch ?? 'the task’s branch'}, so there is nothing to compare` }, dir, headSha, worktree };
+  return { info: { ...withHead, base: label, baseCommit: b.sha, forkCommit: fork }, dir, baseSha: b.sha, headSha, worktree };
+}
+
 /** Works out where `repo`'s change is and what it's measured against. */
-export async function locate(ctx: KanbanContext, task: KanbanTask, repo: ProjectRepo, kick?: (dir: string) => void): Promise<Located> {
+export async function locate(ctx: KanbanContext, task: KanbanTask, repo: ProjectRepo, kick?: (dir: string) => void, chosen?: string): Promise<Located> {
   const base: KanbanRepoChangesInfo = { id: repo.id, name: repo.name, ...(repo.primary ? { primary: true } : {}), source: 'checkout' };
   if (repo.kind !== 'git') return { info: { ...base, error: 'A folder repository has no git history to show' }, worktree: false };
   const wt = worktreeOf(ctx, task, repo);
@@ -74,9 +91,11 @@ export async function locate(ctx: KanbanContext, task: KanbanTask, repo: Project
     const info: KanbanRepoChangesInfo = { ...base, source: 'worktree', ...(branch ? { branch } : {}) };
     const headSha = await commitOf(wt.dir, 'HEAD');
     if (!headSha) return { info: { ...info, error: "git can't read the worktree" }, dir: wt.dir, worktree: true };
+    if (chosen) return withChosen(info, wt.dir, headSha, chosen, repo, true);
     const baseBranch = repo.baseBranch ?? wt.from ?? (await originHead(wt.dir));
     const b = await firstCommit(wt.dir, [baseBranch && `origin/${baseBranch}`, baseBranch, wt.base]);
-    return { info: { ...info, headCommit: headSha, ...(b ? { base: b.ref === wt.base ? b.ref.slice(0, 12) : b.ref, baseCommit: b.sha } : { error: 'Its base branch is unknown' }) }, dir: wt.dir, baseSha: b?.sha, headSha, worktree: true };
+    const fork = b && (await mergeBase(wt.dir, b.sha, headSha));
+    return { info: { ...info, headCommit: headSha, ...(b ? { base: b.ref === wt.base ? b.ref.slice(0, 12) : b.ref, baseCommit: b.sha, ...(fork ? { forkCommit: fork } : {}) } : { error: 'Its base branch is unknown' }) }, dir: wt.dir, baseSha: b?.sha, headSha, worktree: true };
   }
   const dir = repo.dir;
   if (!existsSync(dir)) return { info: { ...base, error: `${dir} isn't there` }, worktree: false };
@@ -86,10 +105,12 @@ export async function locate(ctx: KanbanContext, task: KanbanTask, repo: Project
   const head = await firstCommit(dir, [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]);
   const info: KanbanRepoChangesInfo = { ...base, branch };
   if (!head) return { info: { ...info, error: `The branch ${branch} isn't in ${repo.name}'s checkout (or on its origin)` }, dir, worktree: false };
+  if (chosen) return withChosen({ ...info, headCommit: head.sha }, dir, head.sha, chosen, repo, false);
   const baseBranch = repo.baseBranch ?? (await originHead(dir)) ?? (await branchOf(dir));
   const b = await firstCommit(dir, [baseBranch && `origin/${baseBranch}`, baseBranch]);
   if (!b) return { info: { ...info, headCommit: head.sha, error: 'Its base branch is unknown' }, dir, headSha: head.sha, worktree: false };
-  return { info: { ...info, headCommit: head.sha, base: b.ref, baseCommit: b.sha }, dir, baseSha: b.sha, headSha: head.sha, worktree: false };
+  const fork = await mergeBase(dir, b.sha, head.sha);
+  return { info: { ...info, headCommit: head.sha, base: b.ref, baseCommit: b.sha, ...(fork ? { forkCommit: fork } : {}) }, dir, baseSha: b.sha, headSha: head.sha, worktree: false };
 }
 
 export function createChangesPlugin(ctx: KanbanContext, opts: ChangesOptions = {}): KanbanPlugin {
@@ -127,9 +148,21 @@ export function createChangesPlugin(ctx: KanbanContext, opts: ChangesOptions = {
     if (!repoParam || !(REPO_ID_RE.test(repoParam) || PROJECT_ID_RE.test(repoParam))) return sendJson(res, 400, { error: 'repo must be one of the task’s repository ids' }), true;
     const repo = repos.find((r) => r.id === repoParam);
     if (!repo) return sendJson(res, 404, { error: `${repoParam} isn't one of task #${task.id}'s repositories` }), true;
+    const baseParam = url.searchParams.get('base');
+    if (baseParam !== null && m[2] !== 'branches' && m[2] !== 'uncommitted' && !(BRANCH_RE.test(baseParam) && REF_RE.test(baseParam))) return sendJson(res, 400, { error: 'base must be a branch name' }), true;
+    // `uncommitted` is the worktree against its HEAD: no base to work out.
+    const base = m[2] === 'uncommitted' ? undefined : baseParam ?? undefined;
+    if (m[2] === 'branches') {
+      const wt = worktreeOf(ctx, task, repo);
+      const dir = wt?.dir ?? (existsSync(repo.dir) ? repo.dir : undefined);
+      const git = repo.kind === 'git';
+      if (git && existsSync(repo.dir)) kick(repo.dir);
+      const out: KanbanBranchList = { taskId: task.id, repo: repo.id, ...(git && dir ? await listBranches(dir) : { branches: [], truncated: false }) };
+      return sendJson(res, 200, out), true;
+    }
     const hash = url.searchParams.get('hash');
     if (m[2] === 'commit' && (!hash || !HASH_RE.test(hash))) return sendJson(res, 400, { error: 'hash must be a commit id (7 to 40 hex digits)' }), true;
-    const at = await locate(ctx, task, repo, kick);
+    const at = await locate(ctx, task, repo, kick, base);
     try {
       if (m[2] === 'uncommitted') {
         const out: KanbanUncommitted = { taskId: task.id, repo: repo.id, uncommitted: at.worktree && at.dir ? await uncommittedCount(at.dir) : null };
@@ -147,7 +180,7 @@ export function createChangesPlugin(ctx: KanbanContext, opts: ChangesOptions = {
         const out: KanbanCommitList = { taskId: task.id, ...at.info, commits, uncommitted };
         return sendJson(res, 200, out), true;
       }
-      // Only a commit of the task's own range: nothing else of the repository is shown this way.
+      // Only a commit of the task's own range (the base in use, the default or the chosen one, up to the branch's head): nothing else of the repository is shown this way.
       const matches = commits.filter((c) => c.hash.startsWith(hash!));
       if (matches.length > 1) return sendJson(res, 400, { error: `${hash} is more than one of the task's commits: give more of it` }), true;
       const commit = matches[0];

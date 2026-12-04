@@ -551,7 +551,7 @@ export class Changes {
       const ahead = Number(await gitMaybe(['rev-list', '--count', `${base.commit}..HEAD`], t.cwd)) || 0;
       const subject = ahead ? await gitMaybe(['log', '-1', '--format=%s'], t.cwd) : undefined;
       const pr = base.branch ? this.opened.get(openedKey(repo, base.branch)) ?? (t.openPull ?? this.openPull)(base.branch) : undefined;
-      return { workerId, repo, dir: t.rel, branch: base.branch ?? 'HEAD', base: base.label, ahead, subject, head: base.head, files: list, more: all.length - list.length, prBase: base.prBase, pr, at: Date.now() };
+      return { workerId, repo, dir: t.rel, branch: base.branch ?? 'HEAD', base: base.label, ahead, subject, head: base.head, baseCommit: base.commit, files: list, more: all.length - list.length, prBase: base.prBase, pr, at: Date.now() };
     } catch (err) {
       return errorState({ workerId, repo }, t.rel, err instanceof GitError ? err.message : String((err as Error).message ?? err));
     }

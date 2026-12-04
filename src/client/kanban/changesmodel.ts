@@ -1,12 +1,14 @@
 // The task's Changes view (changesview.ts) worked out without the DOM, so tests/kanban-ui-changes.test.ts
 // can run it: one row shape for upstream's live ChangedFile and the office's KanbanChangedFile, which
 // modes a repository offers, which repository is which floor id in upstream's Changes messages, and
-// when the live window's data (the worker's checkout over the WebSocket) can stand in for the HTTP one.
+// when the live window's data (the worker's checkout over the WebSocket) can stand in for the HTTP one,
+// and the branch the change is compared against (the Compare to picker, changesbase.ts).
 
 import type { ChangedFile, ChangesState, WorkerInfo } from '../../shared/protocol';
 import { hostLabel, hostOfUrl } from '../../shared/hosting/remote';
-import type { KanbanChangedFile, KanbanRepoChangesInfo } from '../../shared/kanban/types.js';
+import type { KanbanChangedFile, KanbanDiff, KanbanRepoChangesInfo } from '../../shared/kanban/types.js';
 import { parseRepoFloorId, repoFloorId } from '../../shared/kanban/repofloor.js';
+import { splitDiff } from './model';
 
 /** All changes (the branch against its base), one commit at a time, or the worktree's uncommitted work. */
 export type ChangesMode = 'all' | 'commits' | 'uncommitted';
@@ -162,4 +164,125 @@ export class LatestReads {
 /** The host a pull request's link opens on ("GitHub", "Azure DevOps", "Bitbucket"), for its button's title. */
 export function prHostName(url: string): string {
   return hostLabel(hostOfUrl(url));
+}
+
+/** A diff's files' parts, cut once per answer, and the last file's path (where a cut diff stops). */
+const partsCache = new WeakMap<KanbanDiff, { parts: Map<string, string>; last?: string }>();
+export function partsOf(d: KanbanDiff): { parts: Map<string, string>; last?: string } {
+  let m = partsCache.get(d);
+  if (!m) {
+    const split = splitDiff(d.diff);
+    partsCache.set(d, (m = { parts: new Map(split.map((p) => [p.path, p.text])), last: split[split.length - 1]?.path }));
+  }
+  return m;
+}
+
+/** The branch line of the Changes window's header: the live checkout's while it is followed, else the office's answer's. */
+export function branchLine(live: { state: Pick<ChangesState, 'branch' | 'base' | 'error'> | null } | null, info: Pick<KanbanRepoChangesInfo, 'branch' | 'base' | 'error'> | undefined): string {
+  if (live) {
+    const s = live.state;
+    return !s || s.error ? '' : s.base === 'HEAD' ? `${s.branch} · uncommitted changes` : `${s.branch} · vs ${s.base}`;
+  }
+  if (!info?.branch || info.error) return '';
+  return `${info.branch}${info.base ? ` · vs ${info.base}` : ''}`;
+}
+
+// --- Compare to: the branch a repository's change is measured against ---------------------------
+
+/** The branches picked in this browser, by baseKey(); the oldest first. */
+export type BaseChoices = Record<string, string>;
+/** How many choices the browser keeps. */
+export const BASE_CHOICES_MAX = 100;
+
+/** A choice's key: per office visited (none for your own), task and repository. */
+export function baseKey(login: string | undefined, taskId: number, repoId: string): string {
+  return `${login ?? ''}:${taskId}:${repoId}`;
+}
+
+/** The branch picked under `key` ('' for none: the repository's default base), whatever the storage holds. */
+export function baseChoice(stored: unknown, key: string): string {
+  const v = stored && typeof stored === 'object' ? (stored as Record<string, unknown>)[key] : undefined;
+  return typeof v === 'string' ? v : '';
+}
+
+/** The choices after picking `branch` under `key` ('' takes the choice out): the newest last, the oldest dropped past `max`. */
+export function withBaseChoice(stored: unknown, key: string, branch: string, max = BASE_CHOICES_MAX): BaseChoices {
+  const kept = Object.entries(stored && typeof stored === 'object' ? (stored as Record<string, unknown>) : {}).filter((e): e is [string, string] => e[0] !== key && typeof e[1] === 'string' && !!e[1]);
+  if (branch) kept.push([key, branch]);
+  return Object.fromEntries(kept.slice(-max));
+}
+
+/** The query of a read of `repo`, against `base` when one is picked. */
+export function baseQuery(repo: string, base?: string): string {
+  return `repo=${encodeURIComponent(repo)}${base ? `&base=${encodeURIComponent(base)}` : ''}`;
+}
+
+/**
+ * Whether a repository's `error` stops its reads. With a branch picked (`custom`) it doesn't while the
+ * task's branch is there (`headCommit`): the default base may be unknown, and another can still be picked.
+ */
+export function repoBlocked(info: Pick<KanbanRepoChangesInfo, 'error' | 'headCommit'> | undefined, custom: boolean): boolean {
+  return !!info?.error && !(custom && !!info.headCommit);
+}
+
+/**
+ * Whether the live checkout's files are measured from where the repository's default base has them
+ * (`info`: its entry in the office's repository list, what Compare to's Default names and Per commit
+ * goes by). The office measures a worker's from the branch its floor was opened on, its local copy
+ * and origin's together, or from the commit a worktree was cut from: another commit than the default
+ * base's whenever the repository's base branch is another branch, the local branch is ahead of
+ * origin's, or the branch was rebased since. So it goes by the commits, not the names: 'fits' when
+ * the live state measures from the list's fork commit; 'differs' when it doesn't, or that can't be
+ * shown (the view then shows the HTTP answer); 'unknown' when the list was read for another HEAD
+ * than the live one (a commit or a rebase since): it has to be read again first. The same commit is
+ * not enough when the live state names a branch (the one its header shows and Open PR… targets, or
+ * the upstream it is measured against): two branches can sit on one commit, so that branch has to be
+ * the default base too. A default the office couldn't work out has nothing to disagree with, nor has
+ * no live state or one with an error.
+ */
+export function liveFits(state: Pick<ChangesState, 'base' | 'prBase' | 'head' | 'baseCommit' | 'error'> | null, info: Pick<KanbanRepoChangesInfo, 'base' | 'headCommit' | 'forkCommit'> | undefined): 'fits' | 'differs' | 'unknown' {
+  if (!state || state.error || !info?.base) return 'fits';
+  if (!state.head || !state.baseCommit) return 'differs';
+  const named = state.prBase ?? (state.base && state.base !== 'HEAD' && !isCommit(state.base) ? state.base : undefined);
+  if (named && (isCommit(info.base) || bareBranch(named) !== bareBranch(info.base))) return 'differs';
+  if (state.head !== info.headCommit) return 'unknown';
+  return info.forkCommit === state.baseCommit ? 'fits' : 'differs';
+}
+
+const bareBranch = (b: string) => b.replace(/^origin\//, '');
+const isCommit = (b: string) => /^[0-9a-f]{7,40}$/.test(b);
+
+/**
+ * The states waiting on a fresh read before they can be taken (liveFits' 'unknown'), one read at a
+ * time: `run()` reads for the watch that is current now and hands its waiting state to `take`, and
+ * starts over when the watch changed meanwhile (the other one's waiting state is then the one to
+ * serve: nothing sends it again), when a newer state came in, or when `read` says its answer was
+ * superseded (false).
+ */
+export class PendingChecks<W extends { pending?: S }, S> {
+  private busy = false;
+
+  constructor(
+    private watch: () => W | null,
+    private read: () => Promise<boolean>,
+    private take: (watch: W, state: S) => void,
+  ) {}
+
+  async run() {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      for (;;) {
+        const w = this.watch();
+        const state = w?.pending;
+        if (!w || state === undefined) return;
+        const fresh = await this.read();
+        if (!fresh || this.watch() !== w || w.pending !== state) continue;
+        w.pending = undefined;
+        this.take(w, state);
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
 }

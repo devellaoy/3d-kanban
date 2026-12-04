@@ -13,8 +13,9 @@ import { createChangesPlugin } from '../src/server/kanban/integrations/changes/i
 import { Changes } from '../src/server/changes.js';
 import type { ChangesState } from '../src/shared/protocol.js';
 import { HASH_RE, parseNameStatus, parseNumstat } from '../src/server/kanban/integrations/changes/git.js';
-import type { KanbanChangesList, KanbanCommitChanges, KanbanCommitList, KanbanRepoChanges, KanbanUncommitted } from '../src/shared/kanban/types.js';
+import type { KanbanBranchList, KanbanChangesList, KanbanCommitChanges, KanbanCommitList, KanbanRepoChanges, KanbanUncommitted } from '../src/shared/kanban/types.js';
 import { def, makeCtx, WHO } from './kanban-integrations-ctx.js';
+import { liveFits } from '../src/client/kanban/changesmodel.js';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x' } }).trim();
 
@@ -30,6 +31,12 @@ function makeTemplate(): string {
   git(dir, 'checkout', '-q', '-b', 'feature');
   writeFileSync(path.join(dir, 'a.txt'), 'one\ntwo\n');
   git(dir, 'commit', '-q', '-am', 'first change');
+  // `other` shares feature's first commit and has one of its own: against it feature is one commit and b.txt.
+  git(dir, 'checkout', '-q', '-b', 'other');
+  writeFileSync(path.join(dir, 'c.txt'), 'sea\n');
+  git(dir, 'add', 'c.txt');
+  git(dir, 'commit', '-q', '-m', 'other change');
+  git(dir, 'checkout', '-q', 'feature');
   writeFileSync(path.join(dir, 'b.txt'), 'bee\n');
   git(dir, 'add', 'b.txt');
   git(dir, 'commit', '-q', '-m', 'second change');
@@ -196,6 +203,64 @@ test('a commit hash is validated and must be one of the task’s own commits', a
   assert.equal((await get(plugin, `/api/kanban/tasks/${task.id}/reports`)).handled, false);
 });
 
+test('base= measures the change against another branch', async () => {
+  const { ctx, dir, plugin } = setup();
+  const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T', branch: 'feature' });
+  const q = `/api/kanban/tasks/${task.id}`;
+  const ch = await get<KanbanRepoChanges>(plugin, `${q}/changes?repo=proj&base=other`);
+  assert.equal(ch.status, 200);
+  assert.equal(ch.body.base, 'other');
+  assert.equal(ch.body.baseChosen, 'other');
+  assert.equal(ch.body.baseCommit, git(dir, 'rev-parse', 'other'));
+  // Where feature left `other` (its first commit), not other's tip: what the change is measured from.
+  assert.equal(ch.body.forkCommit, git(dir, 'merge-base', 'other', 'feature'));
+  assert.notEqual(ch.body.forkCommit, ch.body.baseCommit);
+  // The list names the default base's: the view matches a live checkout's base against it.
+  const listed = await get<KanbanChangesList>(plugin, `${q}/changes`);
+  assert.equal(listed.body.repos[0].forkCommit, git(dir, 'rev-parse', 'main'));
+  assert.deepEqual(ch.body.files.map((f) => f.path), ['b.txt']);
+  const cs = await get<KanbanCommitList>(plugin, `${q}/commits?repo=proj&base=other`);
+  assert.deepEqual(cs.body.commits.map((c) => c.subject), ['second change']);
+  assert.equal(cs.body.baseChosen, 'other');
+  // Only a commit of the new range; the default list is untouched.
+  const firstSha = git(dir, 'rev-parse', 'feature~1');
+  assert.equal((await get(plugin, `${q}/commit?repo=proj&hash=${firstSha}&base=other`)).status, 404);
+  assert.equal((await get(plugin, `${q}/commit?repo=proj&hash=${cs.body.commits[0].hash}&base=other`)).status, 200);
+  const dflt = await get<KanbanRepoChanges>(plugin, `${q}/changes?repo=proj`);
+  assert.equal(dflt.body.base, 'main');
+  assert.equal(dflt.body.baseChosen, undefined);
+  // An unknown branch answers with an error but still names the head.
+  const un = await get<KanbanRepoChanges>(plugin, `${q}/changes?repo=proj&base=nope`);
+  assert.equal(un.status, 200);
+  assert.match(un.body.error ?? '', /nope/);
+  assert.equal(un.body.headCommit, git(dir, 'rev-parse', 'feature'));
+  assert.equal(un.body.baseChosen, 'nope');
+  // A branch of unrelated history has nothing to measure from: said so, rather than git's own error or the whole history as commits.
+  git(dir, 'checkout', '-q', '--orphan', 'pages');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'pages');
+  git(dir, 'checkout', '-q', '-f', 'main');
+  const orphan = await get<KanbanCommitList>(plugin, `${q}/commits?repo=proj&base=pages`);
+  assert.match(orphan.body.error ?? '', /shares no history/);
+  assert.deepEqual(orphan.body.commits, []);
+  for (const bad of ['-x', 'a..b', 'a b', '']) {
+    for (const kind of ['changes', 'commits', 'commit']) assert.equal((await get(plugin, `${q}/${kind}?repo=proj&base=${encodeURIComponent(bad)}&hash=abcdef1`)).status, 400, `${kind} ${bad}`);
+  }
+});
+
+test('branches lists the names without HEAD and office-pr ones', async () => {
+  const { ctx, dir, plugin } = setup();
+  git(dir, 'branch', 'office-pr/1', 'main');
+  git(dir, 'branch', 'office/t-1', 'main');
+  const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T', branch: 'feature' });
+  const r = await get<KanbanBranchList>(plugin, `/api/kanban/tasks/${task.id}/branches?repo=proj`);
+  assert.equal(r.status, 200);
+  assert.deepEqual([...r.body.branches].sort(), ['feature', 'main', 'office/t-1', 'other']);
+  assert.equal(r.body.branches[r.body.branches.length - 1], 'office/t-1');
+  assert.equal(r.body.truncated, false);
+  assert.equal(r.body.repo, 'proj');
+  assert.equal((await get(plugin, `/api/kanban/tasks/${task.id}/branches?repo=nope`)).status, 404);
+});
+
 test('a task without a branch says so rather than failing', async () => {
   const { ctx, plugin } = setup();
   const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T' });
@@ -245,4 +310,88 @@ test('the live Changes state names its HEAD, so an amend is noticed', async () =
   } finally {
     changes.stop();
   }
+});
+
+/** The live state of `target`, once (the worker `w1`). */
+async function liveState(dir: string, base: string | undefined, target: { cwd: string; rel: string; worktreeBase?: string; baseBranch?: string | null }): Promise<ChangesState> {
+  const states: ChangesState[] = [];
+  const changes = new Changes(dir, base, (id) => (id === 'w1' ? { name: 'W', ...target } : undefined), () => undefined, { state: (st) => void states.push(st), toast() {}, refreshGitHub() {} });
+  try {
+    changes.watch('w1', 'c1');
+    for (let i = 0; i < 750 && !states.length; i++) await new Promise((r) => setTimeout(r, 20));
+    return states[0];
+  } finally {
+    changes.stop();
+  }
+}
+
+test('the live list is Default’s only when it measures from the same commit: a local base ahead of origin’s isn’t', async () => {
+  const { ctx, dir, plugin } = setup();
+  const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T', branch: 'feature' });
+  const info = async () => (await get<KanbanChangesList>(plugin, `/api/kanban/tasks/${task.id}/changes`)).body.repos[0];
+  // The checkout is on the task's branch here (the live side reads it), so the base branch is named.
+  ctx.repos = (id: string) => (id === 'proj' ? [{ id: 'proj', name: 'proj', kind: 'git' as const, dir, primary: true, baseBranch: 'main' }] : []);
+  git(dir, 'checkout', '-q', 'feature');
+  // No origin: both measure from where feature left the local main.
+  const same = await liveState(dir, 'main', { cwd: dir, rel: '' });
+  assert.equal(same.baseCommit, git(dir, 'rev-parse', 'main'));
+  assert.equal(liveFits(same, await info()), 'fits');
+  // Origin's main stays where it was; the local one gets feature's first commit (merged, not pushed).
+  git(dir, 'update-ref', 'refs/remotes/origin/main', git(dir, 'rev-parse', 'main'));
+  git(dir, 'update-ref', 'refs/heads/main', git(dir, 'rev-parse', 'feature~1'));
+  const ahead = await liveState(dir, 'main', { cwd: dir, rel: '' });
+  const listed = await info();
+  assert.equal(listed.base, 'origin/main');
+  // The office's answer has both of feature's files; the live list, from the local main's tip, only the second commit's.
+  const whole = await get<KanbanRepoChanges>(plugin, `/api/kanban/tasks/${task.id}/changes?repo=proj`);
+  assert.deepEqual(whole.body.files.map((f) => f.path).sort(), ['a.txt', 'b.txt']);
+  assert.deepEqual(ahead.files.map((f) => f.path), ['b.txt']);
+  assert.equal(liveFits(ahead, listed), 'differs');
+});
+
+test('a rebase while the view is open: the list read before it says nothing, the one read after it decides', async () => {
+  const { ctx, dir, plugin } = setup();
+  const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T', branch: 'feature' });
+  const info = async () => (await get<KanbanChangesList>(plugin, `/api/kanban/tasks/${task.id}/changes`)).body.repos[0];
+  // The checkout is on the task's branch here (the live side reads it), so the base branch is named.
+  ctx.repos = (id: string) => (id === 'proj' ? [{ id: 'proj', name: 'proj', kind: 'git' as const, dir, primary: true, baseBranch: 'main' }] : []);
+  git(dir, 'checkout', '-q', 'feature');
+  // A side repository's worktree: measured live from the commit it was cut from, with no base branch of its own.
+  const cut = git(dir, 'rev-parse', 'main');
+  const target = { cwd: dir, rel: '', worktreeBase: cut, baseBranch: null };
+  const before = await info();
+  assert.equal(liveFits(await liveState(dir, 'main', target), before), 'fits');
+  // main moves on, and feature is rebased onto it.
+  git(dir, 'checkout', '-q', 'main');
+  writeFileSync(path.join(dir, 'm.txt'), 'main\n');
+  git(dir, 'add', 'm.txt');
+  git(dir, 'commit', '-q', '-m', 'main moves');
+  git(dir, 'checkout', '-q', 'feature');
+  git(dir, 'rebase', '-q', 'main');
+  const rebased = await liveState(dir, 'main', target);
+  // Still from the old cut commit: main's own m.txt is in the live list.
+  assert.ok(rebased.files.some((f) => f.path === 'm.txt'));
+  assert.equal(liveFits(rebased, before), 'unknown');
+  const fresh = await info();
+  assert.equal(fresh.forkCommit, git(dir, 'rev-parse', 'main'));
+  assert.equal(liveFits(rebased, fresh), 'differs');
+  assert.ok(!(await get<KanbanRepoChanges>(plugin, `/api/kanban/tasks/${task.id}/changes?repo=proj`)).body.files.some((f) => f.path === 'm.txt'));
+});
+
+test('two branches on one commit: the live list has Default’s files but another branch’s name and pull-request target', async () => {
+  const { ctx, dir, plugin } = setup();
+  const task = ctx.repo.createTask({ project: 'proj', title: 'x', tool: 'claude', usePlan: false, planApproval: 'auto', useReview: false, createdBy: 'T', branch: 'feature' });
+  // The base branch is release, which sits on main's commit; the office was opened on main.
+  git(dir, 'branch', 'release', 'main');
+  ctx.repos = (id: string) => (id === 'proj' ? [{ id: 'proj', name: 'proj', kind: 'git' as const, dir, primary: true, baseBranch: 'release' }] : []);
+  git(dir, 'checkout', '-q', 'feature');
+  const listed = (await get<KanbanChangesList>(plugin, `/api/kanban/tasks/${task.id}/changes`)).body.repos[0];
+  const live = await liveState(dir, 'main', { cwd: dir, rel: '' });
+  assert.equal(listed.base, 'release');
+  assert.equal(live.baseCommit, listed.forkCommit);
+  assert.equal(live.base, 'main');
+  assert.equal(live.prBase, 'main');
+  assert.equal(liveFits(live, listed), 'differs');
+  // Measured against release itself, it is Default's.
+  assert.equal(liveFits(await liveState(dir, 'release', { cwd: dir, rel: '' }), listed), 'fits');
 });

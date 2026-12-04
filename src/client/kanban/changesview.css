@@ -1,6 +1,6 @@
 /* The task's Changes view (changesview.ts): upstream's Changes window (style.css: .desk-changes,
    .changes-tabs, .changes-body, .changes-files, .changes-diff, .diff-lines…), plus what it adds: the
-   repository tabs and mode switch in one row, the commit list over the files, and the embedded frame
+   repository tabs, Compare to and mode switch in one row, the commit list over the files, and the embedded frame
    (the task view's Changes tab), which has no .modal footer to inherit. Every rule is under .kb-cv, so
    the file loads on any page with the view without touching upstream's own window. */
 
@@ -10,6 +10,11 @@
 .kb-cv .kb-cv-modes button { padding: 3px 10px; font: var(--fw-bold) var(--fs-sm) var(--font); color: var(--text); background: var(--field); border: 0; border-left: var(--bw-sm) solid var(--ink); cursor: pointer; white-space: nowrap; }
 .kb-cv .kb-cv-modes button:first-child { border-left: 0; }
 .kb-cv .kb-cv-modes button[aria-pressed=true] { background: var(--accent); color: var(--text-on-accent); }
+/* The bar's parts that are drawn again at every paint sit in slots; Compare to (changesbase.ts) between them is never taken out. */
+.kb-cv .kb-cv-slot { display: contents; }
+.kb-cv .kb-cv-base { display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin: 0; font: var(--fw-bold) var(--fs-sm) var(--font); color: var(--muted); white-space: nowrap; }
+.kb-cv .kb-cv-base select { width: auto; min-width: 0; max-width: 240px; height: auto; min-height: 0; padding: 2px 6px; font: var(--fw-bold) var(--fs-sm) var(--font); color: var(--text); background: var(--field); border: var(--bw) solid var(--ink); border-radius: var(--radius-sm); outline: none; text-overflow: ellipsis; cursor: pointer; }
+.kb-cv .kb-cv-base select:focus-visible { border-color: var(--accent); }
 .kb-cv .kb-cv-refresh { width: 32px; padding: 3px 0; justify-content: center; }
 
 /* Per commit: the branch's commits over the picked one's files. */
@@ -59,8 +64,14 @@
   .kb-changes-view .kb-cv-commits { max-height: 44%; }
   .kb-changes-view .img-preview { flex-direction: column; }
   .kb-changes-view .kb-cv-modes { margin-left: 0; }
+  /* Compare to takes a row of its own under the repository tabs, its list as wide as the frame lets it. */
+  .kb-changes-view .kb-cv-base { flex: 1 1 100%; }
+  .kb-changes-view .kb-cv-base select { flex: 1; max-width: none; }
 }
 @media (max-width: 700px) {
   .kb-cv .kb-cv-modes { margin-left: 0; max-width: 100%; overflow-x: auto; }
+  .kb-cv .kb-cv-base { flex: 1 1 100%; }
+  /* 16px, as the office's other fields on a phone: iOS zooms the page into a smaller one when it's tapped. */
+  .kb-cv .kb-cv-base select { flex: 1; max-width: none; font-size: 16px; }
   .kb-cv .kb-cv-commits { max-height: 35%; }
 }

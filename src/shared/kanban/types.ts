@@ -556,7 +556,7 @@ export interface KanbanPrBundleItem extends PrRef {
 export const PR_REVIEW_MAX = 20;
 
 // A task's changes and reports, over HTTP: see types-http.ts.
-export type { KanbanChangedFile, KanbanDiff, KanbanCommit, KanbanRepoChangesInfo, KanbanChangesList, KanbanRepoChanges, KanbanCommitList, KanbanUncommitted, KanbanCommitChanges, KanbanReportFile } from './types-http.js';
+export type { KanbanChangedFile, KanbanDiff, KanbanCommit, KanbanRepoChangesInfo, KanbanChangesList, KanbanRepoChanges, KanbanCommitList, KanbanUncommitted, KanbanCommitChanges, KanbanBranchList, KanbanReportFile } from './types-http.js';
 
 // --- Task workers in the 3D office (docs/kanban-coupling.md) ---------------------------------------
 

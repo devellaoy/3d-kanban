@@ -9,29 +9,30 @@
 // Per commit always, the office reads the task's worktree or its branch over HTTP
 // (GET /api/kanban/tasks/<id>/changes|commits|commit, integrations/changes): read-only, with ↻.
 // When the worker goes, the view carries on from the HTTP side; when it comes, it goes live again.
+// Compare to (changesbase.ts) picks the branch a repository is measured against: with one picked, the
+// repository is the HTTP view against it (live or not), until Default is picked again.
 
 import './changesview.css';
 import { changedImageType, type ChangesState, type ServerMsg } from '../../shared/protocol';
-import type { KanbanChangesList, KanbanCommitChanges, KanbanCommitList, KanbanDiff, KanbanRepoChanges, KanbanRepoChangesInfo, KanbanUncommitted } from '../../shared/kanban/types.js';
+import type { KanbanChangesList, KanbanCommitChanges, KanbanCommitList, KanbanRepoChanges, KanbanRepoChangesInfo, KanbanUncommitted } from '../../shared/kanban/types.js';
 import type { Net } from '../net';
 import { store } from '../state';
-import { h, timeAgo } from '../ui/dom';
-import { icon, iconButton, withIcon } from '../ui/icons';
+import { h } from '../ui/dom';
+import { icon, iconButton } from '../ui/icons';
 import { btn } from '../ui/kit';
 import { tabStrip } from '../ui/tabs';
 import { confirmDialog, openPrompt } from '../ui/prompt';
 import { onChangesMessage, plusMinus, renderDiff, renderPreview } from '../ui/changes';
 import { getJson } from './api';
-import { LatestReads, branchMoved, changesModes, httpNeeds, liveFloor, liveRow, prHostName, prOfRepo, repoOfFloor, sortRepos, stepRow, taskRow, uncommittedNow, type ChangeRow, type ChangesMode } from './changesmodel';
+import { BasePicker, saveBase, storedBase } from './changesbase';
+import { httpFooter, liveFooter, paintCommitList, type CommitsDrawn } from './changesfoot';
+import { LatestReads, PendingChecks, baseQuery, branchLine, branchMoved, changesModes, httpNeeds, liveFits, liveFloor, liveRow, partsOf, prOfRepo, repoBlocked, repoOfFloor, sortRepos, stepRow, taskRow, uncommittedNow, type ChangeRow, type ChangesMode } from './changesmodel';
 import { ChangesFileList } from './changeslist';
 import { holdChangesWatch } from './changeswatch';
-import { fmtTime } from './labels';
-import { splitDiff } from './model';
 import { kstore } from './store';
 import { apiUrl } from '../multiplayer/visit';
 
 const MODE_NAMES: Record<ChangesMode, string> = { all: 'All changes', commits: 'Per commit', uncommitted: 'Uncommitted' };
-const SOURCE_NAME: Record<KanbanRepoChangesInfo['source'], string> = { worktree: 'from the task’s worktree', checkout: 'from the project’s checkout' };
 
 /** What the left list and the diff show right now. */
 type Listing =
@@ -53,19 +54,12 @@ export interface ChangesViewOptions {
   prs?: () => readonly { repoId: string; number: number }[] | undefined;
 }
 
-/** A diff's files' parts, cut once per answer, and the last file's path (where a cut diff stops). */
-const partsCache = new WeakMap<KanbanDiff, { parts: Map<string, string>; last?: string }>();
-function partsOf(d: KanbanDiff): { parts: Map<string, string>; last?: string } {
-  let m = partsCache.get(d);
-  if (!m) {
-    const split = splitDiff(d.diff);
-    partsCache.set(d, (m = { parts: new Map(split.map((p) => [p.path, p.text])), last: split[split.length - 1]?.path }));
-  }
-  return m;
-}
-
 /** The view itself; the window around it is changeswindow.ts. */
 export class ChangesView {
+  /** The repository tabs and the modes are drawn again at every paint, each in its slot; the picker between them stays (its open list too). */
+  private reposSlot = h('span.kb-cv-slot');
+  private modesSlot = h('span.kb-cv-slot');
+  private picker: BasePicker;
   readonly bar = h('nav.changes-tabs.kb-cv-bar', { 'aria-label': 'Repositories and what to show' });
   private commitsHead = h('h4', {}, 'Commits');
   private commitList = h('ol', { role: 'listbox', 'aria-label': 'Commits' });
@@ -86,21 +80,37 @@ export class ChangesView {
   private listError = '';
   private repoId = '';
   private mode: ChangesMode = 'all';
-  private live: { workerId: string; floor: string | undefined; state: ChangesState | null; release: () => void } | null = null;
+  private live: { workerId: string; floor: string | undefined; state: ChangesState | null; pending?: ChangesState; release: () => void } | null = null;
+  /** Reads the repository list again for a live state waiting on it (its HEAD isn't the list's), then takes or drops that state by it. */
+  private checks = new PendingChecks(
+    () => (this.destroyed ? null : this.live),
+    async () => {
+      const seq = this.seq;
+      const list = await getJson<KanbanChangesList>(`${this.base()}/changes`).catch(() => null);
+      // A Refresh meanwhile: the list has to be one read after it.
+      if (seq !== this.seq) return false;
+      if (list) this.changes = { ...list, repos: sortRepos(list.repos) };
+      return true;
+    },
+    (_live, state: ChangesState) => this.onMsg({ t: 'changes', state }, true),
+  );
   private whole = new Map<string, KanbanRepoChanges | string>();
   private commits = new Map<string, KanbanCommitList | string>();
   /** Live: how many files the worktree has uncommitted against HEAD (git status only). */
   private counts = new Map<string, KanbanUncommitted | string>();
   /** A burst of live updates is one round of HTTP reads, a moment later. */
   private debounce: ReturnType<typeof setTimeout> | undefined;
-  /** The commit list last drawn, and the commit picked then: unchanged, it isn't drawn again. */
-  private commitsDrawn: { list: unknown; picked?: string } | null = null;
+  private commitsDrawn: CommitsDrawn = null;
   private commit: { key: string; data: KanbanCommitChanges | string } | null = null;
   /** What was read over HTTP that the live checkout has moved past: kept on screen until it's read again. */
   private stale = new Set<string>();
   /** The latest HTTP read of each `whole:<repo>` / `commits:<repo>` / `count:<repo>`: an answer to an older one (or one forgotten since) is dropped. */
   private reads = new LatestReads();
   private picked = new Map<string, string>();
+  /** Compare to: the branch picked per repository (none: its default base). With one, the repository is the HTTP view. */
+  private bases = new Map<string, string>();
+  /** Repositories whose live base is another branch than their default base (liveFits): the HTTP view, until Refresh looks again. */
+  private unfit = new Set<string>();
   private selected: string | null = null;
   /** What the diff pane shows; a new one draws it again. */
   private diffKey = '';
@@ -123,6 +133,8 @@ export class ChangesView {
     this.workerId = o.workerId;
     this.askedRepo = o.repo;
     this.askedFloor = o.floor;
+    this.picker = new BasePicker(o.taskId, (b) => this.setBase(b));
+    this.bar.append(this.reposSlot, this.picker.el, this.modesSlot);
     foot.append(this.summary, this.discardBtn, this.commitBtn, this.prSlot);
     this.discardBtn.addEventListener('click', () => this.discardAll());
     this.commitBtn.addEventListener('click', () => this.commitAll());
@@ -147,6 +159,7 @@ export class ChangesView {
     this.destroyed = true;
     this.seq++;
     clearTimeout(this.debounce);
+    this.picker.destroy();
     this.live?.release();
     this.live = null;
     for (const off of this.offs) off();
@@ -177,17 +190,28 @@ export class ChangesView {
 
   /** The branch line of the window's header. */
   branchText(): string {
-    const s = this.live?.state;
-    if (this.live) return !s || s.error ? '' : s.base === 'HEAD' ? `${s.branch} · uncommitted changes` : `${s.branch} · vs ${s.base}`;
-    const info = this.info();
-    if (!info?.branch || info.error) return '';
-    return `${info.branch}${info.base ? ` · vs ${info.base}` : ''}`;
+    return branchLine(this.live, this.shownInfo());
   }
 
   // --- Data -------------------------------------------------------------------------------------
 
   private info(): KanbanRepoChangesInfo | undefined {
     return this.changes?.repos.find((r) => r.id === this.repoId);
+  }
+
+  /** The branch picked for the repository on screen ('' for its default base). */
+  private chosen(): string {
+    return this.bases.get(this.repoId) ?? '';
+  }
+
+  /** The repository on screen as the header and footer word it: with a branch picked, as the answer read against it has it. */
+  private shownInfo(): KanbanRepoChangesInfo | undefined {
+    const info = this.info();
+    const base = this.chosen();
+    if (!info || !base) return info;
+    const [a, b] = [this.whole.get(this.repoId), this.commits.get(this.repoId)];
+    const got = this.mode === 'commits' ? [b, a] : [a, b];
+    return got.find((x): x is KanbanRepoChanges | KanbanCommitList => typeof x === 'object') ?? { ...info, base, error: undefined };
   }
 
   private base = (): string => apiUrl(`/api/kanban/tasks/${this.o.taskId}`);
@@ -200,12 +224,15 @@ export class ChangesView {
     this.counts.clear();
     this.reads.clear();
     this.stale.clear();
+    this.unfit.clear();
+    this.picker.forget();
     this.commit = null;
     this.gen++;
     try {
       const list = await getJson<KanbanChangesList>(`${this.base()}/changes`);
       if (seq !== this.seq) return;
       this.changes = { ...list, repos: sortRepos(list.repos) };
+      this.bases = new Map(list.repos.map((r) => [r.id, storedBase(this.o.taskId, r.id)] as const).filter((e) => e[1]));
       this.listError = '';
       const asked = this.askedRepo ?? (this.askedFloor !== undefined || !this.repoId ? repoOfFloor(list.project, this.askedFloor) : undefined);
       this.askedRepo = this.askedFloor = undefined;
@@ -223,13 +250,14 @@ export class ChangesView {
 
   /**
    * Follows the worker's checkout live when it can show the repository on screen, and stops when it
-   * can't (another repository, the worker gone or on another floor). True when that changed (and the
-   * view was drawn again).
+   * can't (another repository, the worker gone or on another floor) or shouldn't (a branch picked in
+   * Compare to, or a live base that isn't the repository's own: both are the HTTP view). True when that
+   * changed (and the view was drawn again).
    */
   private sync(): boolean {
     if (this.destroyed) return false;
     const project = this.changes?.project;
-    const lf = project && this.repoId ? liveFloor(this.worker(), project, this.repoId) : null;
+    const lf = project && this.repoId && !this.chosen() && !this.unfit.has(this.repoId) ? liveFloor(this.worker(), project, this.repoId) : null;
     const want = lf && this.workerId ? { workerId: this.workerId, floor: lf.floor } : null;
     const cur = this.live;
     if (cur && want && cur.workerId === want.workerId && cur.floor === want.floor) return false;
@@ -249,8 +277,9 @@ export class ChangesView {
   /** Fetches what the repository and mode on screen need over HTTP, when it isn't there yet. */
   private async fetchShown() {
     const repo = this.repoId;
-    if (this.destroyed || !repo || this.info()?.error) return;
-    const q = `repo=${encodeURIComponent(repo)}`;
+    const picked = this.chosen();
+    if (this.destroyed || !repo || repoBlocked(this.info(), !!picked)) return;
+    const q = baseQuery(repo, picked);
     const load = async <T>(name: 'whole' | 'commits' | 'count', map: Map<string, T | string>, url: string) => {
       const key = `${name}:${repo}`;
       // One on its way already: its answer comes, and a stale mark left meanwhile reads again after it.
@@ -270,7 +299,7 @@ export class ChangesView {
       if (this.stale.has(key)) this.later();
     };
     const needs = httpNeeds(this.mode, !!this.live);
-    if (needs.count && this.sameCheckout()) void load('count', this.counts, `${this.base()}/uncommitted?${q}`);
+    if (needs.count && this.sameCheckout()) void load('count', this.counts, `${this.base()}/uncommitted?${baseQuery(repo)}`);
     if (needs.commits) {
       await load('commits', this.commits, `${this.base()}/commits?${q}`);
       const list = this.commits.get(repo);
@@ -315,7 +344,7 @@ export class ChangesView {
     this.paint();
     let data: KanbanCommitChanges | string;
     try {
-      data = await getJson<KanbanCommitChanges>(`${this.base()}/commit?${new URLSearchParams({ repo, hash })}`);
+      data = await getJson<KanbanCommitChanges>(`${this.base()}/commit?${baseQuery(repo, this.chosen())}&hash=${hash}`);
     } catch (err) {
       data = (err as Error).message;
     }
@@ -359,8 +388,9 @@ export class ChangesView {
     if (!this.changes) return this.listError ? { kind: 'error', text: this.listError } : { kind: 'loading' };
     const info = this.info();
     if (!info) return { kind: 'note', text: 'This task has no repository to show.' };
+    const blocked = repoBlocked(info, !!this.chosen());
     if (this.mode === 'commits') {
-      if (info.error) return { kind: 'note', text: info.error };
+      if (blocked) return { kind: 'note', text: info.error! };
       const list = this.commits.get(this.repoId);
       if (list === undefined) return { kind: 'loading' };
       if (typeof list === 'string') return { kind: 'error', text: list };
@@ -392,7 +422,7 @@ export class ChangesView {
         empty: [s.base === 'HEAD' ? `Nothing uncommitted in ${this.where()}.` : `${this.name()} hasn't changed anything since ${s.base} yet.`, 'This window follows the checkout as the worker works, so changes show up here as they are made.'],
       };
     }
-    if (info.error) return { kind: 'note', text: info.error };
+    if (blocked) return { kind: 'note', text: info.error! };
     const whole = this.whole.get(this.repoId);
     if (whole === undefined) return { kind: 'loading' };
     if (typeof whole === 'string') return { kind: 'error', text: whole };
@@ -411,6 +441,23 @@ export class ChangesView {
   private pickRepo(id: string) {
     if (id === this.repoId) return;
     this.repoId = id;
+    this.selected = null;
+    this.diffKey = '';
+    if (!this.sync()) {
+      this.paint();
+      void this.fetchShown();
+    }
+  }
+
+  /** Compare to picked another branch ('' for the default): the choice is kept, and the repository is read again against it. */
+  private setBase(branch: string) {
+    const repo = this.repoId;
+    if (!repo || branch === this.chosen()) return;
+    if (branch) this.bases.set(repo, branch);
+    else this.bases.delete(repo);
+    saveBase(this.o.taskId, repo, branch);
+    this.forget(repo);
+    this.picked.delete(repo);
     this.selected = null;
     this.diffKey = '';
     if (!this.sync()) {
@@ -490,12 +537,26 @@ export class ChangesView {
     this.o.net.send({ t: 'changes.diff', workerId: live.workerId, path: row.path, repo: live.floor });
   }
 
-  private onMsg(msg: ServerMsg) {
+  private onMsg(msg: ServerMsg, checked = false) {
     const live = this.live;
     if (this.destroyed || !live) return;
     if (msg.t === 'changes' && msg.state.workerId === live.workerId && msg.state.repo === live.floor) {
+      // Taken only when it measures from the commit the default base does (what Compare to's Default names, and
+      // Per commit goes by): else the HTTP view is the one that does. For a HEAD the repository list wasn't read
+      // for (a commit, a rebase), the list is read again first, and the last state taken stays meanwhile.
+      const fit = liveFits(msg.state, this.info());
+      if (fit === 'unknown' && !checked) {
+        live.pending = msg.state;
+        return void this.checks.run();
+      }
+      if (fit !== 'fits') {
+        this.unfit.add(this.repoId);
+        return void this.sync();
+      }
       const moved = branchMoved(live.state, msg.state);
       live.state = msg.state;
+      // An older state still waiting on its read is no news any more.
+      live.pending = undefined;
       // The checkout changed: what was read over HTTP for this repository is old now. It stays on screen
       // until the fresh answer is in (the commit picked, too, is checked against the new list); the
       // count goes by the live flags meanwhile. The commits only when the branch moved.
@@ -531,7 +592,7 @@ export class ChangesView {
     const l = this.listing();
     if (l.kind !== 'rows' || !l.rows.some((r) => r.path === this.selected)) this.selected = l.kind === 'rows' ? this.files.first(l.rows, this.repoId) : null;
     this.paintBar(modes, n);
-    this.paintCommits();
+    this.commitsDrawn = paintCommitList({ box: this.commitsBox, head: this.commitsHead, ol: this.commitList, list: this.mode === 'commits' ? this.commits.get(this.repoId) : undefined, picked: this.picked.get(this.repoId), drawn: this.commitsDrawn, onPick: (hash) => void this.pickCommit(hash) });
     this.files.paint({ rows: l.kind === 'rows' ? l.rows : [], more: l.kind === 'rows' ? l.more : 0, selected: this.selected, perCommit: this.mode === 'commits', scope: this.repoId });
     this.paintDiffHead(l);
     this.paintDiff(l);
@@ -545,8 +606,10 @@ export class ChangesView {
     const project = this.changes?.project ?? '';
     const prs = this.o.prs?.() ?? kstore.tasks.get(this.o.taskId)?.prs;
     const w = this.worker();
-    const out: HTMLElement[] = [];
-    if (repos.length > 1) {
+    const info = this.info();
+    this.picker.update({ repo: info?.headCommit ? info.id : undefined, defaultLabel: info?.base, own: info?.branch, value: this.chosen() });
+    if (repos.length < 2) this.reposSlot.replaceChildren();
+    else {
       const strip = tabStrip(
         repos.map((r) => {
           const pr = prOfRepo(project, r.id, prs, w);
@@ -555,11 +618,13 @@ export class ChangesView {
         ...[this.repoId, (id: string) => this.pickRepo(id), 'Repositories', 'cvrepo'] as const,
       );
       strip.el.classList.add('kb-cv-repos');
-      out.push(strip.el);
-      // The focus stays on the strip when it is rebuilt under it (an arrow key picked another repository).
-      if (this.bar.contains(document.activeElement) && (document.activeElement as HTMLElement).closest('.kb-cv-repos')) queueMicrotask(() => strip.buttons.get(this.repoId)?.focus());
+      // The focus stays on the strip when it is rebuilt under it (an arrow key picked another repository):
+      // looked up before the old strip goes, as replacing it takes the focus off the page.
+      const focused = this.reposSlot.contains(document.activeElement);
+      this.reposSlot.replaceChildren(strip.el);
+      if (focused) queueMicrotask(() => strip.buttons.get(this.repoId)?.focus());
     }
-    out.push(
+    this.modesSlot.replaceChildren(
       h(
         'div.kb-cv-modes',
         { role: 'group', 'aria-label': 'What to show' },
@@ -573,36 +638,6 @@ export class ChangesView {
       ),
       iconButton('refresh-cw', 'Refresh', { class: 'kb-cv-refresh', onclick: () => void this.refresh() }),
     );
-    this.bar.replaceChildren(...out);
-  }
-
-  private paintCommits() {
-    const list = this.mode === 'commits' ? this.commits.get(this.repoId) : undefined;
-    const show = typeof list === 'object' && !list.error && list.commits.length > 0;
-    this.commitsBox.classList.toggle('hidden', !show);
-    if (!show) {
-      this.commitsDrawn = null;
-      return this.commitList.replaceChildren();
-    }
-    const picked = this.picked.get(this.repoId);
-    if (this.commitsDrawn?.list === list && this.commitsDrawn.picked === picked) return;
-    this.commitsDrawn = { list, picked };
-    this.commitsHead.textContent = `${list.commits.length} commit${list.commits.length > 1 ? 's' : ''}`;
-    this.commitList.replaceChildren(
-      ...list.commits.map((c) => {
-        const at = Date.parse(c.date);
-        return h(
-          'li',
-          { class: c.hash === picked ? 'on' : '', role: 'option', 'aria-selected': String(c.hash === picked), tabindex: -1, title: c.subject, onclick: () => {
-              if (c.hash !== picked) void this.pickCommit(c.hash);
-            } },
-          h('code', {}, c.hash.slice(0, 7)),
-          h('span.subj', {}, c.subject),
-          h('small', { title: fmtTime(at) }, `${c.author} · ${timeAgo(at)}`),
-        );
-      }),
-    );
-    this.commitList.querySelector('li.on')?.scrollIntoView({ block: 'nearest' });
   }
 
   private paintDiffHead(l: Listing) {
@@ -661,65 +696,9 @@ export class ChangesView {
     const live = !!this.live;
     this.discardBtn.classList.toggle('hidden', !live);
     this.commitBtn.classList.toggle('hidden', !live);
-    if (live) return this.liveFooter();
-    const info = this.info();
-    if (!info || info.error) return;
-    const whole = this.whole.get(this.repoId);
-    const commits = this.commits.get(this.repoId);
-    const bits: (string | HTMLElement)[] = [];
-    if (typeof whole === 'object' && !whole.error) {
-      const n = whole.files.length;
-      bits.push(`${n} file${n === 1 ? '' : 's'}`);
-      if (n) bits.push(plusMinus(whole.files.reduce((a, f) => a + f.additions, 0), whole.files.reduce((a, f) => a + f.deletions, 0)));
-    }
-    if (typeof commits === 'object' && !commits.error) bits.push(`${commits.commits.length} commit${commits.commits.length === 1 ? '' : 's'}`);
-    if (info.branch) bits.push(info.base ? `${info.branch} vs ${info.base}` : info.branch);
-    bits.push(SOURCE_NAME[info.source]);
-    if (info.headCommit) bits.push(h('code', { title: info.headCommit }, info.headCommit.slice(0, 7)));
-    this.summary.append(...bits.map((b) => (typeof b === 'string' ? h('span', {}, b) : b)));
-  }
-
-  /** Upstream's footer, as its window has it: what's uncommitted and ahead, commit, discard, open a PR. */
-  private liveFooter() {
-    const s = this.live?.state ?? null;
-    const busy = !!s?.busy;
-    const uncommitted = this.uncommittedCount() ?? 0;
-    const adds = s?.files.reduce((n, f) => n + f.additions, 0) ?? 0;
-    const dels = s?.files.reduce((n, f) => n + f.deletions, 0) ?? 0;
-    if (busy) this.summary.append(h('span.spinner'), h('span', {}, s!.busy!));
-    else if (s && !s.error) {
-      const bits: (string | HTMLElement)[] = [];
-      if (s.files.length) bits.push(plusMinus(adds, dels));
-      bits.push(uncommitted ? `${uncommitted} uncommitted` : s.files.length ? 'all committed' : '');
-      if (s.ahead) bits.push(`${s.ahead} commit${s.ahead > 1 ? 's' : ''} ahead of ${s.base}`);
-      if (!s.dir) bits.push(h('span', { title: "This worker works in the project folder itself, so this is everything uncommitted there — everyone's edits, not just its own." }, ...withIcon('folder', 'shared project folder')));
-      else bits.push(h('span', { title: `Its own worktree at ${s.dir}` }, ...withIcon('folder', s.dir)));
-      this.summary.append(...bits.filter(Boolean).map((b) => (typeof b === 'string' ? h('span', {}, b) : b)));
-    }
-    this.discardBtn.disabled = busy || !uncommitted;
-    this.commitBtn.disabled = busy || !uncommitted;
-    this.commitBtn.replaceChildren(...withIcon('check', uncommitted ? `Commit ${uncommitted} file${uncommitted > 1 ? 's' : ''}…` : 'Commit…'));
-    if (!s) return;
-    if (s.pr) this.prSlot.append(h('a.btn.primary.lg', { href: s.pr.url, target: '_blank', rel: 'noopener', title: `Open on ${prHostName(s.pr.url)}` }, ...withIcon('git-pull-request', `PR #${s.pr.number}`), icon('external-link', { size: 14 })));
-    else if (s.prBase) {
-      const why = busy ? '' : uncommitted ? 'Commit first' : !s.ahead ? `Nothing on ${s.branch} that ${s.prBase} lacks yet` : '';
-      const pr = btn('Open PR…', { kind: 'primary', icon: 'git-pull-request', attrs: { title: why || `Push ${s.branch} and open a pull request against ${s.prBase}` } });
-      pr.disabled = busy || !!why;
-      pr.addEventListener('click', () =>
-        openPrompt({
-          title: 'Open a pull request',
-          subtitle: `Pushes ${s.branch} to origin and opens a PR against ${s.prBase}. The first line is the title; the rest is the description.`,
-          initial: s.subject ?? '',
-          placeholder: 'Title',
-          submitLabel: 'Open PR',
-          onSubmit: (text) => {
-            const [first, ...rest] = text.split('\n');
-            this.send({ t: 'changes.pr', title: first.trim(), body: rest.join('\n').trim() });
-          },
-        }),
-      );
-      this.prSlot.append(pr);
-    }
+    if (live) return liveFooter({ state: this.live!.state, uncommitted: this.uncommittedCount() ?? 0, summary: this.summary, discardBtn: this.discardBtn, commitBtn: this.commitBtn, prSlot: this.prSlot, send: (msg) => this.send(msg) });
+    const info = this.shownInfo();
+    if (info && !repoBlocked(this.info(), !!this.chosen())) httpFooter(this.summary, info, this.whole.get(this.repoId), this.commits.get(this.repoId));
   }
 }
 

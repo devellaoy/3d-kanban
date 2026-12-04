@@ -976,13 +976,20 @@ For a signed-in browser (the session is checked by the route table in `src/serve
   Without `task` it stays unattached until `task.create` / `task.update` (`patch.attachmentIds`) / `comment.add` / `task.continue` / `plan.requestChanges` names its id. The browser never passes `task`: the text boxes (description, comment, answer, request-changes) upload unattached, and only the ids whose links the sent text still has are linked, so a file whose link was taken out stays nobody's (swept after a day) and is never listed in a later prompt as a task-level file. The text of a Continue answer, an answer typed to a question and a plan change request is composed with the ids of the uploads it carries accepted (`inlineFiles(..., accepted)`), so their links already become grant paths before the files are linked to the task. A `task.update` that changes the description also lets go (a picture a comment also links goes to that comment instead: the oldest one of all the task's comments, `firstLinkingComments`) of the task-level files the old description linked and the new description and goal do not (`unlinkAttachments`; files never inline-linked, i.e. listed apart from the text, stay). Task-level files without a comment (`commentId` unset) are listed in the prompts only when the description or goal does not link them (older tasks).
 - `GET /api/kanban/attachments/<id>`: serves the file with its type, `nosniff` and a sandboxing CSP.
   PNG, JPEG, GIF, WebP, AVIF and BMP are served inline; anything else (SVG and HTML included) as a download.
-- `GET /api/kanban/tasks/<id>/changes[?repo=<repoId>]`, `…/commits?repo=`, `…/commit?repo=&hash=`, `…/uncommitted?repo=`
+- `GET /api/kanban/tasks/<id>/changes[?repo=<repoId>]`, `…/commits?repo=`, `…/commit?repo=&hash=`, `…/uncommitted?repo=`,
+  `…/branches?repo=`
   (integrations/changes): the task's repositories; one repository's files and unified diff against its base
   (cut at 2 MB, `truncated`) plus the worktree's uncommitted work (`workingTree`, null without a workspace);
   `base..branch` commits; one commit's diff (`hash` must match `^[0-9a-f]{7,40}$` and be in `base..branch`);
-  how many files the worktree has uncommitted against HEAD (`git status` only, null without a workspace).
+  how many files the worktree has uncommitted against HEAD (`git status` only, null without a workspace);
+  the repository's branch names to compare against (`KanbanBranchList`: local and origin's, newest commit
+  first, the office's own `office/*` work branches last, no `office-pr/*`, at most 300, `truncated`).
   Read from the task's worktrees, else its branch in the project's checkout (`origin/<base>...<branch>`, else
-  the local base). git runs with argument lists, no shell, timeouts, `GIT_OPTIONAL_LOCKS=0`; a `git fetch` of
+  the local base). The base is the repository's base branch (`ProjectRepo.baseBranch`, else the branch the
+  worktree was cut from, else origin's default branch) unless `changes`, `commits` and `commit` are given
+  `&base=<branch>` (a branch name; `origin/<branch>`, else the local one): the answer's `base` then names it,
+  `baseChosen` echoes it, and a branch that isn't there is an answer with `error` (and still `headCommit`).
+  The repository list (no `repo`) always describes the default base. git runs with argument lists, no shell, timeouts, `GIT_OPTIONAL_LOCKS=0`; a `git fetch` of
   the checkout runs in the background at most every 5 minutes and is never waited for. The list carries the
   task's `project` and each repository's `primary` flag (primary first), so the browser can match a repository
   to upstream's floor id (`<project>~<repoId>`, none for the primary; `shared/kanban/repofloor.ts`). The task's
@@ -992,6 +999,13 @@ For a signed-in browser (the session is checked by the route table in `src/serve
   when the worker works in the shared project folder, or until the count is read again after an update);
   Per commit, and Uncommitted's diff (the worktree against HEAD) while it is open, are read again a moment
   after the live state changes (the commits only when its `head`, count or subject moved: an amend too).
+  The view's **Compare to** picker (`client/kanban/changesbase.ts`) sends `base`; the choice is the
+  viewer's own, kept in the browser per task and repository (`agent-office.changes-base`), not task data.
+  While a branch other than the default is picked for a repository, the view doesn't follow the worker
+  live there: it is the read-only HTTP view, read again with Refresh. The same when the live state's
+  `baseCommit` (the commit its files are measured from) isn't the list's `forkCommit` for the same HEAD (the
+  merge base of the default base and the head; the list is read again when the live HEAD moved), or when the branch it names (`prBase`, else a branch `base`) isn't the default base (`liveFits` in
+  `changesmodel.ts`: upstream measures from the branch the floor was opened on, not `ProjectRepo.baseBranch`).
 - `GET /api/kanban/tasks/<id>/reports`, `…/reports/<name>[?download=1]` (integrations/reports): the files under
   `kanban/reports/task-<id>/` (no dot files, no links); a name is only looked up in that listing, served as
   `text/markdown` or `text/plain` with `nosniff` and a sandboxing CSP, at most 2 MB.
