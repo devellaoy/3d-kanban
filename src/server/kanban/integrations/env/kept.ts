@@ -59,7 +59,9 @@ export class KeptWorkspaces implements KanbanEnvApi {
     const task = this.ctx.repo.getTask(taskId);
     const dir = task && (this.ctx.floor(task.project)?.dir ?? this.ctx.project(task.project)?.dir);
     if (!task || !dir || !info.worktree) return;
-    if (readKept(this.ctx.filesDir, taskId)?.worktree.path !== info.worktree.path) await this.dropKept(taskId);
+    // Only an earlier record of ANOTHER workspace is dropped (dropKept stops the task's runs: the first keep must not stop an app of the workspace it keeps).
+    const prev = readKept(this.ctx.filesDir, taskId);
+    if (prev && prev.worktree.path !== info.worktree.path) await this.dropKept(taskId);
     // What could not be dropped (its environment's cleanup failed there) stays on record beside the new one.
     const rest = readKept(this.ctx.filesDir, taskId);
     const extra = rest ? (rest.worktree.path === info.worktree.path ? rest.extra ?? [] : spacesOf(rest)) : [];
@@ -67,13 +69,12 @@ export class KeptWorkspaces implements KanbanEnvApi {
   }
 
   /**
-   * A worker's worktrees are about to be removed (a replaced tester or reviewer, one that leaves with nothing to keep): the task's apps
-   * and setups are stopped and awaited, and when the task's environment is dirty in them its cleanup runs first (it needs the folder).
+   * A worker's worktrees are about to be removed (a replaced tester or reviewer, one that leaves with nothing to keep): when the task's
+   * environment is dirty in them, what runs there is stopped and its cleanup runs first (it needs the folder); apps in other folders are left alone.
    * 'all': they may go. 'keep': the cleanup failed or did not finish, so they stay, on record (prune and the lifecycle's later cleanup
    * know them) and the worker goes home with 'keep'. The environment of the active task stays, clean, as after a cleanup button.
    */
   async retire(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>): Promise<'all' | 'keep'> {
-    await this.runner().stopAll(taskId, (s) => s.kind !== 'cleanup').catch(() => undefined);
     const task = this.ctx.repo.getTask(taskId);
     const dir = task && (this.ctx.floor(task.project)?.dir ?? this.ctx.project(task.project)?.dir);
     if (!task || !dir || !info.worktree) return 'all';
@@ -85,6 +86,16 @@ export class KeptWorkspaces implements KanbanEnvApi {
     return 'keep';
   }
 
+  /**
+   * The folders of the task's workspaces that could not be removed because their environment's cleanup failed (see retire): they are for
+   * that cleanup only. Absolute and real; empty when there are none.
+   */
+  leftovers(taskId: number): string[] {
+    const k = readKept(this.ctx.filesDir, taskId);
+    if (!k) return [];
+    return (k.kind === 'leftover' ? spacesOf(k) : k.extra ?? []).map((s) => realish(this.rootOf(k.dir, s)));
+  }
+
   /** Whether the task has a kept workspace (of this kind, when given). */
   has(taskId: number, kind?: Kind): boolean {
     const k = readKept(this.ctx.filesDir, taskId);
@@ -94,22 +105,30 @@ export class KeptWorkspaces implements KanbanEnvApi {
   /**
    * Removes the kept worktrees (the `pr-<n>` ones the tester made inside them first), their office/* branches and the record; only
    * the one of `kind` when it is given. Never throws: what could not be removed stays on record (so the lifecycle tries again) and is logged.
-   * The task's apps and setups are stopped and awaited first, with or without a record: called as a review's worktree is replaced, an
-   * interrupted tester or reviewer that never had one kept may have an app running in a folder that is about to be removed (a live start
-   * script is joined by the next Run whatever its folder). Only a record of another `kind` (the tester's, kept while the review runs) leaves everything alone.
+   * What runs in a workspace that goes is stopped by its environment's cleanup (core.ts cleanIn); a record of another `kind` (the tester's,
+   * kept while the review runs) leaves everything alone.
    */
   async dropKept(taskId: number, kind?: Kind): Promise<void> {
     const k = readKept(this.ctx.filesDir, taskId);
     if (k && kind && k.kind !== kind) return;
-    // All the task's non-cleanup runs, not only those in these folders: a review task runs in nothing else.
-    await this.runner().stopAll(taskId, (s) => s.kind !== 'cleanup').catch(() => undefined);
     if (!k) return;
-    // Each workspace goes only when its environment is clean there (retire); one that stays keeps the record.
-    const left: Space[] = [];
-    for (const space of spacesOf(k)) if (!(await this.removeSpace(taskId, k.dir, space))) left.push(space);
-    if (!left.length) return removeKept(this.ctx.filesDir, taskId);
-    const main = left[0].worktree.path === k.worktree.path;
-    writeKept(this.ctx.filesDir, taskId, { kind: main ? k.kind : 'leftover', project: k.project, dir: k.dir, worktree: left[0].worktree, ...(left[0].repos ? { repos: left[0].repos } : {}), ...(left.length > 1 ? { extra: left.slice(1) } : {}) });
+    await this.drop(taskId, k, false);
+  }
+
+  /** Removes the workspaces a failed cleanup left, once the environment is clean (its cleanup succeeded since); the kept one stays. */
+  async dropLeftovers(taskId: number): Promise<void> {
+    const k = readKept(this.ctx.filesDir, taskId);
+    if (k && this.leftovers(taskId).length) await this.drop(taskId, k, true);
+  }
+
+  /** Each workspace goes only when its environment is clean there (retire); one that stays keeps the record. `onlyLeftovers`: the kept one is not touched. */
+  private async drop(taskId: number, k: KeptWorkspace, onlyLeftovers: boolean): Promise<void> {
+    const all = spacesOf(k).map((space, i) => ({ space, left: k.kind === 'leftover' || i > 0 }));
+    const stay: { space: Space; left: boolean }[] = [];
+    for (const x of all) if ((onlyLeftovers && !x.left) || !(await this.removeSpace(taskId, k.dir, x.space))) stay.push(x);
+    if (!stay.length) return removeKept(this.ctx.filesDir, taskId);
+    const main = stay[0].space.worktree.path === k.worktree.path;
+    writeKept(this.ctx.filesDir, taskId, { kind: main ? k.kind : 'leftover', project: k.project, dir: k.dir, worktree: stay[0].space.worktree, ...(stay[0].space.repos ? { repos: stay[0].space.repos } : {}), ...(stay.length > 1 ? { extra: stay.slice(1).map((x) => x.space) } : {}) });
   }
 
   /** Removes one kept workspace after its environment's cleanup, when it needs one there; false when it stays (the cleanup failed, or a worktree could not be removed). */

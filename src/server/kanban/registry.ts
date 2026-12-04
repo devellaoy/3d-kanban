@@ -139,11 +139,11 @@ export interface KanbanEnvApi {
   /** Records the worker's worktrees as the task's kept ones (an earlier record of other worktrees is dropped first). */
   keep(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>, kind: 'tester' | 'reviewer'): Promise<void>;
   /**
-   * A worker's worktrees are about to be removed, kept by nobody: the task's apps and setups are stopped, and when its environment is dirty
-   * in them its cleanup runs first. 'all': remove them; 'keep': the cleanup failed, they stay on record and the worker goes home with 'keep'.
+   * A worker's worktrees are about to be removed, kept by nobody: when its environment is dirty in them, what runs there is stopped and
+   * its cleanup runs first. 'all': remove them; 'keep': the cleanup failed, they stay on record and the worker goes home with 'keep'.
    */
   retire(taskId: number, info: Pick<WorkerInfo, 'worktree' | 'repos'>): Promise<'all' | 'keep'>;
-  /** Removes the task's kept worktrees and record, only the one of `kind` when given (a workspace whose environment is dirty is cleaned first, and stays when that fails); the task's apps and setups are stopped first even when nothing is kept (call it before a replaced worker's worktree is removed). Never throws. */
+  /** Removes the task's kept worktrees and record, only the one of `kind` when given (a workspace whose environment is dirty is cleaned first, and stays when that fails). Never throws. */
   dropKept(taskId: number, kind?: 'tester' | 'reviewer'): Promise<void>;
 }
 

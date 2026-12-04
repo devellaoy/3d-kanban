@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createEnvPlugin } from '../src/server/kanban/integrations/env/index.js';
-import { publishScripts, readKept } from '../src/server/kanban/integrations/env/store.js';
+import { publishScripts, readKept, readTaskState } from '../src/server/kanban/integrations/env/store.js';
 import type { KanbanTask } from '../src/shared/kanban/types.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,11 +76,18 @@ test('a review with a test keeps the tester\'s worktree when its environment ran
   assert.ok(typeof ran !== 'string', String(ran));
   if (typeof ran === 'string') return;
   assert.equal((await env.core.runner.waitRun(id, ran.runId, 30_000)).status, 'ok');
+  // An app the tester left running in the pr folder: recording the workspace as kept must not stop it.
+  const ws0 = { dir: prDir, repos: [{ id: 'proj', dir: prDir, mainDir: fx.dir }] };
+  assert.ok(typeof env.core.run(fx.task(id), 'app', ws0) !== 'string');
+  assert.equal((await env.core.runner.waitFor(id, 'app', ['ready', 'failed'], 30_000)).status, 'ready');
+  const alive = env.core.runner.latestRunId(id, 'app');
 
   const done = await fx.waitTask(id, inReview, 'the review column', 40_000);
   assert.equal(done.workspace, undefined, 'the kept worktree never becomes the task\'s');
   assert.ok(existsSync(wt) && existsSync(prDir), 'the tester\'s worktree stays');
   assert.equal(readKept(fx.ctx.filesDir, id)?.kind, 'tester');
+  assert.equal(env.core.runner.state(id, 'app').status, 'ready', 'the app is still running');
+  assert.equal(env.core.runner.latestRunId(id, 'app'), alive, 'the same run');
   const ws = env.core.browserWorkspace(done);
   assert.ok(typeof ws === 'object' && same(ws.dir, prDir), `a button runs in the pr folder, not the target branch: ${JSON.stringify(ws)}`);
   const view = env.core.view(id);
@@ -315,7 +322,7 @@ test('Stop, Retry, Done: the environment the stopped tester made is cleaned up i
 
 test('Stop, Retry with a failing cleanup: the old workspace stays on disk and on record, prune\'s reader lists it, and it goes once a cleanup succeeds', { skip }, async (t) => {
   const flag = path.join(mkdtempSync(path.join(tmpdir(), 'kept-flag-')), 'ok');
-  const { fx, env, id, root, prDir } = await stoppedTester(t, `cd "$OFFICE_WORKSPACE_DIR" || exit 1\n[ -f ${flag} ] || exit 1`);
+  const { fx, rig, env, id, root, prDir } = await stoppedTester(t, `cd "$OFFICE_WORKSPACE_DIR" || exit 1\n[ -f ${flag} ] || exit 1`);
   assert.equal(await fx.engine.retry(id, ADA), undefined);
   await fx.waitTask(id, inReview, 'the review column', 40_000);
   await until('the new reviewer\'s worktree to be kept', () => readKept(fx.ctx.filesDir, id)?.kind === 'reviewer'); // the card is in Review a moment before the reviewer has left
@@ -328,11 +335,31 @@ test('Stop, Retry with a failing cleanup: the old workspace stays on disk and on
   copyFileSync(path.join(fx.ctx.filesDir, 'env', 'kept', `${id}.json`), path.join(office, '.agent-office', 'kanban', 'env', 'kept', `${id}.json`));
   const holds = keptHolds([office]);
   assert.ok(holds.some((h) => h.taskId === id && keptTaskOf(holds, prDir) === id), 'prune\'s reader lists it');
-  // The cleanup can succeed now: the card's end (and the office's next start) runs it, and then everything goes.
+  // Nothing but the cleanup starts while it is to be done in the old folder: a setup in another folder is refused, the state is untouched,
+  // and a Run never goes to the old folder (the previous round's code) but to the newest review's.
+  const task = fx.task(id);
+  const newest = readKept(fx.ctx.filesDir, id)!;
+  const newDir = path.join(fx.dir, newest.worktree.path);
+  const refused = env.core.run(task, 'setup', { dir: newDir, repos: [{ id: 'proj', dir: newDir, mainDir: fx.dir }] });
+  assert.match(String(refused), /still has to be cleaned up in .*its cleanup failed there.*run the cleanup first/);
+  assert.ok(same(readTaskState(fx.ctx.filesDir, id)?.lastWorkspace?.dir, prDir), 'the state still names the old folder');
+  const where = env.core.browserWorkspace(task);
+  assert.ok(typeof where === 'object' && same(where.dir, newDir), 'a button never runs in the leftover');
+  assert.ok(same(env.core.view(id)?.runsIn, newDir));
+  // The cleanup succeeds now: in the OLD folder, with the old variables; then the leftover goes and a Run starts in the newest folder.
   writeFileSync(flag, '');
+  const cleaned = env.core.run(task, 'cleanup', env.core.browserWorkspace(task, true) as never);
+  assert.ok(typeof cleaned !== 'string', String(cleaned));
+  if (typeof cleaned !== 'string') assert.equal((await env.core.runner.waitRun(id, cleaned.runId, 30_000)).status, 'ok');
+  assert.ok(rig.seen().filter((m) => m.startsWith('cleanup:') && m.endsWith(prDir)).length >= 2, rig.seen().join(' | '));
+  await until('the leftover to go', () => !existsSync(root) && !existsSync(prDir));
+  assert.equal(readKept(fx.ctx.filesDir, id)?.kind, 'reviewer');
+  assert.equal(readKept(fx.ctx.filesDir, id)?.extra, undefined);
+  const next = env.core.run(task, 'app', env.core.browserWorkspace(task) as never);
+  assert.ok(typeof next !== 'string', String(next));
+  assert.equal((await env.core.runner.waitFor(id, 'app', ['ready', 'failed'], 30_000)).status, 'ready');
+  assert.ok(same(env.core.runner.state(id, 'app').workspace, newDir));
   fx.repo.updateTask(id, { status: 'done' });
-  await env.lifecycle.reconcile(id, false, true); // a failed cleanup is tried again when the office starts (or by its button)
-  assert.ok(!existsSync(root) && !existsSync(prDir));
+  await env.lifecycle.reconcile(id);
   assert.equal(readKept(fx.ctx.filesDir, id), undefined);
-  assert.ok(!existsSync(path.join(fx.ctx.filesDir, 'env', 'tasks', `task-${id}`)));
 });
