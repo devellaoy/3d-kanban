@@ -222,6 +222,8 @@ Taking upstream changes is ordinary merge or cherry-pick work, only when the use
   `Interrupt` only when the Claude its workers launch (the office's `--agent` when that is Claude, else `claude` on `PATH`) is 2.1.335 or
   newer, as that very command's `--version` says (at most 5 s, then SIGKILL, once per command as the office starts; a Windows `.cmd`/`.bat` shim runs
   through the shell). A failed, slow or unreadable answer is unknown, and leaves it out; an upgrade takes effect on the next start.
+  Known limit: on Windows the time limit ends a `.cmd` shim's `cmd.exe` (the office starts on), but not a `claude` it started that hangs
+  on `--version`, which Windows leaves running; not fixed, as no such hang has been seen and ending a whole process tree would need more.
   `AGENT_OFFICE_CLAUDE_VERSION` answers instead when set (`off`: unknown), which the tests use so their fake `claude`s are not run.
   Without it the OSC 9;4 progress report stays the fallback, but Claude Code emits that only in the terminals it recognizes (none was
   seen in a plain PTY on either version). The permission dialog's option rows, the first-run screens and the trust screen read the same

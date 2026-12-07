@@ -46,7 +46,8 @@ const versions = new Map<string, number[] | undefined>();
 
 /**
  * The version of the Claude Code a command runs, asked with `--version` (at most `timeout` ms, then SIGKILL: spawnSync would
- * otherwise wait on one that ignores SIGTERM; a Windows .cmd/.bat shim through the shell, which Node requires). Undefined when it can't say. AGENT_OFFICE_CLAUDE_VERSION, when set,
+ * otherwise wait on one that ignores SIGTERM; a Windows .cmd/.bat shim through the shell, which Node requires: there the time limit
+ * ends cmd.exe and the office goes on, but a Claude it started that hangs is left running, a known limit, see docs/fork.md). Undefined when it can't say. AGENT_OFFICE_CLAUDE_VERSION, when set,
  * answers instead (`off` or anything that isn't a version: unknown); the tests set it so their fake `claude`s aren't run.
  */
 export function claudeVersion(command: string | null, timeout = 5000): number[] | undefined {
