@@ -224,6 +224,10 @@ Taking upstream changes is ordinary merge or cherry-pick work, only when the use
   through the shell). A failed, slow or unreadable answer is unknown, and leaves it out; an upgrade takes effect on the next start.
   Known limit: on Windows the time limit ends a `.cmd` shim's `cmd.exe` (the office starts on), but not a `claude` it started that hangs
   on `--version`, which Windows leaves running; not fixed, as no such hang has been seen and ending a whole process tree would need more.
+  Known limit: the version is asked in the office's folder, once per command, and one settings file serves the floor's Claude workers.
+  A version manager's shim (asdf, mise) that picks Claude per project can answer 2.1.335+ there and launch an older Claude in a worker's
+  project, which then stops at the Settings Warning screen. There, start the office with `AGENT_OFFICE_CLAUDE_VERSION=off` (no Interrupt
+  hook, as before) or pin one Claude for the office.
   `AGENT_OFFICE_CLAUDE_VERSION` answers instead when set (`off`: unknown), which the tests use so their fake `claude`s are not run.
   Without it the OSC 9;4 progress report stays the fallback, but Claude Code emits that only in the terminals it recognizes (none was
   seen in a plain PTY on either version). The permission dialog's option rows, the first-run screens and the trust screen read the same
