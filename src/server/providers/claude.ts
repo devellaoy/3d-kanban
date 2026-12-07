@@ -1,5 +1,6 @@
 // Claude Code: hooks from a settings file the office writes (its own hook route, /hooks/claude),
 // usage read off the session transcript and booked in the budget, and tasks the office names.
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { FAILS_TO_DESPAIR, outputFailed, toolAction } from '../../shared/actions.js';
@@ -31,8 +32,49 @@ interface ClaudeSetup {
   kanbanSettings?: string;
 }
 
-/** Claude Code's --settings for every worker: each hook event posted to the office, with curl or else the office's own node. */
-function writeHookSettings(dataDir: string): string {
+/** The first Claude Code with the Interrupt hook event; an older one stops at a "Settings Warning" screen when its settings name it. */
+const INTERRUPT_SINCE = [2, 1, 335];
+
+/** What `claude --version` printed, as numbers ("2.1.337 (Claude Code)" → [2, 1, 337]); undefined for anything else. */
+export function parseClaudeVersion(text: string): number[] | undefined {
+  const m = /^\s*(\d+)\.(\d+)\.(\d+)\b/.exec(text);
+  return m ? m.slice(1, 4).map(Number) : undefined;
+}
+
+/** Each command's answer, asked once per office process. */
+const versions = new Map<string, number[] | undefined>();
+
+/**
+ * The version of the Claude Code a command runs, asked with `--version` (at most `timeout` ms, then SIGKILL: spawnSync would
+ * otherwise wait on one that ignores SIGTERM; a Windows .cmd/.bat shim through the shell, which Node requires: there the time limit
+ * ends cmd.exe and the office goes on, but a Claude it started that hangs is left running, a known limit, see docs/fork.md). Undefined when it can't say. AGENT_OFFICE_CLAUDE_VERSION, when set,
+ * answers instead (`off` or anything that isn't a version: unknown); the tests set it so their fake `claude`s aren't run. Asked in the
+ * office's folder: a version manager's shim that picks Claude per project may launch another one in a worker's (a known limit, docs/fork.md).
+ */
+export function claudeVersion(command: string | null, timeout = 5000): number[] | undefined {
+  const forced = process.env.AGENT_OFFICE_CLAUDE_VERSION;
+  if (forced !== undefined) return parseClaudeVersion(forced);
+  if (!command) return undefined;
+  if (versions.has(command)) return versions.get(command);
+  const opts: SpawnSyncOptionsWithStringEncoding = { encoding: 'utf8', timeout, killSignal: 'SIGKILL', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
+  const run = /\.(cmd|bat)$/i.test(command) ? spawnSync(`"${command}" --version`, { ...opts, shell: true }) : spawnSync(command, ['--version'], opts);
+  const version = run.status === 0 ? parseClaudeVersion(run.stdout ?? '') : undefined;
+  versions.set(command, version);
+  return version;
+}
+
+/** Whether a Claude Code of this version takes the Interrupt hook event (unknown: no). */
+export function hasInterruptHook(version: number[] | undefined): boolean {
+  if (!version) return false;
+  const i = version.findIndex((n, k) => n !== INTERRUPT_SINCE[k]);
+  return i < 0 || version[i] > INTERRUPT_SINCE[i];
+}
+
+/**
+ * Claude Code's --settings for every worker: each hook event posted to the office, with curl or else the office's own node.
+ * Interrupt only when the Claude Code its workers launch has it (see INTERRUPT_SINCE).
+ */
+export function writeHookSettings(dataDir: string, interrupt: boolean): string {
   const settingsPath = path.join(dataDir, 'claude-hooks.json');
   const events: [string, string | undefined][] = [
     ['SessionStart', undefined],
@@ -43,6 +85,7 @@ function writeHookSettings(dataDir: string): string {
     ['PreToolUse', undefined],
     ['PostToolUse', undefined],
     ['PostToolUseFailure', undefined],
+    ...(interrupt ? [['Interrupt', undefined] as [string, undefined]] : []),
   ];
   // Minimal VPS images sometimes lack curl; the office's own node binary is always there.
   const nodeHook = path.join(dataDir, 'hook.cjs');
@@ -174,6 +217,10 @@ function claudeHook(h: WorkerHandle, event: string, payload: any): boolean {
     case 'Stop':
       h.setStatus('done');
       break;
+    case 'Interrupt':
+      // The turn was stopped (Esc, a rejected permission prompt, another session): no Stop hook follows.
+      if (info.status === 'working' || (info.status === 'needs_input' && !h.bootBlocked)) h.setStatus('done');
+      break;
   }
   return true;
 }
@@ -210,8 +257,8 @@ export const claude: ProviderAdapter<undefined, ClaudeSetup> = {
   id: 'claude',
   scrubEnv: ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID', 'CLAUDE_EFFORT'],
   scrubPrefixes: ['CLAUDE_CODE_SESSION', 'CLAUDE_CODE_CHILD', 'CLAUDE_CODE_MESSAGING'],
-  prepare: ({ dataDir, mcpScript }) => ({
-    settings: writeHookSettings(dataDir),
+  prepare: ({ dataDir, mcpScript, claudePath }) => ({
+    settings: writeHookSettings(dataDir, hasInterruptHook(claudeVersion(claudePath ?? null))),
     kanbanSettings: writeKanbanSettings(path.join(dataDir, 'claude-hooks.json')),
     mcp: mcpScript ? writeClaudeMcpConfig(dataDir, mcpScript) : undefined,
   }),
@@ -224,7 +271,8 @@ export const claude: ProviderAdapter<undefined, ClaudeSetup> = {
     if (info.model) args.push('--model', info.model);
     if (info.effort) args.push('--effort', info.effort);
     // The queue agent only ever adds to the queue: without these it can't touch the checkout's files.
-    if (station === 'queue') args.push('--disallowedTools', ...QUEUE_AGENT_DISALLOWED_TOOLS);
+    // One comma-joined value: Claude Code 2.1.333+ stops a launch on some tool lists given as several values.
+    if (station === 'queue') args.push('--disallowedTools', QUEUE_AGENT_DISALLOWED_TOOLS.join(','));
     if (extraArgs) args.push(...extraArgs); // the phase's own flags (permission mode, tools), ahead of the resume and the prompt
     if (resumeSessionId) args.push('--resume', resumeSessionId);
     // `--` so a prompt like "- fix login" is never parsed as a CLI option.
@@ -238,8 +286,8 @@ export const claude: ProviderAdapter<undefined, ClaudeSetup> = {
   // Resuming a conversation Claude no longer has ("No conversation found") exits before Claude ever starts.
   freshIfResumeFails: true,
   hook: { strictJson: false, handle: claudeHook },
-  // OSC 9;4 progress (Claude Code emits it): 0 = idle, anything else = busy. Catches Esc-cancel,
-  // which fires no Stop hook.
+  // OSC 9;4 progress (Claude Code emits it in the terminals it knows): 0 = idle, anything else = busy. Catches
+  // Esc-cancel, which fires no Stop hook, on a Claude Code without the Interrupt hook.
   screen: { progress: true, blocked: claudeBlocked, asking: claudeAsking },
   usage: { transcript: true },
   namesTasks: true,

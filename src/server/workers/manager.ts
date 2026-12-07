@@ -93,11 +93,12 @@ export class WorkerManager extends KanbanWorkers {
     this.defaultProvider = configuredProvider(agentCmd);
     this.trees = new Worktrees(dir);
     this.statePath = path.join(dataDir, 'workers.json');
+    this.agentPath = resolveCommand(agentCmd); // ahead of prepare: Claude's hooks depend on the Claude it launches
+    const claude = this.defaultProvider === 'claude' ? this.agentPath : resolveCommand('claude'); // the Claude its Claude workers (and task naming) run
     // bin/office-workers.js is also the office's MCP server, for the agents that take one.
-    const floor: ProviderFloor = { dataDir, mcpScript: binScript('office-workers.js'), dshProfile };
+    const floor: ProviderFloor = { dataDir, mcpScript: binScript('office-workers.js'), dshProfile, claudePath: claude };
     for (const p of AGENT_PROVIDERS) this.setups[p] = PROVIDERS[p].prepare?.(floor);
     this.officeBin = writeOfficeCommands(dataDir);
-    this.agentPath = resolveCommand(agentCmd);
     const self = this;
     this.ctx = {
       dir,
@@ -118,7 +119,6 @@ export class WorkerManager extends KanbanWorkers {
       syncBranch: (w) => this.worktrees.syncBranch(w),
     };
     // Tasks are named by Claude Code, the office's own --agent when that's it.
-    const claude = this.defaultProvider === 'claude' ? this.agentPath : resolveCommand('claude');
     this.tasks = new WorkerTasks(this.ctx, claude, childEnv());
     this.worktrees = new WorkerTrees(this.ctx);
     this.prs = new WorkerPrs(this.ctx);

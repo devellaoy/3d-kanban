@@ -214,6 +214,24 @@ Taking upstream changes is ordinary merge or cherry-pick work, only when the use
   prompts even when allowed unless its annotations say `readOnlyHint: true` (`report_turn` has it). The seam in
   upstream's files: `server/providers/claude.ts` `SETUP_PROMPT` also matches `directory you created or one you trust`, so a
   trust dialog for some other folder shows as the office's "Waiting on a setup prompt".
+- Claude Code 2.1.333–2.1.337 (checked 2026-12-07 in a PTY against 2.1.332 and 2.1.337): tool lists go as one comma-joined value
+  (`--disallowedTools Edit,Write,NotebookEdit`), since 2.1.333 stops a launch on some `--allowedTools` / `--tools` lists given as several
+  values; both versions take the joined form. 2.1.335 added the `Interrupt` hook event (`source: user|…`, `reason` such as
+  `permission_denied`, `via`), fired when a turn is stopped (Esc, a rejected permission prompt) where no `Stop` follows: it ends the
+  worker's turn (`done`). An older Claude Code stops at a "Settings Warning" screen for an unknown hook event, so the office names
+  `Interrupt` only when the Claude its workers launch (the office's `--agent` when that is Claude, else `claude` on `PATH`) is 2.1.335 or
+  newer, as that very command's `--version` says (at most 5 s, then SIGKILL, once per command as the office starts; a Windows `.cmd`/`.bat` shim runs
+  through the shell). A failed, slow or unreadable answer is unknown, and leaves it out; an upgrade takes effect on the next start.
+  Known limit: on Windows the time limit ends a `.cmd` shim's `cmd.exe` (the office starts on), but not a `claude` it started that hangs
+  on `--version`, which Windows leaves running; not fixed, as no such hang has been seen and ending a whole process tree would need more.
+  Known limit: the version is asked in the office's folder, once per command, and one settings file serves the floor's Claude workers.
+  A version manager's shim (asdf, mise) that picks Claude per project can answer 2.1.335+ there and launch an older Claude in a worker's
+  project, which then stops at the Settings Warning screen. There, start the office with `AGENT_OFFICE_CLAUDE_VERSION=off` (no Interrupt
+  hook, as before) or pin one Claude for the office.
+  `AGENT_OFFICE_CLAUDE_VERSION` answers instead when set (`off`: unknown), which the tests use so their fake `claude`s are not run.
+  Without it the OSC 9;4 progress report stays the fallback, but Claude Code emits that only in the terminals it recognizes (none was
+  seen in a plain PTY on either version). The permission dialog's option rows, the first-run screens and the trust screen read the same
+  in 2.1.337; its notices start with a `∷` mark, which the unanchored "Not logged in" match takes.
 - Codex has no verified unattended equivalent of auto mode: the setting `auto` launches it as `bypass`.
 - Codex flags: `-s read-only|workspace-write|danger-full-access`, `-a never`,
   `--dangerously-bypass-approvals-and-sandbox`, `codex resume <SESSION_ID> [PROMPT]`.
