@@ -263,6 +263,10 @@ test('claude transcript: background commands (Bash run_in_background, Monitor) t
   assert.equal(bg(...monitor(false), wait, asUser(noteBody('mon1', '<summary>Monitor event: "x"</summary>\n<event><status>completed</status></event>')), cAssistant([text('Saw it.')], {}, 'm2')), 1);
   const final = asUser(noteBody('mon1', '<status>completed</status>\n<summary>Monitor "x" timed out</summary>'));
   assert.equal(bg(...monitor(false), wait, event, final, cAssistant([text('Over.')], {}, 'm2')), undefined);
+  // A monitor that stops at its first match logs one block with a terminal status and an event: that ends it.
+  const endedOnEvent = asUser(noteBody('mon1', '<tool-use-id>toolu_1</tool-use-id>\n<output-file>/tmp/tasks/mon1.output</output-file>\n<status>completed</status>\n<summary>Monitor "x" stream ended</summary>\n<event>error Command failed with exit code 1.</event>\nIf this event is something the user would act on now, send a PushNotification.'));
+  assert.equal(bg(...monitor(false), wait, endedOnEvent, cAssistant([text('Over.')], {}, 'm2')), undefined);
+  assert.equal(bg(...monitor(false), wait, asUser(noteBody('mon1', '<status>running</status>\n<event>line</event>')), cAssistant([text('Saw it.')], {}, 'm2')), 1);
   // TaskStop (its result names the task) and a TaskOutput that finds the task finished end it; a running one doesn't.
   const stop = [call('s1', 'TaskStop', { task_id: 'bash1' }), result('s1', 'Successfully stopped task: bash1 (npm test)', { message: 'Successfully stopped task: bash1 (npm test)', task_id: 'bash1', task_type: 'local_bash', command: 'npm test' })];
   assert.equal(bg(...launch('bash1'), ...stop, cAssistant([text('Stopped it.')], {}, 'm2')), undefined);

@@ -240,7 +240,8 @@ allowed: `todo → in_progress` (= start), `waiting|review → done`, `done → 
   120 s timeout moved to the background) and non-persistent Monitors, plus teammates. A launch logged before the
   process started died with it and isn't counted, whichever of these it is. A persistent Monitor
   never finishes, so it isn't counted, and a Monitor's per-event notifications (an `<event>`, no
-  `<status>`) don't end it. A notification is read from its headers only (the first `<task-id>`, `<status>` and
+  `<status>`) don't end it, while a notification with both an `<event>` and a terminal `<status>` (a
+  non-persistent Monitor that stops at its first match) does. A notification is read from its headers only (the first `<task-id>`, `<status>` and
   `<event>`): the free text in its `<result>`, `<output>`, `<summary>` and `<event>` bodies is cut out first, so
   an answer or a command's output quoting a tag steers nothing. A launch known only by its text (no tool
   result data) counts from an Agent, Task or Bash result, a Bash one only for a call with `run_in_background` or
