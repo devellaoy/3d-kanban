@@ -28,6 +28,8 @@ test('claudeVersion reads the version off Homebrew, native and npm installs, thr
   file(path.join(pkg, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.334' }));
   assert.deepEqual(claudeVersion(link(file(path.join(pkg, 'bin/claude.exe')), 'npm')), [2, 1, 334]);
   assert.equal(claudeVersion(file(path.join(root, 'plain/claude'))), undefined, 'nothing names it');
+  assert.equal(claudeVersion(link(file(path.join(root, 'opt/toolchain/20.11.0/bin/claude')), 'toolchain')), undefined, "another tool's version in the path is not Claude's");
+  assert.equal(claudeVersion(file(path.join(root, 'opt/20.11.0/claude'))), undefined);
   assert.equal(claudeVersion(path.join(root, 'missing')), undefined);
   assert.equal(claudeVersion(null), undefined);
 });

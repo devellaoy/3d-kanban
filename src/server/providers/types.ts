@@ -13,6 +13,8 @@ export interface ProviderFloor {
   mcpScript?: string;
   /** The DSH profile a DeepSeek Harness worker boots (`--dsh-profile`). */
   dshProfile: string;
+  /** The Claude Code its Claude workers launch: the office's --agent when that is Claude, else `claude` on PATH (null: not found). */
+  claudePath?: string | null;
 }
 
 /** One run of a worker, for its adapter to turn into a command line. */

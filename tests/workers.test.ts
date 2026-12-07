@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -1940,6 +1940,38 @@ test('an Interrupt hook (Claude Code 2.1.335+) ends a turn that fired no Stop', 
   assert.equal(workers.get(asking.id)?.status, 'working');
   workers.handleHook(asking.id, token, 'Interrupt', { session_id: 'interrupted', source: 'user' });
   assert.equal(workers.get(asking.id)?.status, 'done');
+});
+
+test('the Interrupt hook follows the Claude the workers launch: --agent when it is Claude, else claude on PATH', (t) => {
+  const f = fixture();
+  isolateProviderEnvironment(f, t);
+  t.after(() => f.close());
+  const install = (version: string) => {
+    const p = path.join(f.root, 'Caskroom', 'claude-code@latest', version, 'claude');
+    mkdirSync(path.dirname(p), { recursive: true });
+    writeFileSync(p, fakeAgent, { mode: 0o700 });
+    return p;
+  };
+  const setPath = (claude: string) => {
+    const bin = path.join(f.root, `path-${path.basename(path.dirname(claude))}`);
+    mkdirSync(bin, { recursive: true });
+    if (!existsSync(path.join(bin, 'claude'))) symlinkSync(claude, path.join(bin, 'claude'));
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+  };
+  const interrupt = (agent: string) => {
+    const workers = manager(f, agent, []);
+    workers.shutdown();
+    return !!JSON.parse(readFileSync(path.join(f.data, 'claude-hooks.json'), 'utf8')).hooks.Interrupt;
+  };
+  const older = install('2.1.332');
+  const newer = install('2.1.337');
+  setPath(newer);
+  assert.equal(interrupt(older), false, 'an older --agent stops at a Settings Warning even with a newer claude on PATH');
+  assert.equal(interrupt('claude'), true);
+  assert.equal(interrupt(f.codex), true, 'Claude workers of an office on another agent run claude on PATH');
+  setPath(older);
+  assert.equal(interrupt(newer), true, 'a newer --agent has it with an older claude on PATH');
+  assert.equal(interrupt(f.codex), false);
 });
 
 /** The permission dialog as Claude Code 2.1.337 draws it (captured in a PTY; 2.1.332's differs only in its key hints). */

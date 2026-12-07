@@ -94,10 +94,10 @@ export class WorkerManager extends KanbanWorkers {
     this.trees = new Worktrees(dir);
     this.statePath = path.join(dataDir, 'workers.json');
     // bin/office-workers.js is also the office's MCP server, for the agents that take one.
-    const floor: ProviderFloor = { dataDir, mcpScript: binScript('office-workers.js'), dshProfile };
+    this.agentPath = resolveCommand(agentCmd); // ahead of prepare: Claude's hooks depend on the Claude it launches
+    const floor: ProviderFloor = { dataDir, mcpScript: binScript('office-workers.js'), dshProfile, claudePath: this.defaultProvider === 'claude' ? this.agentPath : resolveCommand('claude') };
     for (const p of AGENT_PROVIDERS) this.setups[p] = PROVIDERS[p].prepare?.(floor);
     this.officeBin = writeOfficeCommands(dataDir);
-    this.agentPath = resolveCommand(agentCmd);
     const self = this;
     this.ctx = {
       dir,

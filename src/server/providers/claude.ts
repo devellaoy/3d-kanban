@@ -6,7 +6,7 @@ import { FAILS_TO_DESPAIR, outputFailed, toolAction } from '../../shared/actions
 import { MCP_READ_ONLY, writeClaudeMcpConfig } from '../office-workers.js';
 import { QUEUE_AGENT_DISALLOWED_TOOLS } from '../stations.js';
 import { answered, notified, wantsPermission } from '../workers/lifecycle.js';
-import { resolveCommand, shq } from '../workers/process.js';
+import { shq } from '../workers/process.js';
 import type { WorkerHandle } from '../workers/types.js';
 import { truncate } from '../workers/util.js';
 import { writeKanbanSettings } from '../kanban/launch.js';
@@ -35,9 +35,9 @@ interface ClaudeSetup {
 const INTERRUPT_SINCE = [2, 1, 335];
 
 /**
- * The version of the Claude Code a command runs, read off its install without running it: Homebrew's and the
- * native installer's paths name it (`…/claude-code/2.1.337/claude`, `…/claude/versions/2.1.337`), an npm install
- * has its package.json a few folders up. Undefined when neither says.
+ * The version of the Claude Code a command runs, read off its install without running it: an npm install has its
+ * package.json a few folders up, Homebrew's and the native installer's paths name it (`…/Caskroom/claude-code@latest/2.1.337/claude`,
+ * `…/claude/versions/2.1.337`). Undefined for any other path, even one with a version in it (a toolchain's).
  */
 export function claudeVersion(command: string | null): number[] | undefined {
   if (!command) return undefined;
@@ -52,7 +52,7 @@ export function claudeVersion(command: string | null): number[] | undefined {
       const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version));
       return m ? m.slice(1, 4).map(Number) : undefined;
     }
-    const named = [...real.matchAll(/(?:^|[\\/])(\d+)\.(\d+)\.(\d+)(?=[\\/]|$)/g)].pop();
+    const named = /[\\/](?:Caskroom[\\/]claude-code[^\\/]*|claude[\\/]versions)[\\/](\d+)\.(\d+)\.(\d+)(?=[\\/]|$)/.exec(real);
     if (named) return named.slice(1, 4).map(Number);
   } catch {
     // not there, or unreadable: unknown
@@ -69,7 +69,7 @@ export function hasInterruptHook(version: number[] | undefined): boolean {
 
 /**
  * Claude Code's --settings for every worker: each hook event posted to the office, with curl or else the office's own node.
- * Interrupt only when the Claude Code on PATH has it (see INTERRUPT_SINCE).
+ * Interrupt only when the Claude Code its workers launch has it (see INTERRUPT_SINCE).
  */
 export function writeHookSettings(dataDir: string, interrupt: boolean): string {
   const settingsPath = path.join(dataDir, 'claude-hooks.json');
@@ -254,8 +254,8 @@ export const claude: ProviderAdapter<undefined, ClaudeSetup> = {
   id: 'claude',
   scrubEnv: ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID', 'CLAUDE_EFFORT'],
   scrubPrefixes: ['CLAUDE_CODE_SESSION', 'CLAUDE_CODE_CHILD', 'CLAUDE_CODE_MESSAGING'],
-  prepare: ({ dataDir, mcpScript }) => ({
-    settings: writeHookSettings(dataDir, hasInterruptHook(claudeVersion(resolveCommand('claude')))),
+  prepare: ({ dataDir, mcpScript, claudePath }) => ({
+    settings: writeHookSettings(dataDir, hasInterruptHook(claudeVersion(claudePath ?? null))),
     kanbanSettings: writeKanbanSettings(path.join(dataDir, 'claude-hooks.json')),
     mcp: mcpScript ? writeClaudeMcpConfig(dataDir, mcpScript) : undefined,
   }),
