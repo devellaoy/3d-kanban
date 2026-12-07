@@ -51,8 +51,9 @@ const EVENT_BODY = /<event>[\s\S]*?<\/event>/g;
  * `<event>` of each `<task-notification>` block. The free-text bodies (result, output, summary, and an
  * event's content) are cut out first, so an agent's answer or a command's output quoting a tag (a
  * `<status>killed</status>`, another task's id, an `<event>`) steers nothing. A block ends its task when it
- * has a terminal `<status>` or none at all (the older shape); a Monitor's per-event notification has an
- * `<event>`: the monitor goes on, so it never ends it.
+ * has a terminal `<status>`, or no `<status>` and no `<event>` (the older shape). A Monitor's per-event
+ * notification has an `<event>` and no terminal status: the monitor goes on, so it doesn't end it; a
+ * non-persistent Monitor that stops at its first match logs one block with both, and that one ends it.
  */
 function endedTasks(note: string): string[] {
   const headers = note.replace(FREE_TEXT, '').replace(EVENT_BODY, '<event></event>');
@@ -61,7 +62,7 @@ function endedTasks(note: string): string[] {
   for (const block of blocks.length ? blocks : [headers]) {
     const id = /<task-id>([^<]*)<\/task-id>/.exec(block)?.[1].trim();
     const status = /<status>\s*([^<]*?)\s*<\/status>/.exec(block)?.[1];
-    if (id && !block.includes('<event>') && (status === undefined || TERMINAL_STATUS.has(status))) ended.push(id);
+    if (id && (status === undefined ? !block.includes('<event>') : TERMINAL_STATUS.has(status))) ended.push(id);
   }
   return ended;
 }
