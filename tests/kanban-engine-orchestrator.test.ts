@@ -49,13 +49,13 @@ test('claude, the plan phase set to auto mode: the plan ends on PLAN READY (no E
   const agents = fx.invocations().filter((i) => i.kind === 'claude' && !i.prompt && !i.args.includes('--output-format'));
   const [plan, implement, reviewer] = agents;
   assert.equal(after(plan, '--permission-mode'), 'auto');
-  assert.ok(hasArgs(plan, '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'EnterPlanMode', 'ExitPlanMode'));
+  assert.ok(hasArgs(plan, '--disallowedTools', 'Edit,Write,NotebookEdit,EnterPlanMode,ExitPlanMode'));
   assert.equal(fx.repo.listPlans(task.id)[0].text.startsWith('1. Change the redirect'), true);
   assert.equal(after(implement, '--permission-mode'), 'auto', 'relaunched, not typed into: the flags differ');
   assert.equal(after(implement, '--resume'), done.sessionId);
   assert.ok(!implement.args.includes('--disallowedTools'));
   assert.equal(after(reviewer, '--permission-mode'), 'bypassPermissions');
-  assert.ok(hasArgs(reviewer, '--disallowedTools', 'Edit', 'Write', 'NotebookEdit'));
+  assert.match(after(reviewer, '--disallowedTools') ?? '', /^Edit,Write,NotebookEdit\b/);
 });
 
 test('the reviewer reads the conversation file: round 2 and a new cycle after a comment carry the earlier findings, replies and comments', async (t) => {
@@ -148,7 +148,7 @@ test('claude: plan → implement → review CHANGES_REQUESTED → fix → review
   assert.doesNotMatch(implement.args[implement.args.length - 1], /1\. Change the redirect/);
   assert.equal(readFileSync(planFile, 'utf8').trim(), '1. Change the redirect\n2. Test it');
   const reviewer = agents[2];
-  assert.ok(hasArgs(reviewer, '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch'));
+  assert.ok(hasArgs(reviewer, '--disallowedTools', 'Edit,Write,NotebookEdit,WebFetch,WebSearch'));
   assert.equal(reviewer.cwd, implement.cwd, 'the reviewer sits in the task worktree');
   // The fix and the re-review were typed into the live sessions, not relaunched.
   const typed = fx.invocations().filter((i) => i.prompt);

@@ -41,7 +41,7 @@ test('claude launch flags per phase, with the review sandbox, extra dirs, models
   const base = { permission: 'bypass' as const, planPermission: 'plan' as const, sandbox: false };
   assert.deepEqual(claudeAdapter.launchArgs('plan', { ...base, addDirs: ['/refs', '/refs'] }), ['--permission-mode', 'plan', '--add-dir', '/refs']);
   // A plan in auto mode: no editing tools and no plan mode to enter or leave.
-  assert.deepEqual(claudeAdapter.launchArgs('plan', { ...base, planPermission: 'auto', addDirs: ['/refs'] }), ['--permission-mode', 'auto', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'EnterPlanMode', 'ExitPlanMode', '--add-dir', '/refs']);
+  assert.deepEqual(claudeAdapter.launchArgs('plan', { ...base, planPermission: 'auto', addDirs: ['/refs'] }), ['--permission-mode', 'auto', '--disallowedTools', 'Edit,Write,NotebookEdit,EnterPlanMode,ExitPlanMode', '--add-dir', '/refs']);
   for (const phase of ['implement', 'fix', 'resume', 'pr', 'pr-fix', 'pr-conflicts', 'pr-comments', 'pr-answers'] as const) {
     assert.deepEqual(claudeAdapter.launchArgs(phase, base), ['--permission-mode', 'bypassPermissions'], phase);
     assert.deepEqual(claudeAdapter.launchArgs(phase, { ...base, permission: 'workspace-write' }), ['--permission-mode', 'bypassPermissions'], phase);
@@ -49,17 +49,17 @@ test('claude launch flags per phase, with the review sandbox, extra dirs, models
   }
   // The review phases keep their flags whatever the settings say.
   for (const permission of ['auto', 'bypass', 'workspace-write'] as const) for (const planPermission of ['auto', 'plan'] as const) {
-    assert.deepEqual(claudeAdapter.launchArgs('review', { ...base, permission, planPermission }), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit']);
-    assert.deepEqual(claudeAdapter.launchArgs('pr-review', { ...base, permission, planPermission }), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit']);
+    assert.deepEqual(claudeAdapter.launchArgs('review', { ...base, permission, planPermission }), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit,Write,NotebookEdit']);
+    assert.deepEqual(claudeAdapter.launchArgs('pr-review', { ...base, permission, planPermission }), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit,Write,NotebookEdit']);
   }
   // Plan and implement never launch alike, so the session is relaunched, not typed into.
   for (const planPermission of ['auto', 'plan'] as const) for (const permission of ['auto', 'bypass', 'workspace-write'] as const) {
     assert.notDeepEqual(claudeAdapter.launchArgs('plan', { ...base, planPermission }), claudeAdapter.launchArgs('implement', { ...base, permission }));
   }
-  assert.deepEqual(claudeAdapter.launchArgs('review', base), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit']);
-  assert.deepEqual(claudeAdapter.launchArgs('review', { ...base, sandbox: true }), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch']);
+  assert.deepEqual(claudeAdapter.launchArgs('review', base), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit,Write,NotebookEdit']);
+  assert.deepEqual(claudeAdapter.launchArgs('review', { ...base, sandbox: true }), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit,Write,NotebookEdit,WebFetch,WebSearch']);
   // A pull-request review has the review's flags (Bash keeps the network, for gh).
-  assert.deepEqual(claudeAdapter.launchArgs('pr-review', { ...base, sandbox: true }), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch']);
+  assert.deepEqual(claudeAdapter.launchArgs('pr-review', { ...base, sandbox: true }), ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Edit,Write,NotebookEdit,WebFetch,WebSearch']);
   // Upstream's spawn gets the alias; a full model id is a flag after it. Plugin extras come last.
   assert.equal(claudeAdapter.spawnModel('opus'), 'opus');
   assert.equal(claudeAdapter.spawnModel('claude-opus-4-5'), 'opus');

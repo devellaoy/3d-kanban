@@ -336,8 +336,9 @@ export const claudeAdapter: TaskAgentAdapter = {
   tool: 'claude',
   launchArgs(phase: RunPhase, opts: LaunchOptions): string[] {
     const args: string[] = [];
-    if (phase === 'plan') args.push(...(opts.planPermission === 'plan' ? ['--permission-mode', 'plan'] : ['--permission-mode', 'auto', '--disallowedTools', ...REVIEW_DISALLOWED, ...PLAN_MODE_TOOLS]));
-    else if (phase === 'review' || phase === 'pr-review') args.push('--permission-mode', 'bypassPermissions', '--disallowedTools', ...REVIEW_DISALLOWED, ...(opts.sandbox ? REVIEW_SANDBOXED : []));
+    // A tool list is one comma-joined value: Claude Code 2.1.333+ stops a launch on some lists given as several values.
+    if (phase === 'plan') args.push(...(opts.planPermission === 'plan' ? ['--permission-mode', 'plan'] : ['--permission-mode', 'auto', '--disallowedTools', [...REVIEW_DISALLOWED, ...PLAN_MODE_TOOLS].join(',')]));
+    else if (phase === 'review' || phase === 'pr-review') args.push('--permission-mode', 'bypassPermissions', '--disallowedTools', [...REVIEW_DISALLOWED, ...(opts.sandbox ? REVIEW_SANDBOXED : [])].join(','));
     // implement, fix, resume, pr, pr-fix, pr-conflicts, compact, and an investigation (which writes its report
     // files: the contract keeps it off the repositories). Bash keeps the network in every phase, so a
     // pull-request review's gh works with the review sandbox on too. 'auto' is Claude's auto mode; the other values are bypass mode.
