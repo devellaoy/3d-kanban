@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { askedQuestion, heardQuestion } from '../src/server/kanban/engine/signal
 import type { Worker, WorkerObservation } from '../src/server/workers/types.js';
 import { checkAnswered, hookHeard } from '../src/server/workers/answered.js';
 import { claudeAsking, claudeBlocked } from '../src/server/providers/claude.js';
+import { asking, fakeClaude } from './support/claude-version.js';
 import { flushScreens, newTerm } from '../src/server/workers/terminal.js';
 import { Worktrees } from '../src/server/worktrees.js';
 import type { AgentProvider, WorkerInfo, WorkerStatus } from '../src/shared/protocol.js';
@@ -1946,23 +1947,21 @@ test('the Interrupt hook follows the Claude the workers launch: --agent when it 
   const f = fixture();
   isolateProviderEnvironment(f, t);
   t.after(() => f.close());
+  // Each version in a folder of its own, as `claude` (`claude.cmd` on Windows, found through PATHEXT).
   const install = (version: string) => {
-    const p = path.join(f.root, 'Caskroom', 'claude-code@latest', version, 'claude');
-    mkdirSync(path.dirname(p), { recursive: true });
-    writeFileSync(p, fakeAgent, { mode: 0o700 });
-    return p;
+    const dir = path.join(f.root, `claude-${version}`);
+    mkdirSync(dir, { recursive: true });
+    return fakeClaude(dir, 'claude', `${version} (Claude Code)`);
   };
   const setPath = (claude: string) => {
-    const bin = path.join(f.root, `path-${path.basename(path.dirname(claude))}`);
-    mkdirSync(bin, { recursive: true });
-    if (!existsSync(path.join(bin, 'claude'))) symlinkSync(claude, path.join(bin, 'claude'));
-    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+    process.env.PATH = `${path.dirname(claude)}${path.delimiter}${process.env.PATH}`;
   };
-  const interrupt = (agent: string) => {
-    const workers = manager(f, agent, []);
-    workers.shutdown();
-    return !!JSON.parse(readFileSync(path.join(f.data, 'claude-hooks.json'), 'utf8')).hooks.Interrupt;
-  };
+  const interrupt = (agent: string) =>
+    asking(() => {
+      const workers = manager(f, agent, []);
+      workers.shutdown();
+      return !!JSON.parse(readFileSync(path.join(f.data, 'claude-hooks.json'), 'utf8')).hooks.Interrupt;
+    });
   const older = install('2.1.332');
   const newer = install('2.1.337');
   setPath(newer);

@@ -1,50 +1,37 @@
-// Which Claude Code takes the Interrupt hook: its version read off the install, and the settings written for it.
+// Which Claude Code takes the Interrupt hook: its version as `claude --version` says it, and the settings written for it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { claudeVersion, hasInterruptHook, installedVersion, writeHookSettings } from '../src/server/providers/claude.js';
+import { claudeVersion, hasInterruptHook, parseClaudeVersion, writeHookSettings } from '../src/server/providers/claude.js';
+import { asking, fakeClaude } from './support/claude-version.js';
 
-function file(p: string, content = '') {
-  mkdirSync(path.dirname(p), { recursive: true });
-  writeFileSync(p, content);
-  return p;
-}
-
-test('claudeVersion reads the version off Homebrew, native and npm installs, through their links', (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), 'claude-version-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const link = (target: string, name: string) => {
-    const p = path.join(root, 'bin', name);
-    mkdirSync(path.dirname(p), { recursive: true });
-    symlinkSync(target, p);
-    return p;
-  };
-  assert.deepEqual(claudeVersion(link(file(path.join(root, 'Caskroom/claude-code@latest/2.1.332/claude')), 'brew')), [2, 1, 332]);
-  assert.deepEqual(claudeVersion(link(file(path.join(root, 'share/claude/versions/2.1.337')), 'native')), [2, 1, 337]);
-  // npm under asdf: the path names node's version, the package Claude's.
-  const pkg = path.join(root, 'asdf/installs/nodejs/20.11.0/lib/node_modules/@anthropic-ai/claude-code');
-  file(path.join(pkg, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.334' }));
-  assert.deepEqual(claudeVersion(link(file(path.join(pkg, 'bin/claude.exe')), 'npm')), [2, 1, 334]);
-  // Linux's native installer: ~/.local/bin/claude links to ~/.local/share/claude/versions/<version>.
-  assert.deepEqual(claudeVersion(link(file(path.join(root, 'home/.local/share/claude/versions/2.1.335')), 'linux-native')), [2, 1, 335]);
-  // Windows' npm: a claude.cmd shim beside node_modules, which is no link to the package.
-  const npmDir = path.join(root, 'AppData/Roaming/npm');
-  file(path.join(npmDir, 'node_modules/@anthropic-ai/claude-code/package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.336' }));
-  assert.deepEqual(claudeVersion(file(path.join(npmDir, 'claude.cmd'))), [2, 1, 336]);
-  assert.equal(claudeVersion(file(path.join(root, 'plain/claude'))), undefined, 'nothing names it');
-  assert.equal(claudeVersion(link(file(path.join(root, 'opt/toolchain/20.11.0/bin/claude')), 'toolchain')), undefined, "another tool's version in the path is not Claude's");
-  assert.equal(claudeVersion(file(path.join(root, 'opt/20.11.0/claude'))), undefined);
-  assert.equal(claudeVersion(path.join(root, 'missing')), undefined);
-  assert.equal(claudeVersion(null), undefined);
+test('parseClaudeVersion reads what claude --version prints, nothing else', () => {
+  assert.deepEqual(parseClaudeVersion('2.1.337 (Claude Code)\n'), [2, 1, 337]);
+  assert.deepEqual(parseClaudeVersion('2.1.332'), [2, 1, 332]);
+  assert.equal(parseClaudeVersion('fake-agent-ready'), undefined);
+  assert.equal(parseClaudeVersion('off'), undefined);
+  assert.equal(parseClaudeVersion(''), undefined);
 });
 
-test('installedVersion reads Windows paths as well as POSIX ones, and only the install folders of Claude', () => {
-  assert.deepEqual(installedVersion('C:\\Users\\ada\\.local\\share\\claude\\versions\\2.1.337'), [2, 1, 337]);
-  assert.deepEqual(installedVersion('/home/linuxbrew/.linuxbrew/Caskroom/claude-code/2.1.336/claude'), [2, 1, 336]);
-  assert.equal(installedVersion('C:\\tools\\20.11.0\\claude.exe'), undefined);
-  assert.equal(installedVersion('C:\\Users\\ada\\.local\\bin\\claude.exe'), undefined, "Windows' native launcher is a copy: unknown");
+test('claudeVersion asks the command itself, on Windows through its .cmd shim; a failure is unknown', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'claude-version-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  asking(() => {
+    assert.deepEqual(claudeVersion(fakeClaude(dir, 'new', '2.1.337 (Claude Code)')), [2, 1, 337]);
+    assert.deepEqual(claudeVersion(fakeClaude(dir, 'old', '2.1.332 (Claude Code)')), [2, 1, 332]);
+    assert.equal(claudeVersion(fakeClaude(dir, 'broken', '2.1.337 (Claude Code)', 1)), undefined, 'a failed run says nothing');
+    assert.equal(claudeVersion(fakeClaude(dir, 'other', 'something else')), undefined);
+    assert.equal(claudeVersion(path.join(dir, 'missing')), undefined);
+    assert.equal(claudeVersion(null), undefined);
+  });
+  process.env.AGENT_OFFICE_CLAUDE_VERSION = '2.1.340';
+  try {
+    assert.deepEqual(claudeVersion(path.join(dir, 'missing')), [2, 1, 340], 'the variable answers instead');
+  } finally {
+    process.env.AGENT_OFFICE_CLAUDE_VERSION = 'off';
+  }
 });
 
 test('hasInterruptHook: from 2.1.335 on, never for an unknown version', () => {

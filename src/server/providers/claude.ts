@@ -1,6 +1,7 @@
 // Claude Code: hooks from a settings file the office writes (its own hook route, /hooks/claude),
 // usage read off the session transcript and booked in the budget, and tasks the office names.
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { FAILS_TO_DESPAIR, outputFailed, toolAction } from '../../shared/actions.js';
 import { MCP_READ_ONLY, writeClaudeMcpConfig } from '../office-workers.js';
@@ -34,45 +35,32 @@ interface ClaudeSetup {
 /** The first Claude Code with the Interrupt hook event; an older one stops at a "Settings Warning" screen when its settings name it. */
 const INTERRUPT_SINCE = [2, 1, 335];
 
-/** The version a Homebrew or native-installer path names (`…/Caskroom/claude-code@latest/2.1.337/claude`, `…/claude/versions/2.1.337`), with either slash. */
-export function installedVersion(real: string): number[] | undefined {
-  const m = /[\\/](?:Caskroom[\\/]claude-code[^\\/]*|claude[\\/]versions)[\\/](\d+)\.(\d+)\.(\d+)(?=[\\/]|$)/.exec(real);
+/** What `claude --version` printed, as numbers ("2.1.337 (Claude Code)" → [2, 1, 337]); undefined for anything else. */
+export function parseClaudeVersion(text: string): number[] | undefined {
+  const m = /^\s*(\d+)\.(\d+)\.(\d+)\b/.exec(text);
   return m ? m.slice(1, 4).map(Number) : undefined;
 }
 
-/** An npm package.json's version when it is Claude Code's; null when it is another package's. */
-function packageVersion(pkg: string): number[] | undefined | null {
-  const { name, version } = JSON.parse(readFileSync(pkg, 'utf8'));
-  if (name !== '@anthropic-ai/claude-code') return null;
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version));
-  return m ? m.slice(1, 4).map(Number) : undefined;
-}
+/** Each command's answer, asked once per office process. */
+const versions = new Map<string, number[] | undefined>();
 
 /**
- * The version of the Claude Code a command runs, read off its install without running it, on macOS, Linux and Windows:
- * an npm install's package.json (a few folders up from where its link leads, or beside a Windows `claude.cmd` shim
- * in `node_modules`), else the path of a Homebrew or native install (see installedVersion). Undefined for any other
- * path, even one with a version in it (a toolchain's), and for a native Windows `claude.exe`, which is a copy.
+ * The version of the Claude Code a command runs, asked with `--version` (at most 5 s; a Windows .cmd/.bat shim
+ * through the shell, which Node requires). Undefined when it can't say. AGENT_OFFICE_CLAUDE_VERSION, when set,
+ * answers instead (`off` or anything that isn't a version: unknown); the tests set it so their fake `claude`s aren't run.
  */
 export function claudeVersion(command: string | null): number[] | undefined {
+  const forced = process.env.AGENT_OFFICE_CLAUDE_VERSION;
+  if (forced !== undefined) return parseClaudeVersion(forced);
   if (!command) return undefined;
-  try {
-    const real = realpathSync(command);
-    // The package first: an npm install's path can name another version (node's, under asdf or nvm).
-    const shim = path.join(path.dirname(real), 'node_modules', '@anthropic-ai', 'claude-code', 'package.json');
-    if (existsSync(shim)) return packageVersion(shim) ?? undefined;
-    for (let dir = path.dirname(real), i = 0; i < 3; i++, dir = path.dirname(dir)) {
-      const pkg = path.join(dir, 'package.json');
-      if (!existsSync(pkg)) continue;
-      const v = packageVersion(pkg);
-      if (v !== null) return v;
-      break;
-    }
-    return installedVersion(real);
-  } catch {
-    // not there, or unreadable: unknown
-  }
-  return undefined;
+  if (versions.has(command)) return versions.get(command);
+  const shim = /\.(cmd|bat)$/i.test(command);
+  const run = shim
+    ? spawnSync(`"${command}" --version`, { shell: true, encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    : spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const version = run.status === 0 ? parseClaudeVersion(run.stdout ?? '') : undefined;
+  versions.set(command, version);
+  return version;
 }
 
 /** Whether a Claude Code of this version takes the Interrupt hook event (unknown: no). */
