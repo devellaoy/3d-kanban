@@ -9,7 +9,7 @@ import { CARRY_ON_PROMPT, WorkerManager, type WorkerEvents } from '../src/server
 import { askedQuestion, heardQuestion } from '../src/server/kanban/engine/signals.js';
 import type { Worker, WorkerObservation } from '../src/server/workers/types.js';
 import { checkAnswered, hookHeard } from '../src/server/workers/answered.js';
-import { claudeAsking } from '../src/server/providers/claude.js';
+import { claudeAsking, claudeBlocked } from '../src/server/providers/claude.js';
 import { flushScreens, newTerm } from '../src/server/workers/terminal.js';
 import { Worktrees } from '../src/server/worktrees.js';
 import type { AgentProvider, WorkerInfo, WorkerStatus } from '../src/shared/protocol.js';
@@ -1051,7 +1051,7 @@ test('the queue agent is launched without file-editing tools, and board agents g
   const onPath = (r: Invocation) => (r.env.path ?? '').split(path.delimiter)[0] === bin;
   const denied = (args: string[]) => {
     const i = args.indexOf('--disallowedTools');
-    return i < 0 ? undefined : args.slice(i + 1, i + 4);
+    return i < 0 ? undefined : args[i + 1].split(',');
   };
 
   // The command is there, and runs the shipped script with the office's own node.
@@ -1925,6 +1925,43 @@ test('PostToolUse still answers a permission prompt through the hooks', async (t
   const token = launches(f).at(-1)!.env.hookToken!;
   workers.handleHook(worker.id, token, 'PostToolUse', { session_id: 'post-tool', tool_name: 'Bash' });
   assert.equal(workers.get(worker.id)?.status, 'working');
+});
+
+test('an Interrupt hook (Claude Code 2.1.335+) ends a turn that fired no Stop', async (t) => {
+  const f = carryOnFixture(t);
+  const workers = manager(f, f.claude, []);
+  t.after(() => workers.shutdown());
+  const asking = await hireInState(f, workers, 'desk-1', 'interrupted', 'needs_input');
+  const token = launches(f).at(-1)!.env.hookToken!;
+  // As 2.1.337 sends it when a permission prompt is answered with Esc.
+  assert.equal(workers.handleHook(asking.id, token, 'Interrupt', { session_id: 'interrupted', hook_event_name: 'Interrupt', source: 'user', reason: 'permission_denied', via: 'terminal' }), true);
+  assert.equal(workers.get(asking.id)?.status, 'done');
+  workers.handleHook(asking.id, token, 'UserPromptSubmit', { session_id: 'interrupted', prompt: 'go on' });
+  assert.equal(workers.get(asking.id)?.status, 'working');
+  workers.handleHook(asking.id, token, 'Interrupt', { session_id: 'interrupted', source: 'user' });
+  assert.equal(workers.get(asking.id)?.status, 'done');
+});
+
+/** The permission dialog as Claude Code 2.1.337 draws it (captured in a PTY; 2.1.332's differs only in its key hints). */
+const DIALOG_2_1_337 = ` Bash command
+ Create probe-dir and touch x.txt inside it
+ mkdir -p probe-dir && touch probe-dir/x.txt
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for mkdir -p probe-dir and touch probe-dir/x.txt commands in
+      /tmp/proj
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+ Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt
+`;
+
+test('the screens of Claude Code 2.1.337 are still read', () => {
+  assert.equal(claudeAsking(DIALOG_2_1_337), true);
+  // Its notices start with a ∷ mark now.
+  assert.match(claudeBlocked('∷ Not logged in · Run /login', false) ?? '', /isn't signed in/);
+  assert.match(claudeBlocked(' Let\'s get started.\n Choose the text style that looks best with your terminal\n', true) ?? '', /setup prompt/);
+  assert.match(claudeBlocked(' Select login method:\n ❯ 1. Claude account with subscription\n', true) ?? '', /setup prompt/);
+  assert.match(claudeBlocked(' Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n', true) ?? '', /setup prompt/);
 });
 
 test('a worker that needs input has its screen looked at even when nothing was drawn since', async () => {
