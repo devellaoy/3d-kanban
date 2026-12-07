@@ -1962,8 +1962,9 @@ test('the Interrupt hook follows the Claude the workers launch: --agent when it 
       workers.shutdown();
       return !!JSON.parse(readFileSync(path.join(f.data, 'claude-hooks.json'), 'utf8')).hooks.Interrupt;
     });
-  const older = install('2.1.332');
-  const newer = install('2.1.337');
+  // Without the extension, as an --agent is given: the command search finds claude.cmd on Windows (and the office knows it is Claude).
+  const older = install('2.1.332').replace(/\.cmd$/, '');
+  const newer = install('2.1.337').replace(/\.cmd$/, '');
   setPath(newer);
   assert.equal(interrupt(older), false, 'an older --agent stops at a Settings Warning even with a newer claude on PATH');
   assert.equal(interrupt('claude'), true);

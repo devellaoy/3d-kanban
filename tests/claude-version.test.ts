@@ -1,7 +1,7 @@
 // Which Claude Code takes the Interrupt hook: its version as `claude --version` says it, and the settings written for it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { claudeVersion, hasInterruptHook, parseClaudeVersion, writeHookSettings } from '../src/server/providers/claude.js';
@@ -32,6 +32,17 @@ test('claudeVersion asks the command itself, on Windows through its .cmd shim; a
   } finally {
     process.env.AGENT_OFFICE_CLAUDE_VERSION = 'off';
   }
+});
+
+test('claudeVersion gives up on a command that ignores SIGTERM: unknown, and the office starts', { skip: process.platform === 'win32' }, (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'claude-version-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // `exec` keeps the ignored SIGTERM, and leaves no child holding the pipe open.
+  const stubborn = path.join(dir, 'claude');
+  writeFileSync(stubborn, "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n", { mode: 0o755 });
+  const started = Date.now();
+  assert.equal(asking(() => claudeVersion(stubborn, 300)), undefined);
+  assert.ok(Date.now() - started < 5000, `stopped after ${Date.now() - started} ms`);
 });
 
 test('hasInterruptHook: from 2.1.335 on, never for an unknown version', () => {

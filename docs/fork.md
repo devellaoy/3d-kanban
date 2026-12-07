@@ -220,7 +220,7 @@ Taking upstream changes is ordinary merge or cherry-pick work, only when the use
   `permission_denied`, `via`), fired when a turn is stopped (Esc, a rejected permission prompt) where no `Stop` follows: it ends the
   worker's turn (`done`). An older Claude Code stops at a "Settings Warning" screen for an unknown hook event, so the office names
   `Interrupt` only when the Claude its workers launch (the office's `--agent` when that is Claude, else `claude` on `PATH`) is 2.1.335 or
-  newer, as that very command's `--version` says (at most 5 s, once per command as the office starts; a Windows `.cmd`/`.bat` shim runs
+  newer, as that very command's `--version` says (at most 5 s, then SIGKILL, once per command as the office starts; a Windows `.cmd`/`.bat` shim runs
   through the shell). A failed, slow or unreadable answer is unknown, and leaves it out; an upgrade takes effect on the next start.
   `AGENT_OFFICE_CLAUDE_VERSION` answers instead when set (`off`: unknown), which the tests use so their fake `claude`s are not run.
   Without it the OSC 9;4 progress report stays the fallback, but Claude Code emits that only in the terminals it recognizes (none was

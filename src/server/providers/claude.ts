@@ -1,6 +1,6 @@
 // Claude Code: hooks from a settings file the office writes (its own hook route, /hooks/claude),
 // usage read off the session transcript and booked in the budget, and tasks the office names.
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { FAILS_TO_DESPAIR, outputFailed, toolAction } from '../../shared/actions.js';
@@ -45,19 +45,17 @@ export function parseClaudeVersion(text: string): number[] | undefined {
 const versions = new Map<string, number[] | undefined>();
 
 /**
- * The version of the Claude Code a command runs, asked with `--version` (at most 5 s; a Windows .cmd/.bat shim
- * through the shell, which Node requires). Undefined when it can't say. AGENT_OFFICE_CLAUDE_VERSION, when set,
+ * The version of the Claude Code a command runs, asked with `--version` (at most `timeout` ms, then SIGKILL: spawnSync would
+ * otherwise wait on one that ignores SIGTERM; a Windows .cmd/.bat shim through the shell, which Node requires). Undefined when it can't say. AGENT_OFFICE_CLAUDE_VERSION, when set,
  * answers instead (`off` or anything that isn't a version: unknown); the tests set it so their fake `claude`s aren't run.
  */
-export function claudeVersion(command: string | null): number[] | undefined {
+export function claudeVersion(command: string | null, timeout = 5000): number[] | undefined {
   const forced = process.env.AGENT_OFFICE_CLAUDE_VERSION;
   if (forced !== undefined) return parseClaudeVersion(forced);
   if (!command) return undefined;
   if (versions.has(command)) return versions.get(command);
-  const shim = /\.(cmd|bat)$/i.test(command);
-  const run = shim
-    ? spawnSync(`"${command}" --version`, { shell: true, encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    : spawnSync(command, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const opts: SpawnSyncOptionsWithStringEncoding = { encoding: 'utf8', timeout, killSignal: 'SIGKILL', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
+  const run = /\.(cmd|bat)$/i.test(command) ? spawnSync(`"${command}" --version`, { ...opts, shell: true }) : spawnSync(command, ['--version'], opts);
   const version = run.status === 0 ? parseClaudeVersion(run.stdout ?? '') : undefined;
   versions.set(command, version);
   return version;
