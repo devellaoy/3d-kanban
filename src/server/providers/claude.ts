@@ -34,26 +34,41 @@ interface ClaudeSetup {
 /** The first Claude Code with the Interrupt hook event; an older one stops at a "Settings Warning" screen when its settings name it. */
 const INTERRUPT_SINCE = [2, 1, 335];
 
+/** The version a Homebrew or native-installer path names (`…/Caskroom/claude-code@latest/2.1.337/claude`, `…/claude/versions/2.1.337`), with either slash. */
+export function installedVersion(real: string): number[] | undefined {
+  const m = /[\\/](?:Caskroom[\\/]claude-code[^\\/]*|claude[\\/]versions)[\\/](\d+)\.(\d+)\.(\d+)(?=[\\/]|$)/.exec(real);
+  return m ? m.slice(1, 4).map(Number) : undefined;
+}
+
+/** An npm package.json's version when it is Claude Code's; null when it is another package's. */
+function packageVersion(pkg: string): number[] | undefined | null {
+  const { name, version } = JSON.parse(readFileSync(pkg, 'utf8'));
+  if (name !== '@anthropic-ai/claude-code') return null;
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version));
+  return m ? m.slice(1, 4).map(Number) : undefined;
+}
+
 /**
- * The version of the Claude Code a command runs, read off its install without running it: an npm install has its
- * package.json a few folders up, Homebrew's and the native installer's paths name it (`…/Caskroom/claude-code@latest/2.1.337/claude`,
- * `…/claude/versions/2.1.337`). Undefined for any other path, even one with a version in it (a toolchain's).
+ * The version of the Claude Code a command runs, read off its install without running it, on macOS, Linux and Windows:
+ * an npm install's package.json (a few folders up from where its link leads, or beside a Windows `claude.cmd` shim
+ * in `node_modules`), else the path of a Homebrew or native install (see installedVersion). Undefined for any other
+ * path, even one with a version in it (a toolchain's), and for a native Windows `claude.exe`, which is a copy.
  */
 export function claudeVersion(command: string | null): number[] | undefined {
   if (!command) return undefined;
   try {
     const real = realpathSync(command);
     // The package first: an npm install's path can name another version (node's, under asdf or nvm).
+    const shim = path.join(path.dirname(real), 'node_modules', '@anthropic-ai', 'claude-code', 'package.json');
+    if (existsSync(shim)) return packageVersion(shim) ?? undefined;
     for (let dir = path.dirname(real), i = 0; i < 3; i++, dir = path.dirname(dir)) {
       const pkg = path.join(dir, 'package.json');
       if (!existsSync(pkg)) continue;
-      const { name, version } = JSON.parse(readFileSync(pkg, 'utf8'));
-      if (name !== '@anthropic-ai/claude-code') break;
-      const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version));
-      return m ? m.slice(1, 4).map(Number) : undefined;
+      const v = packageVersion(pkg);
+      if (v !== null) return v;
+      break;
     }
-    const named = /[\\/](?:Caskroom[\\/]claude-code[^\\/]*|claude[\\/]versions)[\\/](\d+)\.(\d+)\.(\d+)(?=[\\/]|$)/.exec(real);
-    if (named) return named.slice(1, 4).map(Number);
+    return installedVersion(real);
   } catch {
     // not there, or unreadable: unknown
   }
