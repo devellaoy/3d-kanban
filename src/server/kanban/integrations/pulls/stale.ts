@@ -6,7 +6,6 @@
 import type { GhPull } from '../../../../shared/protocol.js';
 
 const BACKOFF_MS = 30 * 60_000;
-const KEPT = 2000;
 /** At most this many new questions per sync, so a project with many such links isn't a burst of gh calls; the rest wait for the next sync. */
 const PER_CHECK = 10;
 
@@ -21,13 +20,21 @@ export function staleLookups(opts: {
   /** Writes the state the PR has now (the caller drops it when the link changed since the question started). */
   apply: (l: StaleLink, pull: Pick<GhPull, 'state' | 'isDraft'>) => void;
 }) {
-  const askedAt = new Map<string, number>();
+  /** Per project, when each of its lost links was last asked; only links still lost are kept, so the history never needs a cap that would reset the queue. */
+  const history = new Map<string, Map<string, number>>();
   const running = new Set<Promise<void>>();
   const inflight = new Set<string>();
   return {
-    check(links: StaleLink[]): void {
+    check(project: string, links: StaleLink[]): void {
       let started = 0;
       const keyOf = (l: StaleLink) => `${l.taskId}/${l.repoId}/${l.number}`;
+      const was = history.get(project);
+      const askedAt = new Map<string, number>();
+      for (const l of links) {
+        const at = was?.get(keyOf(l));
+        if (at !== undefined) askedAt.set(keyOf(l), at);
+      }
+      history.set(project, askedAt);
       // Never-asked links first, then the longest-unasked, so links whose questions keep failing can't take every slot.
       const eligible = links
         .filter((l) => { const at = askedAt.get(keyOf(l)); return !inflight.has(keyOf(l)) && (at === undefined || opts.now() - at >= BACKOFF_MS); })
@@ -35,7 +42,6 @@ export function staleLookups(opts: {
       for (const l of eligible) {
         if (started >= PER_CHECK) break;
         const key = keyOf(l);
-        if (askedAt.size >= KEPT) askedAt.clear();
         askedAt.set(key, opts.now());
         inflight.add(key);
         started++;
@@ -48,6 +54,6 @@ export function staleLookups(opts: {
     },
     /** Resolves when the questions asked so far are answered (tests). */
     settled: async (): Promise<void> => { while (running.size) await Promise.all([...running]); },
-    clear(): void { askedAt.clear(); },
+    clear(): void { history.clear(); },
   };
 }

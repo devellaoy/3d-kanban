@@ -329,7 +329,7 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
       if (!p) {
         // Open on the card, in no list, though the lists cover its repository: it may have merged out of sight (the lists are the newest PRs by creation).
         const own = l.repo ?? /* its own repository, never the project's current remote */ parsePrUrl(l.url)?.repo.id;
-        if (repo && own && (l.state === 'OPEN' || l.state === 'DRAFT') && pulls.some((x) => sameRepo(x.repo ?? home, repo))) lost.push({ taskId: l.taskId, repoId: l.repoId, repo: own, number: l.number, url: l.url, state: l.state, updatedAt: l.updatedAt });
+        if (own && (l.state === 'OPEN' || l.state === 'DRAFT') && pulls.some((x) => sameRepo(x.repo ?? home, own))) lost.push({ taskId: l.taskId, repoId: l.repoId, repo: own, number: l.number, url: l.url, state: l.state, updatedAt: l.updatedAt });
         continue;
       }
       const state = prState(p);
@@ -342,7 +342,7 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
     }
     // The review marks come in on their own, announcing the cards they change (no waiting for gh here).
     void reviews.check(targets);
-    stale.check(lost);
+    stale.check(project, lost);
     // Some task's already, in any project: a link names its repository, or only its repoId, or its URL (prOwners).
     const linked = (pr: { repo: string; number: number; url: string }) => prOwners(ctx.repo.prLinksMatching(pr.number, pr.url), (proj, repoId) => reposOf(proj).find((r) => r.id === repoId)?.remote, pr).length > 0;
     const candidates = branchPrs(project, () => ctx.repo.activeTaskBranches(), pulls, reposOf, home, linked).filter((b) => !unlinked(b.taskId, b.repo, b.pull.number));
