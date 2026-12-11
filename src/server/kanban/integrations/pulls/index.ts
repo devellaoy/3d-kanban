@@ -11,7 +11,7 @@ import { canFixPrs, reviewOf } from '../../../../shared/kanban/prs.js';
 import { PR_REVIEW_MAX } from '../../../../shared/kanban/types.js';
 import type { GhPull } from '../../../../shared/protocol.js';
 import { sameRepo } from '../../../../shared/floors.js';
-import { prWebUrl, repoRefOf } from '../../../../shared/hosting/remote.js';
+import { parsePrUrl, prWebUrl, repoRefOf } from '../../../../shared/hosting/remote.js';
 import { resolveKanbanPrompt, withContract } from '../../../../shared/kanban/prompts.js';
 import { gh } from '../../../github.js';
 import { hostedDefaultBranch, hostedIsFork, hostedRepoOf, hostedView } from '../../../hosting/board.js';
@@ -22,7 +22,7 @@ import { forkTest, polledPulls } from './prfix.js';
 import { checkClosing, type ClosingMark } from './closes.js';
 import { reviewChecker, type ReviewTarget } from './reviews.js';
 import { postReview } from './postreview.js';
-import { staleLookups } from './stale.js';
+import { staleLookups, type StaleLink } from './stale.js';
 import { checkScreenshots, type ScreenshotMark } from './screenshots.js';
 import { branchOwners, branchPrs, findBundle, findTaskPrs, sharedBranch, prOwners, prState, type BundleBy, type FoundList, type FoundPr, type RepoPulls } from './bundle.js';
 
@@ -294,6 +294,9 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
       return JSON.parse(await runGh(['pr', 'view', String(number), '-R', repo, '--json', FIELDS], ctx.dataDir, ASK_TIMEOUT_MS)) as GhPull;
     },
     apply: (l, pull) => {
+      // Only a link a newer sync hasn't moved meanwhile takes the answer.
+      const now = ctx.repo.listPrLinks(l.taskId).find((x) => x.repoId === l.repoId && x.number === l.number);
+      if (!now || now.state !== l.state || now.updatedAt !== l.updatedAt || now.url !== l.url) return;
       if (ctx.repo.setPrLinkState(l.taskId, l.repoId, l.number, prState(pull))) ctx.taskChanged(l.taskId);
     },
   });
@@ -318,14 +321,15 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
     const remoteOf = (repoId: string) => repos.find((r) => r.id === repoId)?.remote;
     const changed = new Set<number>();
     const targets: ReviewTarget[] = [];
-    const lost: { taskId: number; repoId: string; repo: string; number: number }[] = [];
+    const lost: StaleLink[] = [];
     for (const l of links) {
       const repo = l.repo ?? remoteOf(l.repoId);
       const exact = pulls.find((x) => x.number === l.number && !!repo && sameRepo(x.repo ?? home, repo));
       const p = exact ?? pulls.find((x) => !!l.url && x.url === l.url);
       if (!p) {
         // Open on the card, in no list, though the lists cover its repository: it may have merged out of sight (the lists are the newest PRs by creation).
-        if (repo && (l.state === 'OPEN' || l.state === 'DRAFT') && pulls.some((x) => sameRepo(x.repo ?? home, repo))) lost.push({ taskId: l.taskId, repoId: l.repoId, repo, number: l.number });
+        const own = l.repo ?? /* its own repository, never the project's current remote */ parsePrUrl(l.url)?.repo.id;
+        if (repo && own && (l.state === 'OPEN' || l.state === 'DRAFT') && pulls.some((x) => sameRepo(x.repo ?? home, repo))) lost.push({ taskId: l.taskId, repoId: l.repoId, repo: own, number: l.number, url: l.url, state: l.state, updatedAt: l.updatedAt });
         continue;
       }
       const state = prState(p);

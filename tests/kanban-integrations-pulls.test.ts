@@ -902,3 +902,47 @@ test('a linked PR missing from the lists is asked for on its own, once per back-
   await parts.staleSettled();
   assert.equal(asked.length, 2);
 });
+
+test('a link without a stored repo is asked for in the repository its URL names, not the remote the project has now', async () => {
+  const { ctx } = project();
+  const a = ctx.repo.createTask({ project: 'web', title: 'A', tool: 'claude', usePlan: true, planApproval: 'auto', useReview: true, createdBy: 't' });
+  ctx.repo.upsertPrLink(a.id, { repoId: 'web', number: 7, url: 'https://github.com/o/old/pull/7', state: 'OPEN' });
+  const asked: string[] = [];
+  const parts = createPullsParts(ctx, { gh: async (args) => (asked.push(args.join(' ')), JSON.stringify({ number: 7, state: 'OPEN', isDraft: false })) });
+  await parts.syncPrStates('web', [{ number: 8, url: 'https://github.com/o/web/pull/8', state: 'MERGED', isDraft: false, repo: 'o/web' }] as GhPull[]);
+  await parts.staleSettled();
+  assert.ok(asked.every((x) => !x.includes('-R o/web')), 'never asked in the new remote');
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /^pr view 7 -R o\/old/);
+  assert.equal(ctx.repo.listPrLinks(a.id)[0].state, 'OPEN');
+});
+
+test('stale lookups reach every link in turn, even when the first ones keep failing', async () => {
+  const { ctx } = project();
+  const a = ctx.repo.createTask({ project: 'web', title: 'A', tool: 'claude', usePlan: true, planApproval: 'auto', useReview: true, createdBy: 't' });
+  for (let n = 1; n <= 14; n++) ctx.repo.upsertPrLink(a.id, { repoId: 'web', repo: 'o/web', number: n, url: `https://github.com/o/web/pull/${n}`, state: 'OPEN' });
+  const asked = new Set<number>();
+  let clock = 0;
+  const parts = createPullsParts(ctx, { now: () => clock, gh: async (args) => { if (args[0] === 'pr') { asked.add(Number(args[2])); throw new Error('down'); } return '{}'; } });
+  const lists = [{ number: 330, url: 'https://github.com/o/web/pull/330', state: 'MERGED', isDraft: false, repo: 'o/web' }] as GhPull[];
+  for (let i = 0; i < 3; i++) {
+    await parts.syncPrStates('web', lists);
+    await parts.staleSettled();
+    clock += 31 * 60_000;
+  }
+  assert.equal(asked.size, 14);
+});
+
+test('a lookup answer older than a newer sync of the link is dropped', async () => {
+  const { ctx } = project();
+  const a = ctx.repo.createTask({ project: 'web', title: 'A', tool: 'claude', usePlan: true, planApproval: 'auto', useReview: true, createdBy: 't' });
+  ctx.repo.upsertPrLink(a.id, { repoId: 'web', repo: 'o/web', number: 231, url: 'https://github.com/o/web/pull/231', state: 'OPEN' });
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  const parts = createPullsParts(ctx, { gh: async (args) => { if (args[0] === 'pr') await held; return JSON.stringify({ number: 231, state: 'OPEN', isDraft: false }); } });
+  await parts.syncPrStates('web', [{ number: 330, url: 'https://github.com/o/web/pull/330', state: 'MERGED', isDraft: false, repo: 'o/web' }] as GhPull[]);
+  ctx.repo.setPrLinkState(a.id, 'web', 231, 'MERGED');
+  release();
+  await parts.staleSettled();
+  assert.equal(ctx.repo.listPrLinks(a.id)[0].state, 'MERGED');
+});
