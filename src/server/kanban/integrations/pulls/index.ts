@@ -11,7 +11,7 @@ import { canFixPrs, reviewOf } from '../../../../shared/kanban/prs.js';
 import { PR_REVIEW_MAX } from '../../../../shared/kanban/types.js';
 import type { GhPull } from '../../../../shared/protocol.js';
 import { sameRepo } from '../../../../shared/floors.js';
-import { prWebUrl, repoRefOf } from '../../../../shared/hosting/remote.js';
+import { parsePrUrl, prWebUrl, repoRefOf } from '../../../../shared/hosting/remote.js';
 import { resolveKanbanPrompt, withContract } from '../../../../shared/kanban/prompts.js';
 import { gh } from '../../../github.js';
 import { hostedDefaultBranch, hostedIsFork, hostedRepoOf, hostedView } from '../../../hosting/board.js';
@@ -22,6 +22,7 @@ import { forkTest, polledPulls } from './prfix.js';
 import { checkClosing, type ClosingMark } from './closes.js';
 import { reviewChecker, type ReviewTarget } from './reviews.js';
 import { postReview } from './postreview.js';
+import { staleLookups, type StaleLink } from './stale.js';
 import { checkScreenshots, type ScreenshotMark } from './screenshots.js';
 import { branchOwners, branchPrs, findBundle, findTaskPrs, sharedBranch, prOwners, prState, type BundleBy, type FoundList, type FoundPr, type RepoPulls } from './bundle.js';
 
@@ -284,6 +285,22 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
     return last === 'pr.unlinked';
   };
 
+  const stale = staleLookups({
+    now,
+    stopped: () => stopped,
+    ask: async (repo, number) => {
+      const hosted = hostedRepoOf(repo);
+      if (hosted) return within(viewHosted(hosted, number), ASK_TIMEOUT_MS);
+      return JSON.parse(await runGh(['pr', 'view', String(number), '-R', repo, '--json', FIELDS], ctx.dataDir, ASK_TIMEOUT_MS)) as GhPull;
+    },
+    apply: (l, pull) => {
+      // Only a link a newer sync hasn't moved meanwhile takes the answer.
+      const now = ctx.repo.listPrLinks(l.taskId).find((x) => x.repoId === l.repoId && x.number === l.number);
+      if (!now || now.state !== l.state || now.updatedAt !== l.updatedAt || now.url !== l.url) return;
+      if (ctx.repo.setPrLinkState(l.taskId, l.repoId, l.number, prState(pull))) ctx.taskChanged(l.taskId);
+    },
+  });
+
   /**
    * A floor's PR board has fresh lists: its tasks' linked PRs take the states GitHub has for them
    * now (a PR is matched by repository and number, else by URL), and the open PRs from an active
@@ -304,11 +321,17 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
     const remoteOf = (repoId: string) => repos.find((r) => r.id === repoId)?.remote;
     const changed = new Set<number>();
     const targets: ReviewTarget[] = [];
+    const lost: StaleLink[] = [];
     for (const l of links) {
       const repo = l.repo ?? remoteOf(l.repoId);
       const exact = pulls.find((x) => x.number === l.number && !!repo && sameRepo(x.repo ?? home, repo));
       const p = exact ?? pulls.find((x) => !!l.url && x.url === l.url);
-      if (!p) continue;
+      if (!p) {
+        // Open on the card, in no list, though the lists cover its repository: it may have merged out of sight (the lists are the newest PRs by creation).
+        const own = l.repo ?? /* its own repository, never the project's current remote */ parsePrUrl(l.url)?.repo.id;
+        if (own && (l.state === 'OPEN' || l.state === 'DRAFT') && pulls.some((x) => sameRepo(x.repo ?? home, own))) lost.push({ taskId: l.taskId, repoId: l.repoId, repo: own, number: l.number, url: l.url, state: l.state, updatedAt: l.updatedAt });
+        continue;
+      }
       const state = prState(p);
       if (ctx.repo.setPrLinkState(l.taskId, l.repoId, l.number, state)) changed.add(l.taskId);
       // Review marks of an open PR matched by repository and number: a hosted one has the board's decision, GitHub's are asked below.
@@ -319,6 +342,7 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
     }
     // The review marks come in on their own, announcing the cards they change (no waiting for gh here).
     void reviews.check(targets);
+    stale.check(project, lost);
     // Some task's already, in any project: a link names its repository, or only its repoId, or its URL (prOwners).
     const linked = (pr: { repo: string; number: number; url: string }) => prOwners(ctx.repo.prLinksMatching(pr.number, pr.url), (proj, repoId) => reposOf(proj).find((r) => r.id === repoId)?.remote, pr).length > 0;
     const candidates = branchPrs(project, () => ctx.repo.activeTaskBranches(), pulls, reposOf, home, linked).filter((b) => !unlinked(b.taskId, b.repo, b.pull.number));
@@ -569,7 +593,8 @@ export function createPullsParts(ctx: KanbanContext, opts: PullsOptions = {}) {
       forks.clear();
       defaultBranches.clear();
       closingChecked.clear();
+      stale.clear();
     },
   };
-  return { api, plugin, checkReview, bundleItems, syncPrStates, prState, reviewsSettled: () => reviews.settled() };
+  return { api, plugin, checkReview, bundleItems, syncPrStates, prState, reviewsSettled: () => reviews.settled(), staleSettled: () => stale.settled() };
 }

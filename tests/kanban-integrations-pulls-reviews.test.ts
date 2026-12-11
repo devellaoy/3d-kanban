@@ -199,7 +199,7 @@ test('the same repository is asked once for the same PRs within 30 s, again for 
   for (const n of [1, 2]) link(ctx, t.id, n);
   let now = 1_000_000;
   let asked = 0;
-  const parts = createPullsParts(ctx, { now: () => now, gh: async () => (asked++, await sleep(20), '{"data":{"repository":{}}}') });
+  const parts = createPullsParts(ctx, { now: () => now, gh: async (args) => (args[0] === 'api' && asked++, await sleep(20), '{"data":{"repository":{}}}') });
   await Promise.all([parts.syncPrStates('web', [pull(1)]), parts.syncPrStates('web', [pull(1)])]);
   await parts.reviewsSettled();
   assert.equal(asked, 1, 'the same PRs already being asked about are not asked twice');
