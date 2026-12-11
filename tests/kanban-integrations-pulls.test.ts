@@ -871,3 +871,34 @@ test('kanban.pr.unlink takes the link off, says so on the task, and refuses a PR
   assert.deepEqual(ctx.repo.listEvents(a.id).filter((e) => e.kind === 'pr.unlinked').map((e) => (e.data as any).number), [5, 6]);
   assert.deepEqual(changed, [a.id, a.id]);
 });
+
+test('a linked PR missing from the lists is asked for on its own, once per back-off', async () => {
+  const { ctx } = project();
+  const changed: number[] = [];
+  ctx.taskChanged = (id: number) => void changed.push(id);
+  const a = ctx.repo.createTask({ project: 'web', title: 'A', tool: 'claude', usePlan: true, planApproval: 'auto', useReview: true, createdBy: 't' });
+  ctx.repo.upsertPrLink(a.id, { repoId: 'web', repo: 'o/web', number: 231, url: 'https://github.com/o/web/pull/231', state: 'OPEN' });
+  const asked: string[] = [];
+  let clock = 0;
+  const view = async (args: string[]) => {
+    asked.push(args.join(' '));
+    return JSON.stringify({ number: 231, state: 'MERGED', isDraft: false });
+  };
+  const parts = createPullsParts(ctx, { gh: view, now: () => clock });
+  const lists = [{ number: 330, url: 'https://github.com/o/web/pull/330', state: 'MERGED', isDraft: false, repo: 'o/web' }] as GhPull[];
+  await parts.syncPrStates('web', lists);
+  await parts.staleSettled();
+  assert.equal(ctx.repo.listPrLinks(a.id)[0].state, 'MERGED');
+  assert.deepEqual(changed, [a.id]);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /^pr view 231 -R o\/web/);
+  ctx.repo.setPrLinkState(a.id, 'web', 231, 'OPEN');
+  clock += 60_000;
+  await parts.syncPrStates('web', lists);
+  await parts.staleSettled();
+  assert.equal(asked.length, 1, 'not asked again within the back-off');
+  clock += 31 * 60_000;
+  await parts.syncPrStates('web', lists);
+  await parts.staleSettled();
+  assert.equal(asked.length, 2);
+});
