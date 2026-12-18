@@ -319,9 +319,9 @@ export function issueTicket(repo: string | undefined, number: number): string | 
   return repo ? `gh:${repo}#${number}` : undefined;
 }
 
-/** A task's description from an issue: its body, then where it's from. */
-export function issueDescription(issue: { title: string; body?: string; url?: string }): string {
-  return [issue.body?.trim() || issue.title, issue.url ? `Source: ${issue.url}` : ''].filter(Boolean).join('\n\n');
+/** A task's description from an issue: its body, then where it's from. `withBody: false` (the agent reads the issue itself) gives the title instead of the body. */
+export function issueDescription(issue: { title: string; body?: string; url?: string }, opts: { withBody?: boolean } = {}): string {
+  return [(opts.withBody === false ? '' : issue.body?.trim()) || issue.title, issue.url ? `Source: ${issue.url}` : ''].filter(Boolean).join('\n\n');
 }
 
 // --- The worker window's tabs (E) -----------------------------------------------------------------

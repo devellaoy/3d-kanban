@@ -170,7 +170,7 @@ test('issues: listed from every source, cached, and made into a task once per ti
   const task = ctx.repo.getTask(made.taskId)!;
   assert.equal(task.ticket, 'gh:o/app#12');
   assert.equal(task.ticketUrl, 'https://github.com/o/app/issues/12');
-  assert.equal(task.description, 'It breaks\n\nSource: https://github.com/o/app/issues/12');
+  assert.equal(task.description, 'Source: https://github.com/o/app/issues/12', 'a GitHub issue the agent reads itself: no copy of its text');
   assert.deepEqual(ctx.started, [made.taskId]);
   await issues.plugin.ws!['kanban.issues.createTask']!(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: 'gh:o/app#12', rid: 'r3' });
   assert.deepEqual(c.got.at(-1), { t: 'kanban.ok', rid: 'r3', taskId: made.taskId, existed: true });
@@ -181,6 +181,24 @@ test('issues: listed from every source, cached, and made into a task once per ti
   await issues.plugin.ws!['kanban.issues.createTask']!(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: 'gh:o/app#99', rid: 'r4' });
   assert.equal(c.got.at(-1)?.t, 'kanban.error');
   assert.equal(issueDescription({ source: 'jira', key: 'K-1', title: 't', url: 'u', body: '', labels: [], updatedAt: '' }), 'Source: u');
+});
+
+test('createTask keeps the issue text when Codex implements or reviews it (its sandbox cannot run gh)', async () => {
+  const list = JSON.stringify([5, 6, 7].map((n) => ({ number: n, title: `Issue ${n}`, url: `https://github.com/o/app/issues/${n}`, body: `Body ${n}`, state: 'OPEN', assignees: [], labels: [], updatedAt: '2026-09-02T10:00:00Z' })));
+  const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
+  ctx.settings.setProject('app', { issueSources: [{ id: 's1', kind: 'github-repo', repos: ['o/app'], filters: {} }] as IssueSourceConfig[] });
+  const issues = createIssues(ctx, { gh: async () => list });
+  const c = client();
+  await issues.refresh('app');
+  const make = async (n: number, task: object) => {
+    await issues.plugin.ws!['kanban.issues.createTask']!(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: `gh:o/app#${n}`, task } as never);
+    return ctx.repo.getTask((c.got.at(-1) as { taskId: number }).taskId)!.description;
+  };
+  assert.equal(await make(5, { tool: 'codex' }), 'Body 5\n\nSource: https://github.com/o/app/issues/5');
+  assert.equal(await make(6, { review: { tool: 'codex' } }), 'Body 6\n\nSource: https://github.com/o/app/issues/6');
+  ctx.settings.setProject('app', { review: { extra: [{ tool: 'codex' }] } } as never);
+  await issues.refresh('app');
+  assert.equal(await make(7, {}), 'Body 7\n\nSource: https://github.com/o/app/issues/7', 'an additional Codex reviewer counts too');
 });
 
 // --- A task made from an issue takes it -----------------------------------------------------------

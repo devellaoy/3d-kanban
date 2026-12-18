@@ -538,6 +538,7 @@ export class Composer {
       taskId: task.id,
       title: task.title,
       description: this.inline(task.id, task.description.trim()) || task.title,
+      ticket: ticketText(this.ctx, (id, p, v) => this.text(id, p, v), task),
       project: def.name,
       status: `${task.status.replace('_', ' ')}${task.phase ? `, phase ${task.phase}` : ''}`,
       plan: planBlock(this.ctx, (id, p, v) => this.text(id, p, v), task),

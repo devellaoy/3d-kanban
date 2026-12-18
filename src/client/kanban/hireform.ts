@@ -7,6 +7,7 @@
 
 import type { AgentEffort, AgentProvider, GhIssue } from '../../shared/protocol';
 import type { KanbanServerMsg } from '../../shared/kanban/protocol.js';
+import { parseGhKey } from '../../shared/kanban/issuecard.js';
 import { hasTicket } from '../../shared/kanban/tickets.js';
 import type { KanbanProjectInfo, KanbanSettings, KanbanTaskCard, NormalizedIssue, PlanApproval, TaskType } from '../../shared/kanban/types.js';
 import type { Net } from '../net';
@@ -301,7 +302,8 @@ export function issueTask(net: Net, issue: Pick<GhIssue, 'number' | 'title' | 'u
         {
           project,
           deskId,
-          text: issueDescription(issue),
+          // The agent reads a GitHub issue itself (gh issue view), unless Codex (no network in its sandbox) implements or reviews it.
+          text: issueDescription(issue, { withBody: !(ticket && parseGhKey(ticket) && kanbanTool(agent.provider) !== 'codex' && s.settings.review.tool !== 'codex' && !s.settings.review.extra?.some((e) => e.tool === 'codex')) }),
           title: issue.title,
           type: 'implement',
           usePlan: s.settings.defaults.usePlan,

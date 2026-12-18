@@ -2,7 +2,8 @@
 // may tell the worker it can read one. Pure: nothing is asked of Jira here, and what the office knows of an issue comes in as `known`.
 
 import { cleanJiraSite, sameJiraSite } from '../../../../shared/kanban/jira-connections.js';
-import type { IssueSourceConfig, NormalizedIssue } from '../../../../shared/kanban/types.js';
+import { parseGhKey } from '../../../../shared/kanban/issuecard.js';
+import type { IssueSourceConfig, KanbanTool, NormalizedIssue } from '../../../../shared/kanban/types.js';
 import type { JiraConnection } from '../../secrets.js';
 import { JIRA_KEY_RE, keyProject } from './browse/jql.js';
 import { pickJiraConnection } from './jira-auth.js';
@@ -84,4 +85,14 @@ export function jiraReadAdvertised(sources: readonly IssueSourceConfig[], connec
   if (!ticket || !JIRA_KEY_RE.test(ticket)) return false;
   const named = jiraSourcesOf(sources).filter((s) => s.projectKeys.length);
   return !('error' in jiraReadSource(named, connections, ticket, ticketUrl, () => undefined));
+}
+
+/**
+ * Whether the agent reads the ticket itself, so a task made from it needs no copy of the issue's text: a Jira ticket the prompt
+ * advertises reading of (jiraReadAdvertised), or a GitHub issue (`gh issue view`) unless the implementer or the reviewer is Codex,
+ * whose sandbox has no network. Decided when the task is made. Drafts (`ghp:`), Azure Boards items and the rest are never read.
+ */
+export function agentReadsTicket(sources: readonly IssueSourceConfig[], connections: readonly JiraConnection[], ticket: string, ticketUrl: string | undefined, tools: { implementer: KanbanTool; reviewer: KanbanTool }): boolean {
+  if (parseGhKey(ticket)) return tools.implementer !== 'codex' && tools.reviewer !== 'codex';
+  return jiraReadAdvertised(sources, connections, ticket, ticketUrl);
 }

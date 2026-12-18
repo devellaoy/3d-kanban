@@ -273,7 +273,7 @@ test('an issue number means gh:<repo>#n when the project has one GitHub reposito
   assert.equal(r.body.task.ticket, 'gh:o/app#12');
   assert.equal(r.body.task.title, 'Issue 12');
   assert.equal(one.ctx.repo.getTask(1)!.ticketUrl, 'https://github.com/o/app/issues/12');
-  assert.match(one.ctx.repo.getTask(1)!.description, /^Issue body\n\nSource: https:\/\/github.com\/o\/app\/issues\/12$/);
+  assert.equal(one.ctx.repo.getTask(1)!.description, 'Source: https://github.com/o/app/issues/12', 'the agent reads a GitHub issue itself');
   // The same issue again: the task it has.
   const again = await one.call({ issue: '#12' });
   assert.equal(again.body.existed, true);
@@ -296,7 +296,7 @@ test('with an issue the agent’s title replaces the issue’s, its text comes f
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const t = ctx.repo.getTask(1)!;
   assert.equal(t.title, 'My title');
-  assert.match(t.description, /^Do it carefully\n\nIssue body\n\nSource:/);
+  assert.match(t.description, /^Do it carefully\n\nIssue body\n\nSource:/, 'Codex has no network in its sandbox: the issue’s text is copied');
   assert.deepEqual([t.tool, t.effort], ['codex', 'low']);
   assert.deepEqual(ctx.repo.listEvents(1).find((e) => e.kind === 'created')?.data, { by: 'Ada', ticket: 'gh:o/app#12', via: 'Ada', viaWorker: 'w1' });
 });

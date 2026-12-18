@@ -5,12 +5,12 @@
 
 import type { KanbanCaller, KanbanContext, KanbanPlugin } from '../../registry.js';
 import { hostOf } from '../../../../shared/hosting/remote.js';
-import type { IssueSourceConfig, KanbanTask, NormalizedIssue } from '../../../../shared/kanban/types.js';
+import type { IssueSourceConfig, KanbanTask, KanbanTool, NormalizedIssue } from '../../../../shared/kanban/types.js';
 import { TOO_MANY_TICKETS, ticketKeys, tooManyTickets } from '../../../../shared/kanban/tickets.js';
 import { KANBAN_LIMITS, type IssueTaskFields, type KanbanServerMsg } from '../../../../shared/kanban/protocol.js';
 import { gh } from '../../../github.js';
 import { createIntegrationTask, fail, ok, taskTitle, type IntegrationTaskInput } from '../util.js';
-import { createBoardTask } from '../../create.js';
+import { createBoardTask, taskDefaults } from '../../create.js';
 import { onceFor, requestPrint, type CreateAnswer } from '../../once.js';
 import { githubRepoSource } from './github-repo.js';
 import { githubProjectSource } from './github-project.js';
@@ -22,6 +22,7 @@ import { takeIssueForTask } from './autoassign.js';
 import { takeIssue } from './take.js';
 import { agentCreateHook } from './agent-create.js';
 import { agentIssueHook } from './agent-read.js';
+import { agentReadsTicket } from './agent-read-scope.js';
 import { bindTicket, taskTickets } from './ticket-binding.js';
 import { announce, issueActionHandlers, statusIoFor, type IssuePatch } from './actions.js';
 import type { runOneShot } from '../../oneshot.js';
@@ -308,6 +309,18 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
     return seen && now() - seen.at < BROWSED_TTL_MS ? seen.issue : undefined;
   };
 
+  /** Whether the agent of a task made from the issue reads it itself (see agentReadsTicket), so the task needs no copy of its text. */
+  const readsTicket = (project: string, issue: NormalizedIssue, tool?: KanbanTool, reviewTool?: KanbanTool): boolean =>
+    agentReadsTicket(ctx.settings.project(project).issueSources, ctx.secrets?.jiraConnections() ?? [], issue.key, issue.url, {
+      implementer: taskDefaults(ctx, project, { tool }).tool,
+      reviewer: reviewers(project, reviewTool),
+    });
+  /** 'codex' when the main reviewer or any additional one is Codex, else the main reviewer's tool. */
+  const reviewers = (project: string, reviewTool?: KanbanTool): KanbanTool => {
+    const r = ctx.settings.effectiveReview(project, reviewTool ? { review: { tool: reviewTool } } : undefined);
+    return r.tool === 'codex' || r.extra?.some((e) => e.tool === 'codex') ? 'codex' : r.tool;
+  };
+
   /**
    * The task for an issue, once per ticket: made, or the one it has already (started if it is still
    * in To do and `start` is asked). The caller answers with `result` first and then awaits `claim`,
@@ -353,7 +366,8 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
     if (opts.task) {
       const form = opts.task;
       const note = form.description?.trim().slice(0, KANBAN_LIMITS.description);
-      const description = (note ? `${note}\n\n${issueDescription(issue)}` : issueDescription(issue)).slice(0, KANBAN_LIMITS.description);
+      const source = issueDescription(issue, readsTicket(project, issue, form.tool, form.review?.tool));
+      const description = (note ? `${note}\n\n${source}` : source).slice(0, KANBAN_LIMITS.description);
       const made = await createBoardTask(
         ctx,
         { ...form, project, title: taskTitle(form.title || issue.title), description, ticket: issue.key, ticketUrl: issue.url },
@@ -370,9 +384,10 @@ export function createIssues(ctx: KanbanContext, opts: IssuesOptions = {}) {
     }
     const given = opts.input ?? {};
     const text = given.description?.trim();
+    const source = issueDescription(issue, readsTicket(project, issue, given.tool));
     const made = await createIntegrationTask(
       ctx,
-      { ...given, project, title: given.title || issue.title, description: text ? `${text}\n\n${issueDescription(issue)}` : issueDescription(issue), ticket: issue.key, ticketUrl: issue.url },
+      { ...given, project, title: given.title || issue.title, description: text ? `${text}\n\n${source}` : source, ticket: issue.key, ticketUrl: issue.url },
       who,
       opts.start,
       startOpts,
@@ -510,8 +525,8 @@ function applyPatch(i: NormalizedIssue, fields: IssuePatch): NormalizedIssue {
   return next;
 }
 
-/** A task's description from its issue: the issue's text, then where it came from. */
-export function issueDescription(issue: NormalizedIssue): string {
-  const body = issue.body.trim();
+/** A task's description from its issue: the issue's text, then where it came from; `readable` (the agent reads the issue itself) leaves the text out. */
+export function issueDescription(issue: NormalizedIssue, readable = false): string {
+  const body = readable ? '' : issue.body.trim();
   return `${body ? `${body}\n\n` : ''}Source: ${issue.url}`;
 }
