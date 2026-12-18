@@ -7,7 +7,6 @@
 
 import type { AgentEffort, AgentProvider, GhIssue } from '../../shared/protocol';
 import type { KanbanServerMsg } from '../../shared/kanban/protocol.js';
-import { parseGhKey } from '../../shared/kanban/issuecard.js';
 import { hasTicket } from '../../shared/kanban/tickets.js';
 import type { KanbanProjectInfo, KanbanSettings, KanbanTaskCard, NormalizedIssue, PlanApproval, TaskType } from '../../shared/kanban/types.js';
 import type { Net } from '../net';
@@ -17,7 +16,7 @@ import { icon, withIcon } from '../ui/icons';
 import './hireform.css';
 import { officeChoice, type ProviderPicker } from '../ui/provider';
 import { kanbanApi, KanbanError, type KanbanOk } from './api';
-import { hireTaskMsg, newOnceKey, issueDescription, issueTicket, kanbanTool, STATUS_TEXT, titleFrom, type HireTaskForm } from './office';
+import { hireTaskMsg, newOnceKey, issueDescription, readsGitHubIssue, issueTicket, kanbanTool, STATUS_TEXT, titleFrom, type HireTaskForm } from './office';
 
 type Snapshot = Extract<KanbanServerMsg, { t: 'kanban.snapshot' }>;
 
@@ -279,7 +278,7 @@ export function createTask(net: Net, form: HireTaskForm, deskLabel: string, onCr
 /**
  * An issue as a kanban task, started at `deskId` (P with its card at an empty desk, or Kanban task
  * in its window; without a desk, the engine seats it at a free one or queues it): ticket
- * `gh:owner/repo#12`, the issue's title, its body and link. kanban.task.create doesn't look for a task
+ * `gh:owner/repo#12`, the issue's title, its link and its body (only when the worker can't read the issue itself, readsGitHubIssue). kanban.task.create doesn't look for a task
  * with the same ticket, so this does first: one in To do starts at the desk, any other is only named.
  */
 export function issueTask(net: Net, issue: Pick<GhIssue, 'number' | 'title' | 'url'> & { body?: string; repo?: string }, deskId: string | undefined, deskLabel: string) {
@@ -303,7 +302,7 @@ export function issueTask(net: Net, issue: Pick<GhIssue, 'number' | 'title' | 'u
           project,
           deskId,
           // The agent reads a GitHub issue itself (gh issue view), unless Codex (no network in its sandbox) implements or reviews it.
-          text: issueDescription(issue, { withBody: !(ticket && parseGhKey(ticket) && kanbanTool(agent.provider) !== 'codex' && s.settings.review.tool !== 'codex' && !s.settings.review.extra?.some((e) => e.tool === 'codex')) }),
+          text: issueDescription(issue, { withBody: !readsGitHubIssue(ticket, kanbanTool(agent.provider), s.settings, project) }),
           title: issue.title,
           type: 'implement',
           usePlan: s.settings.defaults.usePlan,
