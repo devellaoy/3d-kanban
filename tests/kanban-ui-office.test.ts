@@ -21,6 +21,7 @@ import {
   parseOfficeLink,
   promptKind,
   queuedKanbanTasks,
+  readsGitHubIssue,
   TabMemory,
   tabLabel,
   titleFrom,
@@ -259,6 +260,24 @@ test('the hire form says no without a title or with a provider the kanban can’
   assert.ok('error' in hireTaskMsg(form({ provider: 'opencode' })));
   assert.equal(titleFrom('\n  ' + 'a'.repeat(200)).length, 120);
   assert.equal(titleFrom('first\nsecond'), 'first');
+});
+
+test('a GitHub issue the worker reads itself leaves its body out; Codex anywhere among the agents keeps it', () => {
+  assert.equal(issueDescription({ title: 'Login loops', body: 'On Safari.', url: 'https://github.com/acme/api/issues/12' }, { withBody: false }), 'Login loops\n\nSource: https://github.com/acme/api/issues/12');
+  type S = Parameters<typeof readsGitHubIssue>[2];
+  const s = (review: object, project?: object): S => ({ review, projects: project ? { app: { review: project } } : {} }) as unknown as S;
+  const gh = 'gh:acme/api#12';
+  assert.equal(readsGitHubIssue(gh, 'claude', s({ tool: 'claude' }), 'app'), true);
+  assert.equal(readsGitHubIssue(undefined, 'claude', s({ tool: 'claude' }), 'app'), false, 'no ticket');
+  assert.equal(readsGitHubIssue('ghp:acme/1#2', 'claude', s({ tool: 'claude' }), 'app'), false, 'a draft');
+  assert.equal(readsGitHubIssue(gh, 'codex', s({ tool: 'claude' }), 'app'), false, 'Codex implements');
+  assert.equal(readsGitHubIssue(gh, 'claude', s({ tool: 'codex' }), 'app'), false, 'Codex reviews');
+  assert.equal(readsGitHubIssue(gh, 'claude', s({ tool: 'claude', extra: [{ tool: 'codex' }] }), 'app'), false, 'Codex as an additional reviewer');
+  // The project's own review over the office's, as the server's effectiveReview.
+  assert.equal(readsGitHubIssue(gh, 'claude', s({ tool: 'claude' }, { tool: 'codex' }), 'app'), false, 'the project reviews with Codex');
+  assert.equal(readsGitHubIssue(gh, 'claude', s({ tool: 'claude' }, { extra: [{ tool: 'codex' }] }), 'app'), false, 'the project adds a Codex reviewer');
+  assert.equal(readsGitHubIssue(gh, 'claude', s({ tool: 'codex' }, { tool: 'claude' }), 'app'), true, 'the project reviews with Claude over the office’s Codex');
+  assert.equal(readsGitHubIssue(gh, 'claude', s({ tool: 'claude' }, { tool: 'codex' }), 'other'), true, 'another project’s setting');
 });
 
 test('an issue as a task: ticket, description and a card that is the task’s own', () => {

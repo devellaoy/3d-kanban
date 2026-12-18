@@ -6,7 +6,8 @@ import { createIssues } from '../src/server/kanban/integrations/issues/index.js'
 import { ISSUE_READ_LIMITS, ISSUE_READ_NOTICE } from '../src/server/kanban/integrations/issues/agent-read.js';
 import { getTicketBinding, setTicketBinding } from '../src/server/kanban/db/ticketbindings.js';
 import { TASK_EVENTS_CAP } from '../src/server/kanban/db/repository.js';
-import { jiraReadAdvertised, jiraReadSource } from '../src/server/kanban/integrations/issues/agent-read-scope.js';
+import { GITHUB_READ_LINE, ticketText } from '../src/server/kanban/engine/ticket-text.js';
+import { agentReadsTicket, jiraReadAdvertised, jiraReadSource } from '../src/server/kanban/integrations/issues/agent-read-scope.js';
 import { officeTasks } from '../src/server/kanban/http/hooks.js';
 import type { KanbanHookCaller } from '../src/server/kanban/registry.js';
 import type { IssueSourceConfig } from '../src/shared/kanban/types.js';
@@ -528,6 +529,28 @@ test('jiraReadAdvertised: only a source that names the ticket’s project, on th
   assert.equal(adv([jira(['ABC'])], CONNS, 'UYT-1'), false);
   assert.equal(adv([named], [], 'UYT-1'), false);
   assert.equal(adv([{ id: 'g', kind: 'github-repo', repos: [], filters: {} }], CONNS, 'UYT-1'), false);
+});
+
+test('agentReadsTicket: a Jira ticket the prompt advertises, a GitHub issue unless Codex implements or reviews it, nothing else', () => {
+  const named = [jira(['UYT'])];
+  const claude = { implementer: 'claude', reviewer: 'claude' } as const;
+  const reads = (ticket: string, tools = claude, sources: IssueSourceConfig[] = named, conns = CONNS) => agentReadsTicket(sources, conns, ticket, undefined, tools);
+  assert.equal(reads('UYT-1'), true);
+  assert.equal(reads('UYT-1', claude, named, []), false, 'no connection');
+  assert.equal(reads('UYT-1', claude, [jira([])]), false, 'an open source is never advertised');
+  assert.equal(reads('gh:o/app#12'), true);
+  assert.equal(reads('gh:o/app#12', { implementer: 'codex', reviewer: 'claude' }), false);
+  assert.equal(reads('gh:o/app#12', { implementer: 'claude', reviewer: 'codex' }), false);
+  assert.equal(reads('ghp:o/1#PVTI_x'), false);
+  assert.equal(reads('AB#12'), false);
+});
+
+test('ticketText names how to read a GitHub issue once, and not for other tickets', () => {
+  const ctx = { settings: { project: () => ({ issueSources: [] }) }, secrets: { jiraConnections: () => [] } } as never;
+  const text = (id: string) => (id === 'kanban.ticket' ? 'T' : id);
+  const task = (...tickets: string[]) => ({ project: 'app', tickets: tickets.map((key) => ({ key })) }) as never;
+  assert.equal(ticketText(ctx, text as never, task('gh:o/app#1', 'gh:o/app#2')), `T\nT\n${GITHUB_READ_LINE}`);
+  assert.equal(ticketText(ctx, text as never, task('ghp:o/1#x')), 'T');
 });
 
 // --- children as `kanban.issue.children` shows them; the persistent binding of a task to its ticket -----------

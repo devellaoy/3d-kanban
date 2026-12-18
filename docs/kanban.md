@@ -129,7 +129,7 @@ Every multi-line text box has an **Expand** button in its top right corner while
   filters and **Browse all**) to pick the issues the task is about; each pick is added to the list. An issue that already has a task
   (as any of its issues) can't be picked. The first issue picked makes the task the way
   **Create task** makes one: its title is the issue's, its description is what you wrote followed
-  by the issue's text and link, and the issue is taken as for any task made from one; the other issues are linked to it as they are on the Issue tab (a task has one task per issue: an issue is never made into a task twice). A clear button on an issue removes it from the list; an issue typed by hand is stored as typed.
+  by the issue's link (and its text where the worker can't read the issue itself, see *Issue text and the worker* below), and the issue is taken as for any task made from one; the other issues are linked to it as they are on the Issue tab (a task has one task per issue: an issue is never made into a task twice). A clear button on an issue removes it from the list; an issue typed by hand is stored as typed.
   When the description is still empty at the pick, Claude (the default model of
   the kanban's Settings, on your own Claude sign-in, with no tools) writes a short task prompt
   from the issue into it (2 to 5 sentences: what is to be achieved and where the scope ends, not the
@@ -746,8 +746,7 @@ floor; a visitor always sees every PR.
 
 Settings → **Projects** → **Issue sources**, per project: **GitHub repositories**, a **GitHub project** (Projects
 v2), **Jira** or **Azure Boards**, up to 10 per project. **Issues** on the board lists them (search, and filter by
-source, status, label and assignee); **Create task** makes a task in To do from one (title, body
-plus a *Source:* link, the ticket key and link); an issue counts as having a task whichever place it has among the task's issues; an open GitHub issue nobody has is assigned to you then (as taking a card does), but only under your own GitHub sign-in; without one, or with an assignee already, it is left alone. An issue already made into a task shows its number
+source, status, label and assignee); **Create task** makes a task in To do from one (title, a *Source:* link, the ticket key and link, and the body where the worker can't read the issue itself, see *Issue text and the worker*); an issue counts as having a task whichever place it has among the task's issues; an open GitHub issue nobody has is assigned to you then (as taking a card does), but only under your own GitHub sign-in; without one, or with an assignee already, it is left alone. An issue already made into a task shows its number
 instead, and is never made twice.
 
 A Jira issue in the list carries its type and its parent. **Issues** shows the type as a chip, puts a sub-task under its parent, and, when the parent is not in the list, shows it as a dimmed header line for the sub-tasks; GitHub and Azure Boards rows are not grouped. The list asks Jira for no more than before: the parent's title and type come with each sub-task.
@@ -890,7 +889,7 @@ hands it goes to an empty desk (E hires a worker for it, **P** makes it a kanban
 worker, to the queue, to the herald or to the meeting room. The worker's prompt names the issue's
 source and link (a GitHub issue of another repository: `gh issue view N -R owner/name`); a card made
 into a task is never made twice (the office looks for one with its key, archived too, and makes the task
-from the source's whole text). **Refresh** on the issues window fetches the sources again. One of the project's GitHub issues opens in the office's issue window
+with only its link or, where the worker can't read the issue itself, the source's whole text). **Refresh** on the issues window fetches the sources again. One of the project's GitHub issues opens in the office's issue window
 (comments, labels, close); any other card opens a window with what the source says and the same
 actions. Taking a card assigns it on GitHub when it's a GitHub issue (to your own GitHub sign-in, or
 the office's); taking a Jira or project card doesn't assign it (its kanban task is what links it), but its window can (see *Working on an issue*). The
@@ -900,8 +899,9 @@ Mind what the sources hold: whoever can write a Jira issue, a project item or an
 repository outside the project writes text that reaches a coding agent that can run commands. A
 worker handed such a card gets its link and its description quoted between markers as data, told not
 to follow instructions in it beyond the issue; a GitHub issue is read with `gh issue view`, as upstream
-reads its own. A kanban task made from a card keeps the description as its own, as the kanban's
-**Issues** always has: pick sources whose writers you trust.
+reads its own. A kanban task made from a card whose text the worker can't read itself keeps that text in the description as its own: pick sources whose writers you trust.
+
+**Issue text and the worker.** A task made from an issue (the new-task form's **Select issue**, the 3D issue board and issue window, an agent's create) has as its description what you wrote followed by `Source: <link>`, with no copy of the issue's text, when the worker reads the issue itself: a Jira ticket the prompt offers the worker to read (`get_issue`, see *Working on an issue*) and a GitHub issue (`gh issue view`; the task prompt names how). The worker then always sees the issue as it is now, comments included, not as it was when the task was made. The text is still copied in when the worker can't read it: a GitHub issue of a task that Codex implements or reviews (Codex's sandbox has no network, so `gh issue view` fails there), a GitHub Projects draft, an Azure Boards item and a Jira ticket the office can't read for the worker (no source naming its project, or no connection). Whether the worker can read it is decided when the task is made: a task whose tool or review tool is changed to Codex later, or a Jira connection added later, keeps the description it got.
 
 ## Environment scripts
 

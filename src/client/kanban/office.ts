@@ -8,7 +8,8 @@
 import type { AgentEffort, AgentProvider, WorkerInfo, WorkerTask } from '../../shared/protocol';
 import type { IssueTaskFields, KanbanClientMsg, KanbanTaskInput } from '../../shared/kanban/protocol.js';
 import { KANBAN_LIMITS, PROJECT_ID_RE } from '../../shared/kanban/protocol.js';
-import { isKanbanTool, type KanbanEffort, type KanbanTaskCard, type KanbanTool, type KanbanWorkerSummary, type PlanApproval, type RunPhase, type TaskStatus, type TaskType, type WaitingReason } from '../../shared/kanban/types.js';
+import { parseGhKey } from '../../shared/kanban/issuecard.js';
+import { isKanbanTool, type KanbanEffort, type KanbanSettings, type KanbanTaskCard, type KanbanTool, type KanbanWorkerSummary, type PlanApproval, type RunPhase, type TaskStatus, type TaskType, type WaitingReason } from '../../shared/kanban/types.js';
 
 /** What a task worker says about its task (WorkerInfo.kanban): the server keeps the summary current. */
 export type WorkerKanban = KanbanWorkerSummary;
@@ -319,9 +320,20 @@ export function issueTicket(repo: string | undefined, number: number): string | 
   return repo ? `gh:${repo}#${number}` : undefined;
 }
 
-/** A task's description from an issue: its body, then where it's from. */
-export function issueDescription(issue: { title: string; body?: string; url?: string }): string {
-  return [issue.body?.trim() || issue.title, issue.url ? `Source: ${issue.url}` : ''].filter(Boolean).join('\n\n');
+/**
+ * Whether the worker of a kanban task made from `ticket` reads the GitHub issue itself (`gh issue view`), so the task needs
+ * no copy of its body: a `gh:` key whose implementer and reviewers (the main one and any additional one) are not Codex, whose
+ * sandbox has no network. The review is the server's effectiveReview: the office's, with the project's own over it.
+ */
+export function readsGitHubIssue(ticket: string | undefined, implementer: KanbanTool | undefined, settings: Pick<KanbanSettings, 'review' | 'projects'>, project: string): boolean {
+  if (!ticket || !parseGhKey(ticket) || implementer === 'codex') return false;
+  const review = { ...settings.review, ...settings.projects[project]?.review };
+  return review.tool !== 'codex' && !review.extra?.some((e) => e.tool === 'codex');
+}
+
+/** A task's description from an issue: its body, then where it's from. `withBody: false` (the agent reads the issue itself) gives the title instead of the body. */
+export function issueDescription(issue: { title: string; body?: string; url?: string }, opts: { withBody?: boolean } = {}): string {
+  return [(opts.withBody === false ? '' : issue.body?.trim()) || issue.title, issue.url ? `Source: ${issue.url}` : ''].filter(Boolean).join('\n\n');
 }
 
 // --- The worker window's tabs (E) -----------------------------------------------------------------

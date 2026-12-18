@@ -120,7 +120,7 @@ test('the board: the sources’ cards while the project has any, upstream’s li
   assert.equal(wallIssues('app'), undefined, 'no plugin, no sources’ board');
 });
 
-test('a card as a kanban task: at the desk, from the source’s whole text, once per key (archived too)', async () => {
+test('a card as a kanban task: at the desk, with a link and no copy of the text, once per key (archived too)', async () => {
   const ctx = makeCtx([def('app', '/tmp/app', { repo: 'o/app' })]);
   const opts: unknown[] = [];
   const start = ctx.engine.start;
@@ -133,7 +133,7 @@ test('a card as a kanban task: at the desk, from the source’s whole text, once
   const made = c.got.at(-1) as { t: string; taskId: number; existed: boolean };
   assert.equal(made.existed, false);
   assert.deepEqual(opts, [{ deskId: 'd3' }], 'started at the desk');
-  assert.match(ctx.repo.getTask(made.taskId)!.description, /Acceptance: it works\n\nSource: /, 'the whole text, not the board’s cut');
+  assert.equal(ctx.repo.getTask(made.taskId)!.description, 'Source: https://github.com/o/lib/issues/3', 'the agent reads the issue itself');
 
   ctx.repo.updateTask(made.taskId, { status: 'archived' });
   await issues.plugin.ws!['kanban.issues.createTask']!(c, { t: 'kanban.issues.createTask', project: 'app', issueKey: 'gh:o/lib#3', start: true, deskId: 'd4', rid: 'r2' });

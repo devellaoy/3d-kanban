@@ -443,6 +443,7 @@ The pull request named below (#{{posted}} of {{postedRepo}}) is only where the c
       taskId: TASK_VARS.taskId,
       title: TASK_VARS.title,
       description: TASK_VARS.description,
+      ticket: TASK_VARS.ticket,
       project: TASK_VARS.project,
       status: 'Where the task is: its column and phase',
       ...PLAN_VAR,
@@ -456,6 +457,8 @@ The pull request named below (#{{posted}} of {{postedRepo}}) is only where the c
 
 What the user wants:
 {{description}}
+
+{{ticket}}
 
 Where it is: {{status}}
 
