@@ -259,7 +259,10 @@ export function fallbackShots(images: readonly UiImageFile[], links: readonly Ka
   return images.filter((i) => !without.has(i.name) && [...withIt.values()].some((v) => v.includes(i)));
 }
 
-/** How long an image waits for its own repository's pull request to show up before another repository's takes it: pull requests are linked per repository, a poll apart. */
+/**
+ * How long an image waits for its own repository's pull request to show up before another repository's takes it: pull requests are linked per repository, a poll apart.
+ * The wait starts again after a restart or a run, so while it lasts a pull request whose share will change once it is over is left as it is: no taking out and putting back of the same pictures.
+ */
 export const FALLBACK_WAIT_MS = 3 * 60_000;
 /** Per marks map: when a task (project/id) was first seen with an image waiting for the fallback. In memory, like the marks. */
 const waiting = new WeakMap<object, Map<string, number>>();
@@ -281,7 +284,8 @@ function taskLinks(ctx: KanbanContext, project: string, task: KanbanTask, repos:
  * For each task whose pull requests the office opened (`prRequested`) and that has no run going: every
  * open GitHub pull request off the task's own branches gets its share of the task's images (assignShots;
  * all of them in a task with one repository), once per digest of that share. A lone "after" counts. Fire
- * and forget; what it did, or couldn't, goes on the task as a status comment.
+ * and forget; what it did, or couldn't, goes on the task as a status comment. While pictures wait for the
+ * fallback, a pull request whose share differs from the one after the wait is left alone for now.
  */
 export function checkScreenshots(ctx: KanbanContext, project: string, marks: Map<string, ScreenshotMark>, io: { run: GhRunner; now?: () => number }): void {
   const seen = new Set<string>();
@@ -297,11 +301,13 @@ export function checkScreenshots(ctx: KanbanContext, project: string, marks: Map
     // The fallback only takes pictures whose repository has had no pull request for a while.
     const key = `${project}/${task.id}`;
     let fallback = false;
+    let later: Map<string, UiImageFile[]> | undefined;
     if (fallbackShots(all, links, repos).length) {
       const now = (io.now ?? Date.now)();
       tasks.add(key);
       if (!since.has(key)) since.set(key, now);
       fallback = now - since.get(key)! >= FALLBACK_WAIT_MS;
+      if (!fallback) later = assignShots(all, links, repos);
     }
     const shares = assignShots(all, links, repos, { fallback });
     if (!shares.size) continue;
@@ -312,6 +318,7 @@ export function checkScreenshots(ctx: KanbanContext, project: string, marks: Map
     for (const [url, own] of shares) {
       const digest = setDigest(own);
       seen.add(url);
+      if (later && setDigest(later.get(url) ?? []) !== digest) continue;
       const was = marks.get(url);
       const same = was?.digest === digest && was.runId === runId;
       if (same && was.done) continue;

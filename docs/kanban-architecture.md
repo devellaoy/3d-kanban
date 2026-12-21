@@ -875,7 +875,7 @@ project's repository order, under `### <subject> (<repository name>)`; when that
 open) it goes nowhere, so it never lands in another repository's; an image straight in `ui/` goes to every open pull request (a single-repository
 task is that case), and so does one in a folder that is no repository of the project (a repository since removed or renamed). The fallback waits: pull requests are linked per repository, so the primary's can exist a poll before the other's;
 the office notes when a task first had a picture waiting for it (`FALLBACK_WAIT_MS`, 3 minutes, in memory beside the marks) and uses
-the fallback only after that (`assignShots`' `fallback` option, which `screenshotOne` receives as it was queued). Each pull request has its own set and
+the fallback only after that (`assignShots`' `fallback` option, which `screenshotOne` receives as it was queued). During the wait a pull request whose share (`setDigest`) differs from its share after the wait is left alone (no mark change, no gh call, no comment), so the wait starting again after a restart or a run does not take out and put back the same pictures. Each pull request has its own set and
 digest (`setDigest`) and its own mark; `screenshotOne` recomputes the split when its turn comes and compares that pull request's
 digest; one whose set is empty has its block removed. gh references stay flat: every set is hard-linked (else
 copied) under flat names with a random prefix (`p<random>-web.login-after.png`; `-2` before the extension on a clash) into a temporary `ui/.pr-<random>/`, which

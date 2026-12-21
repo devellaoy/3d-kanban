@@ -1034,7 +1034,8 @@ A setup or an app is not started when its folder (the worktree) isn't there; onl
   repository (`### login-form (web)`). When the repository's pull request is **merged** and none is open, its pictures
   go nowhere: they do not move to another repository's. Pictures straight in `ui/` go to every open pull request.
   The office waits three minutes for a repository's pull request to show up (they are linked one repository at a time)
-  before another repository's takes its pictures.
+  before another repository's takes its pictures. During the wait a pull request whose pictures will change when it
+  ends is left as it is, so a restart or a run does not take the same pictures out and put them back.
   Known limits: a Screenshots section you delete from the PR comes back after the office restarts or when the images
   change (the office remembers what it did only in memory, and sees the section itself in the description). It works
   for GitHub.com pull requests only, that is `https://github.com/<owner>/<repo>/pull/<number>`: GitHub Enterprise hosts,
