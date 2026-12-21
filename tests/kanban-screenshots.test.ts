@@ -488,24 +488,88 @@ test('a task in two repositories: each pull request gets its own repository’s 
   assert.deepEqual(e.web.args.filter((a, i) => e.web.args[i - 1] === '--attach').map((f) => path.basename(f).replace(/^p[0-9a-f]{12}-/, '')), ['web.login-before.png', 'web.login-after.png']);
 });
 
-test('the repository without a pull request waits, then sends its pictures to the primary repository’s, with its name in the heading', async () => {
+test('the repository without a pull request waits, then sends its pictures to the primary repository’s in one edit, with its name in the heading', async () => {
   const b = board({ files: FILES, webState: null });
   const calls: { args: string[]; body?: string }[] = [];
   const marks = new Map<string, ScreenshotMark>();
   await runBoard(b, calls, marks, 0);
-  // Grace not passed: only the primary's own picture is uploaded; the web ones wait.
-  let e = edited(calls);
-  assert.deepEqual(Object.keys(e), ['api']);
-  assert.equal(e.api.args.filter((a) => a === '--attach').length, 1);
-  assert.ok(!e.api.body!.includes('login'));
+  // Grace not passed: the primary's share will change, so its pull request gets nothing yet.
+  assert.deepEqual(Object.keys(edited(calls)), []);
   await runBoard(b, (calls.length = 0, calls), marks, FALLBACK_WAIT_MS - 1);
   assert.deepEqual(Object.keys(edited(calls)), [], 'still waiting');
   await runBoard(b, calls, marks, FALLBACK_WAIT_MS);
-  e = edited(calls);
+  const e = edited(calls);
   assert.deepEqual(Object.keys(e), ['api']);
   assert.match(e.api.body!, /### login \(Web\)/);
   assert.match(e.api.body!, /### db\n/, 'its own picture has a plain heading');
   assert.equal(e.api.args.filter((a) => a === '--attach').length, 3);
+});
+
+/** One stateful pull request per url, as gh shows them; every edit and view is recorded. */
+function livePrs(urls: string[]) {
+  const prs = new Map(urls.map((u) => [u, livePr('Did it')]));
+  const run = async (args: string[]) => prs.get(args[2])!.run(args);
+  const edits = () => [...prs.values()].reduce((n, p) => n + p.st.edits.length, 0);
+  return { prs, run, edits };
+}
+/** The task's pictures are in the primary's pull request through the fallback; then the office restarts (a new marks map). */
+async function afterFallback(files: Record<string, string>) {
+  const b = board({ files, webState: null });
+  const gh = livePrs([URL_, WEB_]);
+  const T = 1_000_000;
+  const at = async (marks: Map<string, ScreenshotMark>, now: number) => {
+    checkScreenshots(b.ctx, 'api', marks, { run: gh.run, now: () => now });
+    await settle();
+  };
+  const first = new Map<string, ScreenshotMark>();
+  await at(first, 0);
+  await at(first, FALLBACK_WAIT_MS);
+  assert.ok(gh.prs.get(URL_)!.st.body.includes('agent-office:screenshots'), 'the pictures are in the primary’s description');
+  return { b, gh, at, T, edits: gh.edits(), comments: b.comments.length };
+}
+
+for (const [what, files] of [['its own pictures too', FILES], ['only the other repository’s pictures', { 'web/login-before.png': 'wb', 'web/login-after.png': 'wa' }]] as const) {
+  test(`a restart while pictures wait for the fallback leaves the pull request alone (${what})`, async () => {
+    const { gh, at, T, edits, comments, b } = await afterFallback(files);
+    const marks = new Map<string, ScreenshotMark>();
+    for (const now of [T, T + FALLBACK_WAIT_MS - 1, T + FALLBACK_WAIT_MS]) {
+      await at(marks, now);
+      assert.equal(gh.edits(), edits, `no edit at ${now - T}`);
+      assert.equal(b.comments.length, comments, `no comment at ${now - T}`);
+    }
+  });
+}
+
+test('a run in between leaves the pull request alone, during the new wait and after it', async () => {
+  const { gh, at, T, edits, comments, b } = await afterFallback(FILES);
+  const marks = new Map<string, ScreenshotMark>();
+  await at(marks, T);
+  const id = run.id;
+  try {
+    b.task.runState = 'running';
+    await at(marks, T + 1000);
+    b.task.runState = 'idle';
+    run.id = id + 1;
+    for (const now of [T + 2000, T + 2000 + FALLBACK_WAIT_MS - 1, T + 2000 + FALLBACK_WAIT_MS]) {
+      await at(marks, now);
+      assert.equal(gh.edits(), edits, `no edit at ${now - T}`);
+      assert.equal(b.comments.length, comments, `no comment at ${now - T}`);
+    }
+  } finally {
+    run.id = id;
+  }
+});
+
+test('after a restart the repository’s own pull request linked during the wait takes the pictures from the primary’s', async () => {
+  const { gh, at, T, b } = await afterFallback(FILES);
+  const marks = new Map<string, ScreenshotMark>();
+  await at(marks, T);
+  b.links.push({ taskId: 1, repoId: 'web', repo: 'acme/web', number: 4, url: WEB_, state: 'OPEN', branch: 'b' });
+  await at(marks, T + 10_000);
+  assert.equal(gh.prs.get(WEB_)!.st.edits.length, 1);
+  assert.match(gh.prs.get(WEB_)!.st.body, /login-after/);
+  assert.ok(!gh.prs.get(URL_)!.st.body.includes('login'), 'taken out of the primary');
+  assert.ok(gh.prs.get(URL_)!.st.body.includes('db'), 'its own picture stays');
 });
 
 test('a merged repository’s pictures go nowhere, and no comment is made for them', async () => {
